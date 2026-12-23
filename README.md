@@ -1,24 +1,66 @@
-# KaioScale — UIM Formula 125 Hydro GP
+# KaioScale
 
-**KaioScale** è un software desktop Windows 10/11 (64 bit) per analisi geometrica, simulazione fluidodinamica OpenFOAM VOF, telemetria giro/boato e ottimizzazione delle eliche di superficie per motonautica **UIM Formula 125 Hydro GP**.
+**Open-source desktop CAD metrology, automated OpenFOAM v2412 multiphase CFD, and race-lap simulation suite for UIM Formula 125 Hydro GP surface-piercing propellers.**
 
-> Questo repository ospita esclusivamente le **release binarie compilate ufficiali** e il feed di aggiornamento **Over-The-Air (OTA)** firmato con crittografia **Ed25519**.
+[![License: MIT](https://img.shields.io/badge/License-MIT-cyan.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue.svg)](https://www.python.org/)
+[![OpenFOAM v2412](https://img.shields.io/badge/CFD-OpenFOAM%20v2412%20(external%20GPLv3)-teal.svg)](https://www.openfoam.com/)
 
 ---
 
-## Download & Installazione
+## What KaioScale Does
 
-Scarica l'ultimo installer dalla sezione **[Releases](https://github.com/AleAniLeon/KaioScale/releases/latest)**:
+High-speed surface-piercing cleaver propellers (125–135+ km/h, ~50% disk submergence, hydraulic lift launch) are notoriously difficult to evaluate without manually chaining CAD tools, complex VOF sliding-mesh CFD setups, and separate boat-dynamics scripts.
 
-- **`KaioScale_Setup.exe`** — Installer guidato completo per Windows 10/11 (64 bit).
+**KaioScale** unifies the entire engineering workflow in a single Windows desktop application:
 
-### Requisiti principali
-- Windows 10/11 (64 bit), `>= 8 GB` RAM, `>= 12 GB` spazio libero su disco per la suite CFD completa.
-- Virtualizzazione hardware CPU abilitata nel BIOS/UEFI (`Intel VT-x` / `AMD SVM`) per l'installazione automatica di WSL2 Ubuntu + OpenFOAM v2412.
+- **3D CAD Import, Alignment & Metrology (`src/geometry/`):** Reads `.stp` / `.step` / `.stl` via OpenCascade (`OCP`), automatically detects the shaft axis and canonicalizes orientation (`+Z` forward, LH rotation `ω < 0`), slices radial blade sections (`r/R = 0.22–0.98`), extracts `D`, `EAR`, entry/chord/cup pitch at `0.7R`, rake, and trailing-edge thickness, and unconditionally plugs the hub bore (`close_hub_bore=True`) prior to CFD meshing.
+- **Automated OpenFOAM v2412 Multiphase CFD (`src/cfd/`):** Generates complete transient `interFoam` (VOF air/water + `kOmegaSST` + dynamically sized `cyclicAMI` rotating zone + MPI `scotch` decomposition) cases across customizable operating matrices (straight high/mid/low-J, left-buoy oblique turn `+12°`, and `-45 mm` hydraulic lift standing start) with SHA-256 caching, live residual streaming, and `writeNow` / `latestTime` pause-resume.
+- **Fast Calibrated Race-Lap & Launch Simulator (`src/physics/`):** Simulates full UIM F125 oval laps (`1171.2 m`, two left buoys up to `1.52 g` or custom ovals), `0–120 km/h` and `65–120 km/h` acceleration with vs. without hydraulic lift pedal, choppy-water aeration losses, and an automatic engineering diagnosis in Italian/English. Unseen propellers without CFD runs are transparently flagged as calibrated geometric surrogate estimates (`Stima`).
+- **Parametric Cleaver Generator & Exports (`src/geometry/parametric_builder.py`, `src/export/`):** Generates watertight parametric cleaver variants (`.step` + `.stl`) tuned toward the `13,950–14,100 RPM` engine window, plus A4 PDF technical reports, CSV, and JSON exports.
+- **Guided External WSL2 + Ubuntu 24.04 + OpenFOAM v2412 Setup (`installer/setup_wsl_openfoam.ps1`):** Downloads official Microsoft WSL2 MSI, Canonical Ubuntu 24.04 LTS rootfs (`wsl --import`), and ESI OpenFOAM v2412 externally—without bundling GPL binaries or relying on the Microsoft Store.
 
-### Aggiornamenti Automatici (OTA)
-- Ogni release è firmata digitalmente (`Ed25519`) e verificata con checksum `SHA-256` tramite il file `latest.json`.
-- **KaioScale** verifica automaticamente la presenza di nuove versioni all'avvio (o tramite il pulsante **Aggiornamenti** nell'intestazione) e aggiorna l'app preservando licenza, cache CFD e preset.
+---
 
-### Nota Licenza OpenFOAM (GPLv3)
-- Questo pacchetto **non include** binari OpenFOAM. Durante l'installazione guidata su PC vergine, il setup scarica ed installa ufficialmente OpenFOAM v2412 + OpenMPI da sorgente esterna dentro WSL2 Ubuntu come solver separato.
+## Download Prebuilt Windows Installer
+
+Download the latest signed Windows installer (`KaioScale_Setup.exe`) from [**GitHub Releases**](https://github.com/AleAniLeon/KaioScale/releases/latest).
+
+> Installed builds check GitHub Releases for Ed25519 + SHA-256 signed Over-The-Air updates automatically.
+
+---
+
+## Run From Source
+
+### Requirements
+- Windows 10/11 (64-bit)
+- Python 3.11+
+- *(Optional, for Full CFD mode)* WSL2 Ubuntu + OpenFOAM v2412 + OpenMPI (can be configured directly via `installer/setup_wsl_openfoam.ps1` or from inside the app under **Ambiente CFD / WSL2**).
+
+### Quickstart
+```powershell
+git clone https://github.com/AleAniLeon/KaioScale.git
+cd KaioScale
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+python -m src.main
+```
+
+### Run Automated Tests
+```powershell
+pytest tests/ -v
+```
+
+---
+
+## Physics & CFD Scope Notes
+
+- **OpenFOAM `interFoam` VOF (without phase-change cavitation):** Absolute torque (`Q`) and efficiency (`η`) values at ~128 km/h are lower than full supercavitating lake operation. The physically valid engineering comparison is **relative A/B delta** between propellers under identical closed-hub domain settings.
+- **OpenFOAM License Separation:** OpenFOAM is licensed under GNU GPLv3 by OpenCFD Ltd (ESI). KaioScale contains zero OpenFOAM source or binary code; OpenFOAM is installed separately from upstream repositories and invoked strictly as an external CLI solver.
+
+---
+
+## License
+
+KaioScale is open-source software licensed under the [MIT License](LICENSE).

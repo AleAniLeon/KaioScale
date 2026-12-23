@@ -1,0 +1,38 @@
+# Python / Virtualenvs / Caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Build & Release Artifacts (distributed via GitHub Releases, not Git history)
+dist/
+dist_release/
+Output/
+build/*.build/
+build/*.dist/
+*.exe
+*.msi
+*.zip
+*.tar.gz
+
+# Local Runtime Data, Logs, User Presets & CFD Workspaces
+cache/
+cfd_cases/
+exports/
+logs/
+presets/
+updates/
+marketing/
+
+# Private Keys, Local License Files & Personal CAD Prototypes
+license.json
+*private*.pem
+*.key
+.kaioscale_signing/
+assets/examples/USA.stp
+assets/examples/B-004-2.stp
+release/OTA_CHAT_WORKFLOW.md

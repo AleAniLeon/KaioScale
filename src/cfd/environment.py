@@ -1,0 +1,483 @@
+"""
+OpenFOAM v2412 Environment Detection, Prerequisite Checker (RAM / Disk / BIOS Virt / WSL2),
+and Real Mini-Simulation Self-Check.
+Supports BOTH:
+  - WSL2 Ubuntu + OpenFOAM v2412 (target default on clean Windows PCs installed via KaioScale_Setup.exe)
+  - Windows Native OpenFOAM v2412 (MinGW) if already installed locally on the workstation.
+"""
+import os
+import re
+import glob
+import time
+import shutil
+import ctypes
+import subprocess
+from pathlib import Path
+
+from src.core.config import get_cfd_work_dir
+from src.geometry.parametric_builder import compute_parametric_blade_sections, _build_direct_watertight_tris, DEFAULT_OPT_PARAMS
+from .case_generator import create_openfoam_v2412_case, parse_openfoam_forces
+
+
+def windows_to_wsl_path(win_path: str) -> str:
+    p = os.path.abspath(win_path).replace("\\", "/")
+    if len(p) >= 2 and p[1] == ":":
+        drive = p[0].lower()
+        return f"/mnt/{drive}{p[2:]}"
+    return p
+
+
+def detect_virtualization_status(wsl_ready: bool = False) -> tuple[bool | None, str]:
+    """
+    Reliable hardware virtualization detection across BOTH Intel and AMD CPUs.
+    On Intel Windows 10/11 when Hyper-V / WSL2 / VBS Memory Integrity is active,
+    WMI Win32_Processor.VirtualizationFirmwareEnabled often returns False due to
+    hypervisor CPUID masking while Win32_ComputerSystem.HypervisorPresent is True.
+    """
+    if wsl_ready:
+        return True, "WSL2 attivo (OK)"
+
+    # 1. Instant Win32 kernel check (PF_VIRT_FIRMWARE_ENABLED = 21)
+    try:
+        if ctypes.windll.kernel32.IsProcessorFeaturePresent(21):
+            return True, "Firmware VT-x / AMD-V attivo (OK)"
+    except Exception:
+        pass
+
+    # 2. Combined CIM check: HypervisorPresent OR any CPU VirtualizationFirmwareEnabled OR bcdedit hypervisorlaunchtype
+    ps_cmd = (
+        "$cs = Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue; "
+        "$cpus = @(Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue); "
+        "$hp = ($cs -and $cs.HypervisorPresent -eq $true); "
+        "$vf = [bool]($cpus | Where-Object { $_.VirtualizationFirmwareEnabled -eq $true }); "
+        "Write-Output \"HP=$hp;VF=$vf\""
+    )
+    hp_flag = False
+    vf_flag = False
+    got_cim = False
+    try:
+        out = subprocess.check_output(
+            ["powershell", "-NoProfile", "-Command", ps_cmd],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=6,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        ).strip()
+        if "HP=" in out and "VF=" in out:
+            got_cim = True
+            hp_flag = "HP=True" in out
+            vf_flag = "VF=True" in out
+    except Exception:
+        pass
+
+    if hp_flag:
+        return True, "Attiva (Hypervisor Windows / Intel VT-x rilevato)"
+    if vf_flag:
+        return True, "Attiva (BIOS VT-x / AMD-V)"
+
+    # 3. Check systeminfo / WSL kernel feature fallback in case Intel BIOS hides WMI flag
+    try:
+        r_sys = subprocess.run(
+            ["systeminfo"],
+            capture_output=True,
+            text=True,
+            timeout=8,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        txt = (r_sys.stdout or "").lower()
+        if "hypervisor has been detected" in txt or "rilevato un hypervisor" in txt or "virtualization enabled in firmware: yes" in txt:
+            return True, "Attiva (Hypervisor rilevato da systeminfo)"
+    except Exception:
+        pass
+
+    if got_cim:
+        return False, "Non rilevata (verifica Intel VT-x / AMD SVM in BIOS se WSL2 fallisce)"
+    return None, "Sconosciuto"
+
+
+def get_system_requirements_status() -> dict:
+    """Check RAM (>= 8 GB), free disk space (>= 12 GB), BIOS CPU virtualization, WSL2, OpenFOAM v2412."""
+    # 1. Physical RAM via Windows GlobalMemoryStatusEx (no shell calls)
+    class MEMORYSTATUSEX(ctypes.Structure):
+        _fields_ = [
+            ("dwLength", ctypes.c_ulong),
+            ("dwMemoryLoad", ctypes.c_ulong),
+            ("ullTotalPhys", ctypes.c_ulonglong),
+            ("ullAvailPhys", ctypes.c_ulonglong),
+            ("ullTotalPageFile", ctypes.c_ulonglong),
+            ("ullAvailPageFile", ctypes.c_ulonglong),
+            ("ullTotalVirtual", ctypes.c_ulonglong),
+            ("ullAvailVirtual", ctypes.c_ulonglong),
+            ("sullAvailExtendedVirtual", ctypes.c_ulonglong),
+        ]
+
+    ms = MEMORYSTATUSEX()
+    ms.dwLength = ctypes.sizeof(ms)
+    ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms))
+    ram_gb = round(ms.ullTotalPhys / (1024 ** 3), 1)
+
+    # 2. Disk free space on data root
+    data_drive = str(get_cfd_work_dir())
+    usage = shutil.disk_usage(data_drive)
+    free_gb = round(usage.free / (1024 ** 3), 1)
+
+    # 3. WSL2 + OpenFOAM v2412 check
+    wsl_distro = detect_wsl_openfoam()
+    win_of = detect_windows_openfoam()
+
+    # 4. CPU Virtualization check (Intel + AMD safe)
+    virt_ok, virt_detail = detect_virtualization_status(wsl_ready=bool(wsl_distro.get("available")))
+
+    if wsl_distro["available"]:
+        backend = "wsl2"
+    elif win_of["available"]:
+        backend = "windows_native"
+    else:
+        backend = "none"
+
+    cpu_tot = os.cpu_count() or 2
+    cpu_def = max(1, cpu_tot - 1)
+    return {
+        "ram_gb": ram_gb,
+        "ram_ok": ram_gb >= 7.5,
+        "free_gb": free_gb,
+        "disk_free_gb": free_gb,
+        "disk_ok": free_gb >= 12.0,
+        "virtualization_enabled": virt_ok,
+        "virtualization_bios": virt_ok,
+        "virtualization_detail": virt_detail,
+        "wsl_openfoam": wsl_distro,
+        "wsl": wsl_distro,
+        "windows_openfoam": win_of,
+        "active_backend": backend,
+        "cpu_threads": cpu_tot,
+        "cpu_total": cpu_tot,
+        "cpu_default_mpi": cpu_def,
+    }
+
+
+def _find_wsl_executable() -> str | None:
+    """Prefer modern Program Files WSL executable (from Microsoft MSI) over inbox System32 stub."""
+    pf = os.environ.get("ProgramFiles", r"C:\Program Files")
+    modern = os.path.join(pf, "WSL", "wsl.exe")
+    if os.path.isfile(modern):
+        return modern
+    return shutil.which("wsl.exe")
+
+
+def detect_wsl_openfoam() -> dict:
+    """Check if WSL2 Ubuntu + OpenFOAM v2412 + mpirun is installed and runnable."""
+    wsl_exe = _find_wsl_executable()
+    if not wsl_exe:
+        return {"available": False, "ready": False, "reason": "wsl.exe non trovato"}
+    try:
+        env = dict(os.environ)
+        env["WSL_UTF8"] = "1"
+        r = subprocess.run(
+            [wsl_exe, "-l", "-q"],
+            capture_output=True,
+            timeout=6,
+            env=env,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        raw = r.stdout.decode("utf-8", errors="ignore").replace("\x00", "")
+        if not raw.strip():
+            raw = r.stdout.decode("utf-16-le", errors="ignore").replace("\x00", "")
+        distros = [
+            line.strip()
+            for line in raw.splitlines()
+            if line.strip()
+            and not line.strip().lower().startswith("docker-desktop")
+            and "windows subsystem" not in line.lower()
+            and "sottosistema windows" not in line.lower()
+        ]
+        if r.returncode != 0 or not distros:
+            return {"available": False, "ready": False, "distros": [], "reason": "WSL2 / Ubuntu non installato"}
+
+        # Prefer KaioScale-Ubuntu first, then any Ubuntu*, else first distro
+        distro = next((d for d in distros if d.lower() == "kaioscale-ubuntu"), None)
+        if not distro:
+            distro = next((d for d in distros if "ubuntu" in d.lower()), distros[0])
+
+        probe_cmd = (
+            "for p in /usr/lib/openfoam/openfoam2412/etc/bashrc /opt/openfoam2412/etc/bashrc; "
+            "do [ -f \"$p\" ] && source \"$p\" && break; done; "
+            "command -v interFoam && command -v mpirun"
+        )
+        for wsl_user, user_args in (("root", ["-u", "root"]), ("", [])):
+            p2 = subprocess.run(
+                [wsl_exe, "-d", distro, *user_args, "--", "bash", "-lc", probe_cmd],
+                capture_output=True,
+                text=True,
+                timeout=12,
+                env=env,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            if p2.returncode == 0 and "interFoam" in p2.stdout and "mpirun" in p2.stdout:
+                return {
+                    "available": True,
+                    "ready": True,
+                    "distro": distro,
+                    "wsl_exe": wsl_exe,
+                    "wsl_user": wsl_user,
+                    "paths": p2.stdout.strip().splitlines(),
+                }
+        return {
+            "available": False,
+            "ready": False,
+            "distro": distro,
+            "distros": distros,
+            "reason": "OpenFOAM v2412 non trovato dentro WSL Ubuntu",
+        }
+    except Exception as exc:
+        return {"available": False, "ready": False, "reason": str(exc)}
+
+
+def detect_windows_openfoam() -> dict:
+    """Check native Windows OpenFOAM v2412 installation (if already present on workstation)."""
+    candidates = []
+    if os.environ.get("KAIOSCALE_OF_ROOT"):
+        candidates.append(os.environ["KAIOSCALE_OF_ROOT"])
+    candidates.extend([
+        r"C:\OpenFOAM\v2412",
+        os.path.join(os.path.expanduser("~"), "OpenFOAM", "v2412"),
+    ])
+    candidates.extend(glob.glob(r"C:\Users\*\OpenFOAM\v2412"))
+
+    for root in candidates:
+        wm_dir = os.path.join(root, "msys64", "home", "ofuser", "OpenFOAM", "OpenFOAM-v2412")
+        interfoam_exe = os.path.join(wm_dir, "platforms", "win64MingwDPInt32Opt", "bin", "interFoam.exe")
+        if os.path.isfile(interfoam_exe):
+            return {"available": True, "ready": True, "of_root": root, "wm_dir": wm_dir}
+    return {"available": False, "ready": False}
+
+
+def write_case_runner_script(
+    case_dir: str,
+    backend_info: dict,
+    reuse_mesh: bool = False,
+    is_resuming: bool = False,
+    n_procs: int = 4,
+) -> tuple[str, list[str]]:
+    """
+    Create OS-specific mesh+solve runner inside case_dir and return (backend_type, popen_cmd).
+    Handles fresh meshing, mesh reuse across points, clean pause/resume (latestTime without wiping
+    processor* folders), single-core execution (n_procs==1), and OpenMPI root execution inside WSL2.
+    """
+    np_int = max(1, int(n_procs))
+
+    if backend_info["active_backend"] == "wsl2":
+        wsl_info = backend_info["wsl_openfoam"]
+        distro = wsl_info["distro"]
+        wsl_exe = wsl_info.get("wsl_exe") or _find_wsl_executable() or "wsl.exe"
+        wsl_user = wsl_info.get("wsl_user", "root")
+        wsl_case = windows_to_wsl_path(case_dir)
+
+        if is_resuming:
+            prep_section = 'echo "=== [RESUME] Ripresa simulazione da latestTime ==="\n'
+        else:
+            mesh_section = "" if reuse_mesh else """
+echo "=== [STAGE 1/6] blockMesh ==="
+blockMesh > log.blockMesh 2>&1
+echo "=== [STAGE 2/6] surfaceFeatureExtract ==="
+surfaceFeatureExtract > log.surfaceFeatureExtract 2>&1
+echo "=== [STAGE 3/6] snappyHexMesh ==="
+snappyHexMesh -overwrite > log.snappyHexMesh 2>&1
+echo "=== [STAGE 4/6] createBaffles ==="
+createBaffles -overwrite > log.createBaffles 2>&1
+echo "=== [STAGE 5/6] checkMesh ==="
+checkMesh > log.checkMesh 2>&1 || true
+"""
+            prep_section = (
+                f"{mesh_section}\n"
+                "rm -f 0/cellLevel 0/pointLevel 0/cellToRegion 0/surfaceIndex\n"
+                'echo "=== [STAGE 5b/6] setFields ==="\n'
+                "setFields > log.setFields 2>&1\n"
+            )
+            if np_int > 1:
+                prep_section += (
+                    'echo "=== [STAGE 5c/6] decomposePar ==="\n'
+                    "decomposePar -force > log.decomposePar 2>&1\n"
+                )
+
+        if np_int > 1:
+            solve_section = (
+                f'echo "=== [STAGE 6/6] interFoam MPI ($NPROCS cores) ==="\n'
+                'mpirun --allow-run-as-root --oversubscribe -np "$NPROCS" interFoam -parallel > log.interFoam 2>&1\n'
+            )
+        else:
+            solve_section = (
+                'echo "=== [STAGE 6/6] interFoam (1 core seriale) ==="\n'
+                "interFoam > log.interFoam 2>&1\n"
+            )
+
+        sh_script = f"""#!/bin/bash
+set -eo pipefail
+export OMPI_ALLOW_RUN_AS_ROOT=1
+export OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1
+OF_RC=""
+for p in /usr/lib/openfoam/openfoam2412/etc/bashrc /opt/openfoam2412/etc/bashrc; do
+  if [ -f "$p" ]; then OF_RC="$p"; break; fi
+done
+if [ -z "$OF_RC" ]; then
+  echo "ERRORE: OpenFOAM v2412 etc/bashrc non trovato in WSL2!" >&2
+  exit 10
+fi
+set +u
+source "$OF_RC"
+cd "{wsl_case}"
+NPROCS="${{1:-{np_int}}}"
+{prep_section}
+{solve_section}
+echo "=== SOLVE DONE ==="
+"""
+        sh_path = os.path.join(case_dir, "run_wsl.sh")
+        with open(sh_path, "w", newline="\n", encoding="utf-8") as f:
+            f.write(sh_script.lstrip("\n"))
+
+        user_args = ["-u", wsl_user] if wsl_user else []
+        return "wsl2", [wsl_exe, "-d", distro, *user_args, "--", "bash", f"{wsl_case}/run_wsl.sh", str(np_int)]
+
+    # Windows Native MinGW OpenFOAM v2412
+    of_root = backend_info["windows_openfoam"]["of_root"]
+    if is_resuming:
+        prep_steps = "echo === [RESUME] Ripresa simulazione da latestTime ===\n"
+    else:
+        mesh_steps = "" if reuse_mesh else """
+echo === [STAGE 1/6] blockMesh ===
+blockMesh > log.blockMesh 2>&1 || exit /b 1
+echo === [STAGE 2/6] surfaceFeatureExtract ===
+surfaceFeatureExtract > log.surfaceFeatureExtract 2>&1 || exit /b 1
+echo === [STAGE 3/6] snappyHexMesh ===
+snappyHexMesh -overwrite > log.snappyHexMesh 2>&1 || exit /b 1
+echo === [STAGE 4/6] createBaffles ===
+createBaffles -overwrite > log.createBaffles 2>&1 || exit /b 1
+echo === [STAGE 5/6] checkMesh ===
+checkMesh > log.checkMesh 2>&1
+"""
+        prep_steps = (
+            f"{mesh_steps}\n"
+            "del /q 0\\cellLevel 0\\pointLevel 0\\cellToRegion 0\\surfaceIndex 2>nul\n"
+            "echo === [STAGE 5b/6] setFields ===\n"
+            "setFields > log.setFields 2>&1 || exit /b 1\n"
+        )
+        if np_int > 1:
+            prep_steps += (
+                "echo === [STAGE 5c/6] decomposePar ===\n"
+                "decomposePar -force > log.decomposePar 2>&1 || exit /b 1\n"
+            )
+
+    if np_int > 1:
+        solve_steps = (
+            "echo === [STAGE 6/6] interFoam MPI (%NPROCS% cores) ===\n"
+            "mpiexec -n %NPROCS% interFoam -parallel > log.interFoam 2>&1\n"
+        )
+    else:
+        solve_steps = (
+            "echo === [STAGE 6/6] interFoam (1 core seriale) ===\n"
+            "interFoam > log.interFoam 2>&1\n"
+        )
+
+    bat_script = f"""@echo off
+setlocal
+set "OFROOT={of_root}"
+set "HOME=%OFROOT%\\msys64\\home\\ofuser\\OpenFOAM"
+set "TYPE=win64MingwDPInt32Opt"
+set "TYPE_THIRDPARTY=win64MingwDPInt32Opt"
+set "WM_PROJECT=OpenFOAM"
+set "WM_PROJECT_VERSION=v2412"
+set "WM_PROJECT_DIR=%HOME%\\%WM_PROJECT%-%WM_PROJECT_VERSION%"
+set "WM_THIRD_PARTY_DIR=%WM_PROJECT_DIR%\\ThirdParty-%WM_PROJECT_VERSION%"
+set "FOAM_SIGFPE=1"
+set "FOAM_ETC=%WM_PROJECT_DIR%\\etc"
+set "PATH=%WM_PROJECT_DIR%\\platforms\\%TYPE%\\bin;%WM_PROJECT_DIR%\\platforms\\%TYPE%\\lib;%WM_PROJECT_DIR%\\platforms\\%TYPE%\\lib\\msmpi;%WM_PROJECT_DIR%\\platforms\\%TYPE%\\lib\\mpi;%WM_THIRD_PARTY_DIR%\\platforms\\%TYPE_THIRDPARTY%\\lib;%OFROOT%\\msys64\\mingw64\\bin;%OFROOT%\\msys64\\usr\\bin;C:\\Program Files\\Microsoft MPI\\Bin;%PATH%"
+set "NPROCS=%~1"
+if "%NPROCS%"=="" set "NPROCS={np_int}"
+cd /d "%~dp0" || exit /b 1
+{prep_steps}
+{solve_steps}
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
+echo === SOLVE DONE ===
+exit /b 0
+"""
+    bat_path = os.path.join(case_dir, "run_win.bat")
+    with open(bat_path, "w", newline="\r\n", encoding="ascii") as f:
+        f.write(bat_script.lstrip("\n"))
+    return "windows_native", ["cmd.exe", "/c", bat_path, str(np_int)]
+
+
+def run_cfd_self_check(n_procs: int = 4, progress_cb=None) -> dict:
+    """
+    Execute a tiny live OpenFOAM self-check mini-simulation (draft mesh + ~30 deg short interFoam MPI run)
+    to verify blockMesh, snappyHexMesh, createBaffles, MPI interFoam, and force extraction end-to-end!
+    """
+    req = get_system_requirements_status()
+    if req["active_backend"] == "none":
+        return {
+            "ok": False,
+            "error": "Nessun backend OpenFOAM v2412 (WSL2 Ubuntu o Windows Native) rilevato.",
+            "requirements": req,
+        }
+
+    def emit(msg):
+        if progress_cb:
+            progress_cb(msg)
+
+    emit("1/3 Generazione geometria test e caso OpenFOAM v2412 (mozzo chiuso)...")
+    cfg, secs = compute_parametric_blade_sections(DEFAULT_OPT_PARAMS)
+    tris = _build_direct_watertight_tris(cfg, secs)
+    sc_dir = str(get_cfd_work_dir() / "_self_check_mini")
+    cores = max(1, min(n_procs, 4))
+    create_openfoam_v2412_case(
+        case_dir=sc_dir,
+        aligned_tris_mm=tris,
+        speed_kmh=128.0,
+        rpm_prop=9000.0,
+        n_procs=cores,
+        end_time_s=0.00035,  # ~19 deg quick MPI verification (~15-30 sec solve)
+        waterline_y_m=0.0,
+        yaw_deg=0.0,
+        mesh_quality="bozza",
+    )
+    btype, cmd = write_case_runner_script(sc_dir, req, reuse_mesh=False, is_resuming=False, n_procs=cores)
+
+    emit(f"2/3 Esecuzione mesh + interFoam MPI ({cores} core via {btype})...")
+    t0 = time.time()
+    proc = subprocess.run(cmd, capture_output=True, text=True, creationflags=subprocess.CREATE_NO_WINDOW)
+    dt_s = round(time.time() - t0, 1)
+    if proc.returncode != 0:
+        err_detail = (proc.stderr or proc.stdout or "").strip()
+        for lg in ("log.interFoam", "log.decomposePar", "log.setFields", "log.createBaffles", "log.snappyHexMesh", "log.blockMesh"):
+            lp = os.path.join(sc_dir, lg)
+            if os.path.exists(lp):
+                try:
+                    with open(lp, "r", encoding="utf-8", errors="ignore") as f:
+                        tail = f.read()[-450:].strip()
+                    if "FOAM FATAL" in tail or "error" in tail.lower() or not err_detail:
+                        err_detail = f"[{lg}] {tail}"
+                        break
+                except Exception:
+                    pass
+        return {
+            "ok": False,
+            "backend": btype,
+            "duration_s": dt_s,
+            "error": f"Mini-CFD fallita (codice {proc.returncode}): {err_detail[-500:]}",
+        }
+
+    emit("3/3 Verifica forze postProcessing...")
+    res = parse_openfoam_forces(sc_dir, 128.0, 9000.0, 0.168, yaw_deg=0.0, waterline_y_m=0.0)
+    if not res:
+        return {"ok": False, "backend": btype, "duration_s": dt_s, "error": "forces/moment.dat mancante dopo la simulazione."}
+
+    return {
+        "ok": True,
+        "backend": btype,
+        "cores_used": cores,
+        "duration_s": dt_s,
+        "t_end_s": res["t_end_s"],
+        "Fz_N": res["Fz_N"],
+        "Q_Nm": res["Q_Nm"],
+        "eta_pct": res["eta_pct"],
+        "result": res,
+    }

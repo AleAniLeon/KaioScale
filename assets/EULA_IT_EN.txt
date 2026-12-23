@@ -1,0 +1,36 @@
+================================================================================
+LICENZA SOFTWARE OPEN SOURCE (MIT) & NOTE TECNICHE — KAIOSCALE
+================================================================================
+
+ITALIANO
+--------
+1. LICENZA MIT: Il codice sorgente di KaioScale è rilasciato sotto licenza
+   open source MIT (vedi file LICENSE nel repository).
+2. COMPONENTI TERZE PARTI & OPENFOAM (GPLv3): KaioScale NON include né incorpora
+   binari OpenFOAM. Durante la configurazione guidata WSL2, OpenFOAM v2412
+   (rilasciato sotto licenza GNU GPLv3 da OpenCFD Ltd / ESI) e OpenMPI vengono
+   scaricati separatamente dalle rispettive fonti ufficiali come strumenti
+   esterni indipendenti invocati tramite file di caso e riga di comando.
+3. DISCLAIMER TECNICO CFD / SICUREZZA:
+   I risultati di OpenFOAM `interFoam` multifase senza modello termodinamico di
+   cambio di fase (cavitazione a vapore) presentano valori assoluti di coppia e
+   rendimento più bassi rispetto alla supercavitazione reale su lago: l'utilizzo
+   ingegneristico valido è il confronto relativo A/B tra geometrie.
+   Le stime pre-CFD in Modalità Rapida sono modelli geometrici approssimati.
+   L'utente resta l'unico responsabile delle verifiche strutturali e della
+   sicurezza in acqua durante i test reali su imbarcazioni Formula 125.
+
+ENGLISH
+-------
+1. MIT LICENSE: KaioScale source code is released under the MIT open-source
+   license (see LICENSE in the repository root).
+2. OPENFOAM & THIRD-PARTY COMPONENTS (GPLv3): KaioScale does NOT bundle
+   OpenFOAM GPL binaries. OpenFOAM v2412 and OpenMPI are downloaded separately
+   from official upstream repositories during setup and invoked strictly as
+   external CLI processes.
+3. ENGINEERING DISCLAIMER: Results from two-phase VOF (`interFoam` without
+   phase-change cavitation) should be used primarily for relative A/B
+   comparisons between propellers. Geometric estimates without CFD are
+   approximations. Real structural & marine safety validation remains the
+   sole responsibility of the operator.
+================================================================================

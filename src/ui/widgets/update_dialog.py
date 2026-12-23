@@ -1,0 +1,127 @@
+"""
+Dark-Ocean OTA Update Dialog showing version diff, changelog, cryptographic status,
+streaming download progress bar, and one-click safe restart & install.
+"""
+import os
+import sys
+from pathlib import Path
+
+from PySide6.QtCore import Signal, QTimer
+from PySide6.QtWidgets import (
+    QDialog,
+    QVBoxLayout,
+    QHBoxLayout,
+    QLabel,
+    QTextEdit,
+    QPushButton,
+    QProgressBar,
+    QFrame,
+    QMessageBox,
+    QApplication,
+)
+
+from src.core.config import get_app_root
+from src.core.version import APP_VERSION
+from src.core.updater import (
+    UpdateDownloadWorker,
+    build_apply_update_script,
+    launch_detached_updater,
+)
+
+
+class UpdateDialog(QDialog):
+    """Modal presenting a verified OTA update and installing it cleanly on confirmation."""
+
+    update_applied_quit_requested = Signal()
+
+    def __init__(self, check_result: dict, parent=None):
+        super().__init__(parent)
+        self.manifest = check_result.get("manifest") or {}
+        self.remote_ver = check_result.get("remote_version", "?")
+        self._dl_worker: UpdateDownloadWorker | None = None
+        self.setWindowTitle(f"KaioScale — Aggiornamento Disponibile v{self.remote_ver}")
+        self.setMinimumSize(560, 400)
+        self._build_ui()
+
+    def _build_ui(self):
+        lay = QVBoxLayout(self)
+        lay.setSpacing(12)
+        lay.setContentsMargins(18, 18, 18, 18)
+
+        card = QFrame()
+        card.setObjectName("CardAccent")
+        cl = QVBoxLayout(card)
+        cl.addWidget(QLabel(f"<b>Nuova versione disponibile:</b> <span style='color:#22D3EE'>v{self.remote_ver}</span> &nbsp; (attuale: v{APP_VERSION})"))
+        rel_date = self.manifest.get("released_at", "-")
+        setup_mb = round(float((self.manifest.get("setup") or {}).get("size", 0)) / (1024 ** 2), 1)
+        patch_mb = round(float((self.manifest.get("patch") or {}).get("size", 0)) / (1024 ** 2), 1)
+        cl.addWidget(QLabel(
+            f"<span style='color:#94A3B8'>Data rilascio: {rel_date} &nbsp;|&nbsp; Setup: {setup_mb} MB &nbsp;|&nbsp; Patch delta: {patch_mb} MB &nbsp;|&nbsp; Firma Ed25519: VERIFICATA</span>"
+        ))
+        lay.addWidget(card)
+
+        lay.addWidget(QLabel("<b>Novità di questa versione (Changelog):</b>"))
+        notes = QTextEdit()
+        notes.setReadOnly(True)
+        notes.setPlainText(self.manifest.get("notes_it", "Miglioramenti generali e correzioni bug."))
+        lay.addWidget(notes, 1)
+
+        self.lbl_status = QLabel("Pronto per il download. I tuoi preset, licenza e cache CFD resteranno intatti.")
+        self.lbl_status.setObjectName("MutedText")
+        lay.addWidget(self.lbl_status)
+
+        self.pbar = QProgressBar()
+        self.pbar.setValue(0)
+        lay.addWidget(self.pbar)
+
+        btns = QHBoxLayout()
+        btns.addStretch()
+        self.btn_later = QPushButton("Più Tardi")
+        self.btn_later.clicked.connect(self._on_cancel_or_close)
+        self.btn_install = QPushButton("Scarica e Aggiorna Ora")
+        self.btn_install.setObjectName("PrimaryBtn")
+        self.btn_install.clicked.connect(self._start_download)
+        btns.addWidget(self.btn_later)
+        btns.addWidget(self.btn_install)
+        lay.addLayout(btns)
+
+    def _on_cancel_or_close(self):
+        if self._dl_worker and self._dl_worker.isRunning():
+            self._dl_worker.request_cancel()
+            self.btn_later.setEnabled(False)
+            return
+        self.reject()
+
+    def _start_download(self):
+        self.btn_install.setEnabled(False)
+        self.btn_later.setText("Annulla Download")
+        self.lbl_status.setText("Download e verifica SHA-256 + Ed25519 in corso...")
+        self._dl_worker = UpdateDownloadWorker(self.manifest)
+        self._dl_worker.progress.connect(self._on_progress)
+        self._dl_worker.completed.connect(self._on_completed)
+        self._dl_worker.start()
+
+    def _on_progress(self, pct: int, rec: int, tot: int):
+        self.pbar.setValue(pct)
+        self.lbl_status.setText(f"Scaricamento pacchetto verificato... {rec / 1048576:.1f} / {max(tot, 1) / 1048576:.1f} MB ({pct}%)")
+
+    def _on_completed(self, info: dict):
+        if not info.get("ok"):
+            self.btn_install.setEnabled(True)
+            self.btn_later.setEnabled(True)
+            self.btn_later.setText("Chiudi")
+            QMessageBox.critical(self, "Errore Aggiornamento OTA", info.get("error", "Errore sconosciuto."))
+            return
+
+        pkg_type = info["pkg_type"]
+        pkg_path = Path(info["path"])
+        install_dir = get_app_root()
+        exe_target = Path(sys.executable) if getattr(sys, "frozen", False) else (install_dir / "KaioScale.exe")
+
+        self.lbl_status.setText("Verifica superata! Riavvio app e applicazione aggiornamento in corso...")
+        ps = build_apply_update_script(pkg_type, pkg_path, install_dir, os.getpid(), relaunch_exe=exe_target)
+        launch_detached_updater(ps)
+        self.accept()
+        QApplication.quit()
+        # Ensure frozen Nuitka executable releases file locks quickly for self-update
+        QTimer.singleShot(250, lambda: os._exit(0))
