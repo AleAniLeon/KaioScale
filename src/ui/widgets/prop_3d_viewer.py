@@ -11,8 +11,10 @@ Features:
 """
 from __future__ import annotations
 
+import ctypes
 import math
 import os
+import sys
 import numpy as np
 
 from PySide6.QtCore import Qt, Signal, QPointF, QRectF, QTimer, QEasingCurve, QVariantAnimation
@@ -21,13 +23,123 @@ from PySide6.QtWidgets import QWidget, QVBoxLayout
 
 from src.ui.design_tokens import get_theme_manager, make_tabular_font, parse_color
 
+
+class _NativeWinGL:
+    """Zero-dependency Windows opengl32.dll ctypes wrapper (avoids PyOpenGL/Nuitka plugin bugs)."""
+
+    GL_DEPTH_TEST = 0x0B71
+    GL_MULTISAMPLE = 0x809D
+    GL_NORMALIZE = 0x0BA1
+    GL_LIGHTING = 0x0B50
+    GL_LIGHT0 = 0x4000
+    GL_LIGHT1 = 0x4001
+    GL_COLOR_MATERIAL = 0x0B57
+    GL_LIGHT_MODEL_TWO_SIDE = 0x0B52
+    GL_TRUE = 1
+    GL_FALSE = 0
+    GL_SMOOTH = 0x1D01
+    GL_AMBIENT = 0x1200
+    GL_DIFFUSE = 0x1201
+    GL_SPECULAR = 0x1202
+    GL_POSITION = 0x1203
+    GL_FRONT_AND_BACK = 0x0408
+    GL_SHININESS = 0x1601
+    GL_COLOR_BUFFER_BIT = 0x00004000
+    GL_DEPTH_BUFFER_BIT = 0x00000100
+    GL_PROJECTION = 0x1701
+    GL_MODELVIEW = 0x1700
+    GL_VERTEX_ARRAY = 0x8074
+    GL_NORMAL_ARRAY = 0x8075
+    GL_COLOR_ARRAY = 0x8076
+    GL_FLOAT = 0x1406
+    GL_TRIANGLES = 0x0004
+    GL_QUADS = 0x0007
+    GL_LINE_LOOP = 0x0002
+    GL_BLEND = 0x0BE2
+    GL_SRC_ALPHA = 0x0302
+    GL_ONE_MINUS_SRC_ALPHA = 0x0303
+
+    def __init__(self):
+        lib = ctypes.windll.opengl32
+        self._lib = lib
+        c_u, c_i, c_f, c_d, c_p, c_b = (
+            ctypes.c_uint, ctypes.c_int, ctypes.c_float, ctypes.c_double, ctypes.c_void_p, ctypes.c_ubyte
+        )
+        lib.glEnable.argtypes = [c_u]
+        lib.glDisable.argtypes = [c_u]
+        lib.glClearColor.argtypes = [c_f, c_f, c_f, c_f]
+        lib.glClear.argtypes = [c_u]
+        lib.glViewport.argtypes = [c_i, c_i, c_i, c_i]
+        lib.glLightModeli.argtypes = [c_u, c_i]
+        lib.glShadeModel.argtypes = [c_u]
+        lib.glLightfv.argtypes = [c_u, c_u, ctypes.POINTER(c_f)]
+        lib.glMaterialfv.argtypes = [c_u, c_u, ctypes.POINTER(c_f)]
+        lib.glMaterialf.argtypes = [c_u, c_u, c_f]
+        lib.glMatrixMode.argtypes = [c_u]
+        lib.glLoadIdentity.argtypes = []
+        lib.glOrtho.argtypes = [c_d, c_d, c_d, c_d, c_d, c_d]
+        lib.glRotatef.argtypes = [c_f, c_f, c_f, c_f]
+        lib.glEnableClientState.argtypes = [c_u]
+        lib.glDisableClientState.argtypes = [c_u]
+        lib.glVertexPointer.argtypes = [c_i, c_u, c_i, c_p]
+        lib.glNormalPointer.argtypes = [c_u, c_i, c_p]
+        lib.glColorPointer.argtypes = [c_i, c_u, c_i, c_p]
+        lib.glDrawArrays.argtypes = [c_u, c_i, c_i]
+        lib.glBlendFunc.argtypes = [c_u, c_u]
+        lib.glDepthMask.argtypes = [c_b]
+        lib.glColor4f.argtypes = [c_f, c_f, c_f, c_f]
+        lib.glLineWidth.argtypes = [c_f]
+        lib.glBegin.argtypes = [c_u]
+        lib.glEnd.argtypes = []
+        lib.glVertex3f.argtypes = [c_f, c_f, c_f]
+
+    def glEnable(self, cap): self._lib.glEnable(cap)
+    def glDisable(self, cap): self._lib.glDisable(cap)
+    def glClearColor(self, r, g, b, a): self._lib.glClearColor(r, g, b, a)
+    def glClear(self, mask): self._lib.glClear(mask)
+    def glViewport(self, x, y, w, h): self._lib.glViewport(x, y, w, h)
+    def glLightModeli(self, pname, param): self._lib.glLightModeli(pname, param)
+    def glShadeModel(self, mode): self._lib.glShadeModel(mode)
+    def glLightfv(self, light, pname, vals):
+        arr = (ctypes.c_float * len(vals))(*vals)
+        self._lib.glLightfv(light, pname, arr)
+    def glMaterialfv(self, face, pname, vals):
+        arr = (ctypes.c_float * len(vals))(*vals)
+        self._lib.glMaterialfv(face, pname, arr)
+    def glMaterialf(self, face, pname, val): self._lib.glMaterialf(face, pname, float(val))
+    def glMatrixMode(self, mode): self._lib.glMatrixMode(mode)
+    def glLoadIdentity(self): self._lib.glLoadIdentity()
+    def glOrtho(self, l, r, b, t, n, f): self._lib.glOrtho(l, r, b, t, n, f)
+    def glRotatef(self, ang, x, y, z): self._lib.glRotatef(ang, x, y, z)
+    def glEnableClientState(self, arr): self._lib.glEnableClientState(arr)
+    def glDisableClientState(self, arr): self._lib.glDisableClientState(arr)
+    def glVertexPointer(self, size, typ, stride, arr):
+        self._lib.glVertexPointer(size, typ, stride, ctypes.c_void_p(arr.ctypes.data))
+    def glNormalPointer(self, typ, stride, arr):
+        self._lib.glNormalPointer(typ, stride, ctypes.c_void_p(arr.ctypes.data))
+    def glColorPointer(self, size, typ, stride, arr):
+        self._lib.glColorPointer(size, typ, stride, ctypes.c_void_p(arr.ctypes.data))
+    def glDrawArrays(self, mode, first, count): self._lib.glDrawArrays(mode, first, count)
+    def glBlendFunc(self, s, d): self._lib.glBlendFunc(s, d)
+    def glDepthMask(self, flag): self._lib.glDepthMask(1 if flag else 0)
+    def glColor4f(self, r, g, b, a): self._lib.glColor4f(r, g, b, a)
+    def glLineWidth(self, w): self._lib.glLineWidth(w)
+    def glBegin(self, mode): self._lib.glBegin(mode)
+    def glEnd(self): self._lib.glEnd()
+    def glVertex3f(self, x, y, z): self._lib.glVertex3f(x, y, z)
+
+
 try:
     from PySide6.QtOpenGLWidgets import QOpenGLWidget
-    from OpenGL import GL as gl
-    _HAS_GL = (os.environ.get("QT_QPA_PLATFORM") != "offscreen")
+    if sys.platform == "win32" and os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+        gl = _NativeWinGL()
+        _HAS_GL = True
+    else:
+        gl = None
+        _HAS_GL = False
 except Exception:
     QOpenGLWidget = None  # type: ignore[assignment]
-    gl = None  # type: ignore[assignment]
+    gl = None
     _HAS_GL = False
 
 

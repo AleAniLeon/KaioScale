@@ -39,12 +39,13 @@ def build(dist_base: Path | None = None):
         "--include-package=reportlab",
         "--include-package=cryptography",
         "--include-package=pyqtgraph",
-        "--include-package=OpenGL",
         "--include-package=PySide6.QtSvg",
         "--include-package=PySide6.QtOpenGLWidgets",
         "--include-package=PySide6.QtOpenGL",
         "--include-qt-plugins=iconengines,imageformats",
-        # Exclude unused heavy Qt/VTK backends to keep binary lean & fast
+        # Exclude unused heavy Qt/VTK/PyOpenGL backends to keep binary lean & fast
+        "--nofollow-import-to=OpenGL",
+        "--nofollow-import-to=glfw",
         "--nofollow-import-to=vtk",
         "--nofollow-import-to=vtkmodules",
         "--nofollow-import-to=trame",
