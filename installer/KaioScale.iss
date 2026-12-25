@@ -3,7 +3,7 @@
 ; Never bundles Python .py sources and NEVER bundles GPL OpenFOAM binaries (downloaded via WSL2 setup).
 
 #define MyAppName "KaioScale"
-#define MyAppVersion "1.0.5"
+#define MyAppVersion "2.0.0"
 #define MyAppPublisher "KaioScale Engineering"
 #define MyAppExeName "KaioScale.exe"
 #ifndef DistDir

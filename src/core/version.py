@@ -4,7 +4,7 @@ KaioScale Application Semantic Version & OTA GitHub Releases Feed Coordinates.
 import os
 import re
 
-APP_VERSION = "1.0.5"
+APP_VERSION = "2.0.0"
 
 # Dedicated GitHub repository hosting ONLY compiled binary Releases + latest.json (zero Python sources).
 # Replaced automatically by release/release_ota.py when configured, or overridden via KAIOSCALE_OTA_REPO.
