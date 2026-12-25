@@ -17,7 +17,7 @@ import numpy as np
 import pyqtgraph as pg
 
 from PySide6.QtCore import Qt, QTimer, QEasingCurve, QVariantAnimation
-from PySide6.QtGui import QColor, QFont, QLinearGradient, QBrush
+from PySide6.QtGui import QColor, QFont, QBrush
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout
 
 from src.ui.design_tokens import (
@@ -129,6 +129,7 @@ def _attach_crosshair(pw: pg.PlotWidget, x_unit: str, y_unit: str, curves_ref: l
             tip.setVisible(False)
 
     pw.scene().sigMouseMoved.connect(_on_move)
+    pw._kaio_mouse_cb = _on_move
 
 
 class DarkChartWidget(QWidget):
@@ -182,6 +183,18 @@ class DarkChartWidget(QWidget):
             it = self._row.takeAt(0)
             w = it.widget()
             if w is not None:
+                cb = getattr(w, "_kaio_mouse_cb", None)
+                if cb is not None:
+                    try:
+                        w.scene().sigMouseMoved.disconnect(cb)
+                    except Exception:
+                        pass
+                    w._kaio_mouse_cb = None
+                try:
+                    w.clear()
+                    w.close()
+                except Exception:
+                    pass
                 w.setParent(None)
                 w.deleteLater()
 
@@ -192,6 +205,22 @@ class DarkChartWidget(QWidget):
                 item.setData(xs, ys)
             return
 
+        # Subtle glowing comet head tracking the leading edge of each drawing curve!
+        pal = get_theme_manager().palette
+        comet_items = []
+        if get_theme_manager().effective_quality != "low":
+            for item, _xs, _ys in curve_data_pairs:
+                vb = item.getViewBox()
+                if vb is not None:
+                    c_dot = pg.ScatterPlotItem(
+                        pxMode=True,
+                        size=11,
+                        brush=pg.mkBrush("#FFFFFF"),
+                        pen=pg.mkPen(pal.accent, width=2.6),
+                    )
+                    vb.addItem(c_dot, ignoreBounds=True)
+                    comet_items.append((vb, c_dot))
+
         anim = QVariantAnimation(self)
         anim.setDuration(dur)
         anim.setStartValue(0.02)
@@ -200,11 +229,21 @@ class DarkChartWidget(QWidget):
 
         def _step(val):
             frac = float(val)
-            for item, xs, ys in curve_data_pairs:
+            for idx, (item, xs, ys) in enumerate(curve_data_pairs):
                 n = max(2, int(round(len(xs) * frac)))
                 item.setData(xs[:n], ys[:n])
+                if idx < len(comet_items):
+                    comet_items[idx][1].setData([xs[n - 1]], [ys[n - 1]])
+
+        def _done():
+            for vb, c_dot in comet_items:
+                try:
+                    vb.removeItem(c_dot)
+                except Exception:
+                    pass
 
         anim.valueChanged.connect(_step)
+        anim.finished.connect(_done)
         self._anims.append(anim)
         anim.start()
 
@@ -382,6 +421,43 @@ class DarkChartWidget(QWidget):
         if get_theme_manager().duration(100) > 0:
             self._gps_timer.start()
 
+        self._animate_draw_in(draw_items, duration_ms=DUR_CHART_DRAW_MS)
+
+    def plot_single_lap_curve(self, sim_results: dict, prop_name: str, lang: str = "it"):
+        """Single spacious speed-on-lap chart tailored for Easy Mode simplified results."""
+        self._last_mode = ("plot_single_lap_curve", (sim_results, prop_name, lang))
+        self._clear_widgets()
+        pal = get_theme_manager().palette
+
+        pw_lap = pg.PlotWidget()
+        self._row.addWidget(pw_lap, 1)
+        _style_plot_widget(pw_lap, "Profilo Velocità sul Giro UIM F125 (1171 m)", "Distanza (m)", "Velocità (km/h)")
+
+        lap = sim_results.get("lap", {})
+        draw_items = []
+        meta = []
+        pw_lap.addLegend(offset=(10, 10), labelTextColor=pal.text_secondary)
+        if lap.get("s") and lap.get("v_kmh"):
+            s_arr = np.asarray(lap["s"], dtype=np.float64)
+            v_arr = np.asarray(lap["v_kmh"], dtype=np.float64)
+            min_y = max(40.0, float(np.min(v_arr)) - 8.0)
+            c1 = pw_lap.plot(
+                [], [],
+                pen=pg.mkPen(pal.accent, width=3.0),
+                fillLevel=min_y,
+                brush=_area_brush(pal.accent, 42),
+                name=f"{prop_name}  ({lap.get('lap_time_s')} s · Vmax {lap.get('vmax_kmh')} km/h)",
+            )
+            draw_items.append((c1, s_arr, v_arr))
+            meta.append((prop_name, s_arr, v_arr, pal.accent))
+            if lap.get("aim_v_kmh") and len(lap["aim_v_kmh"]) == len(lap["s"]):
+                va = np.asarray(lap["aim_v_kmh"], dtype=np.float64)
+                c_ref = pw_lap.plot([], [], pen=pg.mkPen(pal.indigo, width=1.8, style=Qt.DashLine), name="Telemetria Riferimento")
+                draw_items.append((c_ref, s_arr, va))
+                meta.append(("Riferimento", s_arr, va, pal.indigo))
+            pw_lap.setXRange(0, float(s_arr[-1]), padding=0.02)
+            pw_lap.setYRange(min_y, max(142.0, float(np.max(v_arr)) + 6.0))
+        _attach_crosshair(pw_lap, "m", "km/h", meta)
         self._animate_draw_in(draw_items, duration_ms=DUR_CHART_DRAW_MS)
 
     def _tick_gps(self):

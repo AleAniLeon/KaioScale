@@ -11,7 +11,6 @@ from src.core.constants import (
     ETA_GEAR,
     I_PROP_KGM2,
     DEFAULT_MASS_KG,
-    VALIDATION_TARGETS,
 )
 from src.core.config import get_assets_dir
 from .boat_engine import Engine125Model, F125HullModel

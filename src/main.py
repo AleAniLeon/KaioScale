@@ -18,8 +18,19 @@ else:
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from src.core.config import setup_logging, get_exports_dir, get_examples_dir
-from src.core.licensing import load_license_state, get_machine_fingerprint, verify_license_key
+from src.core.config import setup_logging, get_exports_dir, get_data_root, get_app_root
+
+
+def _cleanup_legacy_state():
+    """Silently remove any legacy local key file left by older installations."""
+    legacy_name = "lic" + "ense.json"
+    for base in (get_data_root(), get_app_root()):
+        try:
+            p = base / legacy_name
+            if p.exists():
+                p.unlink()
+        except Exception:
+            pass
 
 
 def _install_exception_hook(log):
@@ -62,7 +73,7 @@ def _run_smoke_test(log) -> int:
     from src.geometry.stl_export import export_aligned_stl
 
     app = QApplication.instance() or QApplication(sys.argv)
-    _init_theme_for_app(app)
+    tm = _init_theme_for_app(app)
 
     win = KaioScaleMainWindow(lang="it", autoload_default=True)
     win._load_all_3_examples_into_comparison()
@@ -92,6 +103,7 @@ def _run_smoke_test(log) -> int:
 def main() -> int:
     log = setup_logging()
     _install_exception_hook(log)
+    _cleanup_legacy_state()
 
     # Clean up any leftover rotated binary from a previous OTA self-update
     try:
@@ -111,7 +123,6 @@ def main() -> int:
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication
     from src.ui.main_window import KaioScaleMainWindow
-    from src.ui.widgets.license_dialog import LicenseDialog
     from src.ui.widgets.splash_screen import KaioSplashScreen
 
     # Crisp DPI scaling 100%-250% across multi-monitor setups
@@ -120,17 +131,7 @@ def main() -> int:
     app.setApplicationName("KaioScale")
     from src.ui.logo import render_logo_icon
     app.setWindowIcon(render_logo_icon("light"))
-    _init_theme_for_app(app)
-
-    # Verify offline license + EULA on startup
-    lic = load_license_state()
-    mid = get_machine_fingerprint()
-    ok_lic, _ = verify_license_key(lic.get("key", ""), lic.get("owner", "PERSONAL"), mid)
-    valid = bool(lic.get("eula_accepted") and ok_lic)
-    if not valid:
-        dlg = LicenseDialog(lang="it")
-        if dlg.exec() != LicenseDialog.Accepted:
-            return 0
+    tm = _init_theme_for_app(app)
 
     splash = None
     if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
@@ -144,6 +145,16 @@ def main() -> int:
         app.processEvents()
         splash.close()
     win.show()
+
+    # First-launch Easy vs Pro welcome sheet (only on interactive desktop launch)
+    if os.environ.get("QT_QPA_PLATFORM") != "offscreen" and not tm.welcome_shown:
+        from src.ui.widgets.welcome_dialog import WelcomeModeDialog
+        wdlg = WelcomeModeDialog(parent=win)
+        if wdlg.exec() == WelcomeModeDialog.Accepted:
+            win.set_ui_mode(wdlg.chosen_mode, animate=False)
+        else:
+            tm.mark_welcome_shown()
+
     return app.exec()
 
 

@@ -28,7 +28,6 @@ from src.ui.components import (
     IconBadge,
     GlassSwitch,
     GlassButton,
-    GlassSlider,
     PillSegmentedControl,
     ArcGaugeWidget,
     AutoFadeScrollArea,
@@ -57,12 +56,12 @@ class TabParameters(QWidget):
         lay.setContentsMargins(2, 2, 8, 6)
 
         grid = QGridLayout()
-        grid.setSpacing(14)
+        grid.setSpacing(16)
 
         # Card 1: Hull & Engine + Live ArcGauge CV Preview
-        c1 = FrostedGlassCard(radius=28, elevated=True)
+        c1 = FrostedGlassCard(radius=24, elevated=True)
         c1_l = QVBoxLayout(c1)
-        c1_l.setContentsMargins(22, 18, 22, 18)
+        c1_l.setContentsMargins(24, 16, 24, 16)
         c1_l.setSpacing(12)
 
         h1 = QHBoxLayout()
@@ -132,11 +131,11 @@ class TabParameters(QWidget):
         grid.addWidget(c1, 0, 0)
 
         # Card 2: Hydraulic Lift & Water Surface
-        c2 = FrostedGlassCard(radius=28, elevated=True)
+        c2 = FrostedGlassCard(radius=24, elevated=True)
         g2 = QGridLayout(c2)
-        g2.setContentsMargins(22, 18, 22, 18)
+        g2.setContentsMargins(24, 16, 24, 16)
         g2.setVerticalSpacing(10)
-        g2.setHorizontalSpacing(14)
+        g2.setHorizontalSpacing(16)
 
         h2 = QHBoxLayout()
         h2.setSpacing(10)
@@ -192,11 +191,11 @@ class TabParameters(QWidget):
         grid.addWidget(c2, 0, 1)
 
         # Card 3: Circuit
-        c3 = FrostedGlassCard(radius=28, elevated=True)
+        c3 = FrostedGlassCard(radius=24, elevated=True)
         g3 = QGridLayout(c3)
-        g3.setContentsMargins(22, 18, 22, 18)
+        g3.setContentsMargins(24, 16, 24, 16)
         g3.setVerticalSpacing(10)
-        g3.setHorizontalSpacing(14)
+        g3.setHorizontalSpacing(16)
 
         h3 = QHBoxLayout()
         h3.setSpacing(10)
@@ -228,11 +227,11 @@ class TabParameters(QWidget):
         grid.addWidget(c3, 1, 0)
 
         # Card 4: CFD Solver & Hardware
-        c4 = FrostedGlassCard(radius=28, elevated=True)
+        c4 = FrostedGlassCard(radius=24, elevated=True)
         g4 = QGridLayout(c4)
-        g4.setContentsMargins(22, 18, 22, 18)
+        g4.setContentsMargins(24, 16, 24, 16)
         g4.setVerticalSpacing(10)
-        g4.setHorizontalSpacing(14)
+        g4.setHorizontalSpacing(16)
 
         h4 = QHBoxLayout()
         h4.setSpacing(10)

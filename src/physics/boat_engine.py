@@ -15,7 +15,6 @@ from src.core.constants import (
     ADDED_MASS_SURGE_FRAC,
     GEAR_RATIO,
     ETA_GEAR,
-    I_PROP_KGM2,
     ENG_RPM_PTS,
     ENG_TQ_CRANK_BASE,
     DEFAULT_CALIBRATED_POWER_SCALE,

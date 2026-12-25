@@ -1,6 +1,6 @@
 """
-Closed-Source Native Windows Compiler Build Script for KaioScale (Nuitka --standalone).
-Asserts ZERO Python .py source files remain inside the distributable package!
+Standalone Native Windows Compiler Build Script for KaioScale (Nuitka --standalone).
+Produces a lean, fast self-contained Windows bundle with zero unused heavy dependencies.
 """
 import argparse
 import os
@@ -35,7 +35,6 @@ def build(dist_base: Path | None = None):
         f"--include-data-dir={ROOT / 'docs'}=docs",
         "--include-package=src",
         "--include-package=OCP",
-        "--include-package=trimesh",
         "--include-package=reportlab",
         "--include-package=cryptography",
         "--include-package=pyqtgraph",
@@ -43,7 +42,11 @@ def build(dist_base: Path | None = None):
         "--include-package=PySide6.QtOpenGLWidgets",
         "--include-package=PySide6.QtOpenGL",
         "--include-qt-plugins=iconengines,imageformats",
-        # Exclude unused heavy Qt/VTK/PyOpenGL backends to keep binary lean & fast
+        # Exclude unused heavy Qt/VTK/PyOpenGL/trimesh/scipy/numba backends to keep installer & OTA lean!
+        "--nofollow-import-to=trimesh",
+        "--nofollow-import-to=scipy",
+        "--nofollow-import-to=numba",
+        "--nofollow-import-to=llvmlite",
         "--nofollow-import-to=OpenGL",
         "--nofollow-import-to=glfw",
         "--nofollow-import-to=vtk",

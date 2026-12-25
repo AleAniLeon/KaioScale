@@ -37,7 +37,10 @@ class TabResults(QWidget):
         super().__init__(parent)
         self.lang = lang
         self._build_ui()
-        get_theme_manager().theme_changed.connect(lambda _p: self._refresh_icons())
+        get_theme_manager().theme_changed.connect(self._on_theme_changed)
+
+    def _on_theme_changed(self, _p=None):
+        self._refresh_icons()
 
     def _build_ui(self):
         root = QVBoxLayout(self)
@@ -74,34 +77,37 @@ class TabResults(QWidget):
         hero_row.setSpacing(10)
         self._kpis: dict[str, AnimatedKpiTile] = {}
         specs = [
-            ("lap", "Tempo Giro (1171 m)", "bolt", "accent"),
-            ("vmax", "Vmax Rettilineo", "gauge", "indigo"),
-            ("launch_lift", "0–120 km/h (Con Lift)", "play", "success"),
-            ("launch_nolift", "0–120 (Lift Fisso)", "water", "warning"),
+            ("lap", "Tempo Giro (1171 m)", "bolt", "accent", "Tempo stimato sul giro completo del circuito gara UIM da 1171 m."),
+            ("vmax", "Vmax Rettilineo", "gauge", "indigo", "Velocità massima raggiunta a fine rettilineo (km/h)."),
+            ("launch_lift", "0–120 km/h (Con Lift)", "play", "success", "Tempo da fermo a 120 km/h sfruttando il pedale lift (-4.5 cm)."),
+            ("launch_nolift", "0–120 (Lift Fisso)", "water", "warning", "Tempo da fermo a 120 km/h mantenendo l'elica fissa a mezza immersione."),
         ]
-        for k, title, ic, role in specs:
+        for k, title, ic, role, tip in specs:
             tile = AnimatedKpiTile(title, icon_name=ic, accent_role=role)
+            tile.setToolTip(tip)
             self._kpis[k] = tile
             hero_row.addWidget(tile, 2)
 
-        # Dual ArcGauge Glass Card (exact match to Smart-Home ring gauges!)
-        gauge_card = FrostedGlassCard(radius=26, elevated=True)
+        # Dual ArcGauge Glass Card (concentric radius 24px matching sibling KPI tiles!)
+        gauge_card = FrostedGlassCard(radius=24, elevated=True)
         gl = QHBoxLayout(gauge_card)
         gl.setContentsMargins(12, 8, 12, 8)
         gl.setSpacing(8)
         self.gauge_eta = ArcGaugeWidget("η 128", unit="%", min_val=0.0, max_val=50.0, variant="gradient", size=104, stroke=9.0)
+        self.gauge_eta.setToolTip("Rendimento propulsivo VOF a 128 km/h: quota di potenza convertita in spinta utile.")
         self.gauge_rpm = ArcGaugeWidget("Regime", unit="k", min_val=11.0, max_val=15.0, variant="indigo", size=104, stroke=9.0)
+        self.gauge_rpm.setToolTip("Giri motore raggiunti alla velocità massima (finestra ottimale 125cc 2T: 13.950–14.100 rpm).")
         gl.addWidget(self.gauge_eta)
         gl.addWidget(self.gauge_rpm)
         hero_row.addWidget(gauge_card, 3)
         root.addLayout(hero_row)
 
         # Spacious Frosted Diagnosis Card
-        self.diag_card = FrostedGlassCard(accent=True, radius=26, elevated=True)
+        self.diag_card = FrostedGlassCard(accent=True, radius=24, elevated=True)
         dl = QHBoxLayout(self.diag_card)
-        dl.setContentsMargins(18, 12, 18, 12)
-        dl.setSpacing(14)
-        dl.addWidget(IconBadge("sparkle", accent_role="accent", size=38), 0, Qt.AlignTop)
+        dl.setContentsMargins(16, 12, 16, 12)
+        dl.setSpacing(12)
+        dl.addWidget(IconBadge("sparkle", accent_role="accent", size=36), 0, Qt.AlignTop)
         dt = QVBoxLayout()
         dt.setSpacing(4)
         self.lbl_diag_head = QLabel("Diagnosi Automatica Ingegneristica")
@@ -115,9 +121,9 @@ class TabResults(QWidget):
         root.addWidget(self.diag_card)
 
         # Charts & Table inside Frosted Bento Card
-        chart_card = FrostedGlassCard(radius=28, elevated=True)
+        chart_card = FrostedGlassCard(radius=24, elevated=True)
         cl = QVBoxLayout(chart_card)
-        cl.setContentsMargins(16, 12, 16, 12)
+        cl.setContentsMargins(16, 12, 16, 16)
         self.subtabs = QTabWidget()
         self.subtabs.setObjectName("SubTabs")
         cl.addWidget(self.subtabs, 1)
@@ -132,12 +138,28 @@ class TabResults(QWidget):
         twl = QVBoxLayout(tbl_wrap)
         twl.setContentsMargins(4, 4, 4, 4)
         self.tbl_cfd = QTableWidget(0, 12)
-        self.tbl_cfd.setHorizontalHeaderLabels([
-            "Punto", "Origine", "V (km/h)", "RPM Elica", "Deriva", "Imm. Y", "J",
-            "Spinta Fz (N)", "Coppia Q (Nm)", "Potenza (CV)", "η VOF (%)", "Vibrazioni Qpp"
-        ])
+        cfd_headers = [
+            ("Punto", "Identificativo punto operativo CFD"),
+            ("Origine", "CFD Reale OpenFOAM o Stima geometrica"),
+            ("V", "Velocità barca (km/h)"),
+            ("RPM", "Regime elica (rpm)"),
+            ("Deriva", "Angolo di deriva in curva (°)"),
+            ("Imm. Y", "Quota linea acqua Y rispetto asse mozzo (mm)"),
+            ("J", "Rapporto di avanzamento adimensionale"),
+            ("Fz (N)", "Spinta assiale netta (N)"),
+            ("Q (Nm)", "Coppia assorbita all'albero elica (Nm)"),
+            ("CV", "Potenza assorbita all'albero (CV)"),
+            ("η (%)", "Rendimento propulsivo VOF (%)"),
+            ("Qpp", "Oscillazione coppia picco-picco (vibrazioni)"),
+        ]
+        self.tbl_cfd.setHorizontalHeaderLabels([h[0] for h in cfd_headers])
+        for ci, (_, tip) in enumerate(cfd_headers):
+            it_h = self.tbl_cfd.horizontalHeaderItem(ci)
+            if it_h:
+                it_h.setToolTip(tip)
         self.tbl_cfd.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.tbl_cfd.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        self.tbl_cfd.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
         style_modern_table(self.tbl_cfd, editable=False, row_height=36)
         twl.addWidget(self.tbl_cfd)
         self.subtabs.addTab(tbl_wrap, "Tabella Completa Punti CFD A–E")
@@ -217,10 +239,18 @@ class TabResults(QWidget):
         self.gauge_rpm.set_value(rpm_v / 1000.0, "{:.2f}", "k", subtext="RPM Vmax")
 
         diag = sim_results.get("diagnosis_it" if self.lang == "it" else "diagnosis_en", {})
-        b_col = diag.get("badge_color", pal.accent)
+        status_code = str(diag.get("status_code", "—")).upper()
+        status_color_map = {
+            "BILANCIATA": pal.success,
+            "OTTIMALE": pal.success,
+            "SCARICA": pal.warning,
+            "CARICA": pal.warning,
+            "CRITICA": pal.error,
+        }
+        b_col = status_color_map.get(status_code, pal.accent)
         self.diag_card.set_accent_border(b_col)
         self.lbl_diag_head.setText(
-            f"<span style='color:{b_col}'>[{diag.get('status_code', '—')}]</span> {diag.get('headline', '')}"
+            f"<span style='color:{b_col}'>[{status_code}]</span> {diag.get('headline', '')}"
         )
         lines = [f"• {b}" for b in diag.get("bullets", [])] + [
             f"<b style='color:{pal.indigo}'>→ {r}</b>" for r in diag.get("recommendations", [])

@@ -11,7 +11,6 @@ from pathlib import Path
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-import numpy as np
 
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
@@ -24,7 +23,6 @@ from reportlab.platypus import (
     Table,
     TableStyle,
     Image,
-    PageBreak,
 )
 
 

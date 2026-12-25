@@ -10,12 +10,10 @@ from src.ui.design_tokens import (
     LIGHT_TOKENS,
     ThemePalette,
     RADIUS_CONTROL,
-    RADIUS_CARD,
     RADIUS_MODAL,
     TYPE_LARGE_TITLE,
     TYPE_TITLE,
     TYPE_HEADLINE,
-    TYPE_BODY,
     TYPE_SUBBODY,
     TYPE_CAPTION,
     TYPE_MICRO,
@@ -103,7 +101,9 @@ QLabel#StatusPill {{
     color: {t.text_primary};
     border: 1px solid {t.border_card};
     border-radius: 16px;
-    padding: 6px 14px;
+    padding: 4px 14px;
+    min-height: 24px;
+    qproperty-alignment: AlignCenter;
     font-size: {TYPE_CAPTION}px;
     font-weight: 600;
 }}
@@ -313,7 +313,7 @@ QTableWidget {{
 }}
 
 QTableWidget::item {{
-    padding: 7px 12px;
+    padding: 4px 6px;
     border: none;
     border-radius: 10px;
 }}
@@ -335,13 +335,12 @@ QHeaderView {{
 QHeaderView::section {{
     background-color: {t.bg_table_header};
     color: {t.text_muted};
-    padding: 9px 10px;
+    padding: 0px 6px;
     border: none;
     border-bottom: 1px solid {t.border_subtle};
     font-weight: 700;
     font-size: {TYPE_MICRO}px;
-    text-transform: uppercase;
-    letter-spacing: 0.4px;
+    letter-spacing: 0.2px;
 }}
 
 QTableCornerButton::section {{

@@ -31,7 +31,6 @@ from src.core.updater import (
     fetch_update_manifest,
     download_and_verify_package,
     build_apply_update_script,
-    launch_detached_updater,
 )
 
 

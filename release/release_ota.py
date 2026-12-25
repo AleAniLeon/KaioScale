@@ -79,7 +79,7 @@ def create_delta_patch_zip(dist_dir: Path, out_zip: Path) -> Path:
             dp = dist_dir / dll_name
             if dp.exists():
                 zf.write(dp, dll_name)
-        for sub in ("assets", "docs", "cryptography", "pyqtgraph", "PySide6", "llvmlite", "llvmlite.libs", "numba"):
+        for sub in ("assets", "docs", "cryptography", "pyqtgraph", "PySide6"):
             base = dist_dir / sub
             if base.exists():
                 for fp in base.rglob("*"):
@@ -135,7 +135,7 @@ def main():
     assert len(list(dist_main.rglob("*.py"))) == 0, "Closed-source violation: .py files inside main.dist!"
 
     # Clean transient files & stray Windows Resource Editor .tmp files before packaging
-    for rem in ("license.json", "ui_settings.json", "logs", "exports", "cache", "cfd_cases", "updates"):
+    for rem in ("ui_settings.json", "logs", "exports", "cache", "cfd_cases", "updates"):
         p = dist_main / rem
         if p.is_dir():
             shutil.rmtree(p, ignore_errors=True)

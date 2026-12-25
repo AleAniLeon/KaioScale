@@ -4,12 +4,12 @@ New KaioScale SVG squircle logo scales/fades in gently with smooth progress swee
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QTimer, QEasingCurve, QVariantAnimation
-from PySide6.QtGui import QPainter, QColor, QPen, QBrush, QLinearGradient
+from PySide6.QtCore import Qt, QEasingCurve, QVariantAnimation
+from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QLabel, QFrame
 
 from src.core.version import APP_VERSION
-from src.ui.design_tokens import get_theme_manager, parse_color
+from src.ui.design_tokens import get_theme_manager
 from src.ui.logo import render_logo_pixmap
 
 
@@ -36,7 +36,8 @@ class _AnimatedEmblem(QWidget):
         self.update()
 
     def paintEvent(self, event):
-        pm = render_logo_pixmap(self._sz, "light")
+        pal = get_theme_manager().palette
+        pm = render_logo_pixmap(self._sz, "dark" if pal.is_dark else "light", palette=pal)
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
         p.setRenderHint(QPainter.SmoothPixmapTransform, True)
@@ -75,7 +76,7 @@ class KaioSplashScreen(QWidget):
         pal = get_theme_manager().palette
         t = QLabel(
             f"<span style='font-size:24px;font-weight:700;color:{pal.text_primary};'>Kaio</span>"
-            f"<span style='font-size:24px;font-weight:600;color:{pal.indigo if not pal.is_dark else pal.accent_end};'>Scale</span>"
+            f"<span style='font-size:24px;font-weight:600;color:{pal.accent};'>Scale</span>"
         )
         t.setAlignment(Qt.AlignCenter)
         cl.addWidget(t)

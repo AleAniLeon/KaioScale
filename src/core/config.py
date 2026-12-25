@@ -33,7 +33,7 @@ def _is_writable_dir(p: Path) -> bool:
 
 def get_data_root() -> Path:
     r"""
-    Return writable directory for logs, CFD runs, cache, presets, and license.
+    Return writable directory for logs, CFD runs, cache, settings, and presets.
     Uses ENV override -> D:\KaioScale (dev) -> %LOCALAPPDATA%\KaioScale (Program Files).
     """
     env_dir = os.environ.get("KAIOSCALE_DATA_DIR")

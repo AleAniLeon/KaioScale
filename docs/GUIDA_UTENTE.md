@@ -1,12 +1,12 @@
 # KaioScale — Guida Rapida Utente (UIM Formula 125 Hydro GP)
 
-1. Avvia **KaioScale** (al primo avvio accetta la licenza EULA e genera/inserisci la chiave locale).
-2. Nel tab **1. Elica**, trascina un file `.stp` / `.step` / `.stl` nella finestra 3D oppure clicca una delle 3 eliche di riferimento (`F125_OPT_V2`, `USA.stp`, `B-004-2`).
-3. Esplora il modello 3D ruotandolo col mouse e controlla subito diametro, `EAR`, passo a `0.7R` e rake rilevati.
-4. Nel tab **2. Parametri** regola peso barca+pilota (`190 kg`), pedale lift (`45 mm`), acqua liscia o mossa e numero core CPU (`N-1`).
-5. Nel tab **3. Simulazione** scegli **Modalità RAPIDA** (risultati in secondi o stima geometrica su nuove eliche) oppure **Modalità COMPLETA** (CFD OpenFOAM v2412 reale sui punti A-E selezionati).
-6. In **Modalità COMPLETA** puoi mettere in Pausa (salva stato OpenFOAM) o riprendere in qualsiasi momento e monitorare residui ed ETA.
-7. Nel tab **4. Risultati** leggi tabella CFD, tempo giro (`1171 m`), Vmax, parziali `0-120 km/h` con/senza lift e la diagnosi automatica sul carico elica.
-8. Premi **+ Aggiungi al Confronto** (o **Carica Tutte e 3** nel tab **5. Confronto**) per paragonare fianco a fianco curve e prestazioni.
-9. Nel tab **6. Export** esporta la tua `.stl` allineata, oppure il report PDF A4, le tabelle CSV o l'archivio JSON.
-10. Se usi un PC senza OpenFOAM, clicca **Ambiente CFD / Self-Check** in alto per installare/verificare automaticamente WSL2 Ubuntu + OpenFOAM v2412.
+1. Avvia **KaioScale**: tutte le funzioni sono sbloccate da subito e utilizzabili anche offline senza registrazione. Al primo avvio puoi scegliere **Modalità Easy** (3 passi guidati) o **Modalità Pro** (completa).
+2. In **Modalità Easy**: scegli una delle 3 eliche di riferimento (`F125_OPT_V2`, `USA`, `B-004-2`) o carica un file `.stp` / `.step` / `.stl`, seleziona lo scenario UIM F125, premi **Simula** e leggi subito KPI, verdetto e grafico. Premi **Mostra dettagli (Pro)** per approfondire sulla stessa elica.
+3. In **Modalità Pro — 1. Elica**: ruota il modello 3D col tasto sinistro, fai pan col tasto destro/centrale, zooma con la rotella verso il cursore e fai doppio clic per ricentrare. Verifica diametro `D`, `EAR`, passo a `0.7R` e distribuzione radiale.
+4. In **2. Parametri**: regola peso barca+pilota (`190 kg`), pedale lift (`45 mm`), stato acqua, circuito e core CPU (`N-1`), oppure salva/carica preset JSON.
+5. In **3. Simulazione**: scegli **Rapida** (risultati immediati da cache CFD o stima geometrica) oppure **Completa OpenFOAM v2412** (CFD reale VOF `interFoam` con mozzo chiuso, pausa/ripresa e residui live).
+6. In **4. Risultati**: consulta i KPI, gli indicatori ad arco (`η`, `RPM`), la diagnosi automatica sul carico elica e i grafici sincronizzati giro / 0–120 / GPS.
+7. In **5. Confronto**: paragona fianco a fianco più eliche con card dedicate, barre `Vmax` e tabella completa.
+8. In **6. Export**: esporta la mesh `.stl` allineata, il report PDF A4, i dati CSV (Excel) o l'archivio JSON.
+9. Personalizza l'aspetto dal vivo: scegli tra i 3 temi colore (**Pietra & Salvia**, **Oceano**, **Grafite**) in **Impostazioni** e regola **Trasparenza**, **Sfocatura** ed effetti **Liquid Glass** direttamente dal pulsante goccia nella barra superiore.
+10. Per eseguire simulazioni CFD complete su un PC nuovo, clicca **CFD** in alto per installare/verificare automaticamente OpenFOAM v2412 (Windows Nativo + MS-MPI o WSL2 Ubuntu).

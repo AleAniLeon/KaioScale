@@ -7,15 +7,12 @@ import os
 import json
 import math
 import hashlib
-import tempfile
 import numpy as np
 
 from src.core.config import get_cache_dir
 from .hub_closer import (
     read_stl_triangles_mm,
     plug_hub_bore_tris,
-    write_binary_stl_mm,
-    export_ascii_stl_m_closed_hub,
 )
 from .metrology import analyze_triangles_mm
 
@@ -288,6 +285,8 @@ def load_propeller_file(file_path: str, linear_deflection_mm: float = 0.012) -> 
                 "metrology": meta_j["metrology"],
                 "geom_hash": meta_j["geom_hash"],
             }
+            if len(_MEM_PROP_CACHE) >= 8:
+                _MEM_PROP_CACHE.pop(next(iter(_MEM_PROP_CACHE)))
             _MEM_PROP_CACHE[cache_sig] = res
             return dict(res)
         except Exception:
@@ -324,6 +323,8 @@ def load_propeller_file(file_path: str, linear_deflection_mm: float = 0.012) -> 
         "metrology": metro,
         "geom_hash": geom_hash,
     }
+    if len(_MEM_PROP_CACHE) >= 8:
+        _MEM_PROP_CACHE.pop(next(iter(_MEM_PROP_CACHE)))
     _MEM_PROP_CACHE[cache_sig] = res
     try:
         np.savez(str(npz_p), aligned=aligned_tris, closed=closed_tris, preview=preview_tris)

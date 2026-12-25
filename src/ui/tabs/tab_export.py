@@ -5,7 +5,7 @@ Full-Pill Action Buttons, and Animated Completion State Badges.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QWidget,
     QVBoxLayout,
@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.ui.design_tokens import get_theme_manager
-from src.ui.components import FrostedGlassCard, IconBadge, GlassButton, GlassSwitch, svg_icon
+from src.ui.components import FrostedGlassCard, IconBadge, GlassButton, GlassSwitch, CompletionCheckmark, svg_icon
 
 
 class TabExport(QWidget):
@@ -28,8 +28,12 @@ class TabExport(QWidget):
         super().__init__(parent)
         self.lang = lang
         self._status_badges: dict[str, QLabel] = {}
+        self._status_checks: dict[str, CompletionCheckmark] = {}
         self._build_ui()
-        get_theme_manager().theme_changed.connect(lambda _p: self._refresh_icons())
+        get_theme_manager().theme_changed.connect(self._on_theme_changed)
+
+    def _on_theme_changed(self, _p=None):
+        self._refresh_icons()
 
     def _make_card_header(self, icon_name: str, role: str, title: str, key: str) -> QHBoxLayout:
         row = QHBoxLayout()
@@ -42,6 +46,10 @@ class TabExport(QWidget):
         st = QLabel("")
         st.hide()
         self._status_badges[key] = st
+        chk = CompletionCheckmark(size=22)
+        chk.hide()
+        self._status_checks[key] = chk
+        row.addWidget(chk)
         row.addWidget(st)
         return row
 
@@ -58,9 +66,9 @@ class TabExport(QWidget):
         grid.setSpacing(16)
 
         # Card 1: Aligned STL
-        c1 = FrostedGlassCard(radius=28, elevated=True)
+        c1 = FrostedGlassCard(radius=24, elevated=True)
         l1 = QVBoxLayout(c1)
-        l1.setContentsMargins(24, 22, 24, 22)
+        l1.setContentsMargins(24, 24, 24, 24)
         l1.setSpacing(12)
         l1.addLayout(self._make_card_header("cube", "accent", "STL Originale Allineata (+Z, LH)", "STL"))
         d1 = QLabel(
@@ -80,9 +88,9 @@ class TabExport(QWidget):
         grid.addWidget(c1, 0, 0)
 
         # Card 2: PDF Technical Report
-        c2 = FrostedGlassCard(radius=28, elevated=True)
+        c2 = FrostedGlassCard(radius=24, elevated=True)
         l2 = QVBoxLayout(c2)
-        l2.setContentsMargins(24, 22, 24, 22)
+        l2.setContentsMargins(24, 24, 24, 24)
         l2.setSpacing(12)
         l2.addLayout(self._make_card_header("file_pdf", "indigo", "Report Tecnico PDF Completo (A4)", "Report PDF"))
         d2 = QLabel(
@@ -100,9 +108,9 @@ class TabExport(QWidget):
         grid.addWidget(c2, 0, 1)
 
         # Card 3: CSV (Excel)
-        c3 = FrostedGlassCard(radius=28, elevated=True)
+        c3 = FrostedGlassCard(radius=24, elevated=True)
         l3 = QVBoxLayout(c3)
-        l3.setContentsMargins(24, 22, 24, 22)
+        l3.setContentsMargins(24, 24, 24, 24)
         l3.setSpacing(12)
         l3.addLayout(self._make_card_header("chart", "success", "Tabella Dati CSV (Excel)", "CSV"))
         d3 = QLabel(
@@ -118,9 +126,9 @@ class TabExport(QWidget):
         grid.addWidget(c3, 1, 0)
 
         # Card 4: JSON Archive
-        c4 = FrostedGlassCard(radius=28, elevated=True)
+        c4 = FrostedGlassCard(radius=24, elevated=True)
         l4 = QVBoxLayout(c4)
-        l4.setContentsMargins(24, 22, 24, 22)
+        l4.setContentsMargins(24, 24, 24, 24)
         l4.setSpacing(12)
         l4.addLayout(self._make_card_header("compare", "cyan", "Archivio Completo JSON", "JSON"))
         d4 = QLabel(
@@ -140,11 +148,14 @@ class TabExport(QWidget):
         self._refresh_icons()
 
     def mark_exported(self, kind: str, filename: str):
-        """Show crisp animated completion pill badge on the card after export finishes."""
+        """Show animated drawing checkmark + particle burst & pill badge after export finishes."""
         pal = get_theme_manager().palette
+        chk = self._status_checks.get(kind)
+        if chk is not None:
+            chk.trigger()
         st = self._status_badges.get(kind)
         if st is not None:
-            st.setText(f"✓ {filename}")
+            st.setText(filename)
             st.setStyleSheet(
                 f"background-color: {pal.success_soft}; color: {pal.success}; "
                 f"border: 1px solid {pal.success}; border-radius: 12px; padding: 4px 10px; "

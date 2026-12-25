@@ -1,8 +1,8 @@
 """
 KaioScale Main Application Window — v3 Frosted Glassmorphism Architecture:
   - GlassBackdropWidget with softly drifting blurred pastel aura mesh (Light & Dark)
-  - Top Frosted Glass Header Bar: Brand Logo + Page Title + Active Prop Chip + Gradient Simula +
-    OpenFOAM Pill + Unified [ Chiaro | Scuro ] Pill Switch + Settings/Info + License
+  - Top Liquid Glass Header Bar: Brand Logo + Page Title + Active Prop Chip + Easy/Pro Switch +
+    Simula + CFD Pill + [ Chiaro | Scuro ] Switch + Liquid Glass Popover + Settings + Informazioni
   - Left Floating Vertical Pill Sidebar (spring-sliding white circle across 6 sections)
   - Center 36px Rounded Frosted Inner Bay with 60fps OpenGL-safe Crossfade+Slide transitions
   - Bottom Floating Pill Propeller Selector (F125_OPT_V2 | USA | B-004-2 | +)
@@ -17,17 +17,17 @@ import copy
 import logging
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, QThread, Signal, QUrl
+from PySide6.QtCore import QTimer, QThread, Signal, QUrl, QEasingCurve, QPropertyAnimation
 from PySide6.QtGui import QIcon, QKeySequence, QShortcut, QDesktopServices
 from PySide6.QtWidgets import (
     QMainWindow,
-    QWidget,
     QVBoxLayout,
     QHBoxLayout,
     QLabel,
-    QFrame,
     QFileDialog,
     QMessageBox,
+    QStackedWidget,
+    QGraphicsOpacityEffect,
 )
 
 from src.core.constants import DEFAULT_SIM_CONFIG, STANDARD_CFD_MATRIX
@@ -67,11 +67,14 @@ from .tabs import (
     TabResults,
     TabComparison,
     TabExport,
+    EasyModeView,
 )
+from .tabs.easy_mode_view import EASY_SCENARIOS
 from .widgets.env_wizard import EnvironmentWizardDialog
-from .widgets.license_dialog import LicenseDialog
+from .widgets.about_dialog import AboutDialog
 from .widgets.update_dialog import UpdateDialog
 from .widgets.settings_dialog import SettingsDialog
+from .widgets.glass_popover import GlassQuickPopover
 
 log = logging.getLogger("kaioscale")
 
@@ -206,6 +209,7 @@ class KaioScaleMainWindow(QMainWindow):
         self._last_sim_results: dict | None = None
         self._comparison_items: list[dict] = []
         self._revealed_tabs: set[int] = set()
+        self._last_easy_sig: tuple | None = None
 
         self._sim_config = copy.deepcopy(DEFAULT_SIM_CONFIG)
         self._sim_config["cpu_cores"] = detect_default_mpi_cores()
@@ -247,33 +251,45 @@ class KaioScaleMainWindow(QMainWindow):
         # =====================================================================
         hdr = FrostedGlassCard(radius=24, elevated=True)
         hl = QHBoxLayout(hdr)
-        hl.setContentsMargins(18, 10, 18, 10)
-        hl.setSpacing(12)
+        hl.setContentsMargins(14, 8, 14, 8)
+        hl.setSpacing(8)
 
-        self._brand = BrandLogoMark(icon_size=36, show_subtitle=False)
+        self._brand = BrandLogoMark(icon_size=34, show_subtitle=False)
         hl.addWidget(self._brand)
 
         self.lbl_page_title = QLabel("Elica & 3D")
         self.lbl_page_title.setObjectName("SectionTitle")
-        hl.addSpacing(4)
         hl.addWidget(self.lbl_page_title)
-        hl.addSpacing(6)
 
-        self.lbl_active_pill = QLabel("Nessuna elica caricata")
+        self.lbl_active_pill = QLabel("Nessuna elica")
         self.lbl_active_pill.setObjectName("StatusPill")
+        self.lbl_active_pill.setMaximumWidth(235)
         hl.addWidget(self.lbl_active_pill)
-        hl.addStretch()
+        hl.addStretch(1)
+
+        # Liquid Easy | Pro mode selector
+        self.mode_switch = PillSegmentedControl(
+            [("Easy", "sparkle"), ("Pro", "sliders")],
+            pill_style="gradient",
+            height=36,
+        )
+        self.mode_switch.setToolTip("Passa tra Modalità Easy (3 passi guidati) e Modalità Pro (completa)")
+        self.mode_switch.currentChanged.connect(self._on_mode_pill_changed)
 
         self.btn_quick_run_top = GlassButton("Simula")
         self.btn_quick_run_top.setObjectName("PrimaryBtn")
+        self.btn_quick_run_top.setFixedHeight(36)
+        self.btn_quick_run_top.setMinimumWidth(92)
         self.btn_quick_run_top.setToolTip("Esegue la simulazione fisica rapida aggiornata.")
         self.btn_quick_run_top.clicked.connect(lambda: self._run_fast_physics(switch_tab=True))
 
-        self.btn_env_top = GlassButton("OpenFOAM")
+        self.btn_env_top = GlassButton("CFD")
+        self.btn_env_top.setFixedHeight(36)
+        self.btn_env_top.setMinimumWidth(78)
         self.btn_env_top.setToolTip("Stato e installazione OpenFOAM v2412 (Windows Nativo o WSL2).")
         self.btn_env_top.clicked.connect(self._open_env_wizard)
 
-        # Exact reference top-right pill switch: [ ☀ Chiaro | ☾ Scuro ]
+        # Unified Light / Dark liquid pill switch (never clips at 1280px+)
         self.theme_switch = PillSegmentedControl(
             [("Chiaro", "sun"), ("Scuro", "moon")],
             pill_style="white",
@@ -283,31 +299,53 @@ class KaioScaleMainWindow(QMainWindow):
 
         self.btn_upd_top = GlassButton(f"v{APP_VERSION}")
         self.btn_upd_top.setObjectName("GhostBtn")
-        self.btn_upd_top.setToolTip("Controlla aggiornamenti OTA firmati su GitHub Releases.")
+        self.btn_upd_top.setFixedHeight(34)
+        self.btn_upd_top.setToolTip("Controlla aggiornamenti OTA opzionali su GitHub Releases.")
         self.btn_upd_top.clicked.connect(lambda: self._check_updates(silent=False))
+
+        self.btn_glass_top = GlassButton("")
+        self.btn_glass_top.setFixedSize(36, 36)
+        self.btn_glass_top.setToolTip("Controllo rapido Liquid Glass (Trasparenza, Sfocatura, Effetti)")
+        self._glass_popover: GlassQuickPopover | None = None
+        self.btn_glass_top.clicked.connect(self._toggle_glass_popover)
 
         self.btn_settings_top = GlassButton("")
         self.btn_settings_top.setFixedSize(36, 36)
-        self.btn_settings_top.setToolTip("Impostazioni, Riduci movimento e Informazioni (Ctrl+,)")
+        self.btn_settings_top.setToolTip("Impostazioni, Temi Colore e Riduci movimento (Ctrl+,)")
         self.btn_settings_top.clicked.connect(self._open_settings_dialog)
 
-        self.btn_lic_top = GlassButton("Licenza")
-        self.btn_lic_top.setObjectName("GhostBtn")
-        self.btn_lic_top.clicked.connect(self._open_license_dialog)
+        self.btn_about_top = GlassButton("Informazioni")
+        self.btn_about_top.setObjectName("GhostBtn")
+        self.btn_about_top.setFixedHeight(34)
+        self.btn_about_top.setToolTip("Versione, crediti, cartella log e note open source")
+        self.btn_about_top.clicked.connect(self._open_about_dialog)
 
+        hl.addWidget(self.mode_switch)
         hl.addWidget(self.btn_quick_run_top)
         hl.addWidget(self.btn_env_top)
         hl.addWidget(self.theme_switch)
+        hl.addWidget(self.btn_glass_top)
         hl.addWidget(self.btn_upd_top)
         hl.addWidget(self.btn_settings_top)
-        hl.addWidget(self.btn_lic_top)
+        hl.addWidget(self.btn_about_top)
         root.addWidget(hdr)
 
         # =====================================================================
-        # LEFT FLOATING PILL SIDEBAR + ROUNDED GLASS BENTO BAY + BOTTOM PILL BAR
+        # MODE STACK: Pro Workspace (AnimatedTabHost) <-> Easy Guided Workspace
         # =====================================================================
+        self._mode_stack = QStackedWidget()
         self.tabs = AnimatedTabHost()
-        root.addWidget(self.tabs, 1)
+        self.easy_view = EasyModeView()
+        self._mode_stack.addWidget(self.tabs)       # index 0 = Pro
+        self._mode_stack.addWidget(self.easy_view)  # index 1 = Easy
+        root.addWidget(self._mode_stack, 1)
+
+        tm_init = get_theme_manager()
+        self._ui_mode = tm_init.ui_mode
+        self._mode_stack.setCurrentIndex(1 if self._ui_mode == "easy" else 0)
+        self.mode_switch.set_current_index(0 if self._ui_mode == "easy" else 1, animate=False, emit_signal=False)
+        if self._ui_mode == "easy":
+            self.lbl_page_title.setText("Modalità Easy")
 
         self.tab_prop = TabPropeller(lang=self.lang)
         self.tab_params = TabParameters(self._sim_config, lang=self.lang)
@@ -359,6 +397,12 @@ class KaioScaleMainWindow(QMainWindow):
         self.tab_exp.export_csv_requested.connect(self._on_export_csv)
         self.tab_exp.export_json_requested.connect(self._on_export_json)
 
+        self.easy_view.select_example_requested.connect(lambda fn: self._load_example_prop(fn, auto_sim=True))
+        self.easy_view.load_custom_file_requested.connect(lambda p: self._load_prop_path(p, auto_sim=True))
+        self.easy_view.run_easy_simulation_requested.connect(self._run_easy_scenario)
+        self.easy_view.reset_pro_defaults_requested.connect(self._reset_pro_defaults_from_easy)
+        self.easy_view.show_details_pro_requested.connect(self._open_pro_details_from_easy)
+
     def _wire_shortcuts(self):
         for i in range(6):
             sc = QShortcut(QKeySequence(f"Ctrl+{i + 1}"), self)
@@ -372,29 +416,138 @@ class KaioScaleMainWindow(QMainWindow):
         else:
             self._load_example_prop(key, auto_sim=True)
 
+    def _on_mode_pill_changed(self, idx: int):
+        self.set_ui_mode("easy" if idx == 0 else "pro", animate=True)
+
+    def set_ui_mode(self, mode: str, animate: bool = True):
+        if mode not in ("easy", "pro"):
+            return
+        self._ui_mode = mode
+        get_theme_manager().set_ui_mode(mode)
+        self.mode_switch.set_current_index(0 if mode == "easy" else 1, animate=animate, emit_signal=False)
+        target_idx = 1 if mode == "easy" else 0
+        if self._mode_stack.currentIndex() != target_idx:
+            dur = get_theme_manager().duration(260) if animate else 0
+            self._mode_stack.setCurrentIndex(target_idx)
+            if dur > 0 and target_idx == 1:
+                eff = QGraphicsOpacityEffect(self.easy_view)
+                eff.setOpacity(0.0)
+                self.easy_view.setGraphicsEffect(eff)
+                anim = QPropertyAnimation(eff, b"opacity", self.easy_view)
+                anim.setDuration(dur)
+                anim.setStartValue(0.0)
+                anim.setEndValue(1.0)
+                anim.setEasingCurve(QEasingCurve.OutCubic)
+                anim.finished.connect(lambda: self.easy_view.setGraphicsEffect(None))
+                self._mode_anim = anim
+                anim.start()
+        if mode == "easy":
+            self.lbl_page_title.setText("Modalità Easy")
+            self.easy_view.set_pro_customized(self._is_pro_customized())
+            if self._prop_data is not None:
+                self.easy_view.sync_propeller(self._prop_data)
+                if self._last_sim_results is not None:
+                    sig = (id(self._prop_data), id(self._last_sim_results), len(self._comparison_items))
+                    if sig != self._last_easy_sig:
+                        self._last_easy_sig = sig
+                        self.easy_view.display_results(self._prop_data, self._last_sim_results, self._comparison_items)
+        else:
+            idx = self.tabs.currentIndex()
+            if 0 <= idx < len(_PAGE_TITLES):
+                self.lbl_page_title.setText(_PAGE_TITLES[idx])
+
+    def _is_pro_customized(self) -> bool:
+        """Detect if the user modified physical parameters in Pro relative to standard UIM F125 defaults."""
+        cfg = self.tab_params.get_config()
+        checks = (
+            abs(float(cfg.get("mass_kg", 190.0)) - float(DEFAULT_SIM_CONFIG["mass_kg"])) > 0.2,
+            abs(float(cfg.get("gear_ratio", 1.5556)) - float(DEFAULT_SIM_CONFIG["gear_ratio"])) > 0.002,
+            abs(float(cfg.get("engine_power_scale", 1.06)) - float(DEFAULT_SIM_CONFIG["power_scale"])) > 0.005,
+            abs(float(cfg.get("base_immersion_pct", 50.0)) - float(DEFAULT_SIM_CONFIG["base_submergence_pct"])) > 0.2,
+            abs(float(cfg.get("lift_travel_mm", 45.0)) - float(DEFAULT_SIM_CONFIG["lift_stroke_mm"])) > 0.2,
+            cfg.get("water_state", "smooth") == "choppy",
+            cfg.get("circuit_mode", "reference") == "custom",
+        )
+        return any(checks)
+
+    def _reset_pro_defaults_from_easy(self):
+        self.tab_params._on_reset()
+        self.easy_view.set_pro_customized(False)
+        self.toasts.show_toast("Parametri UIM F125 ripristinati allo standard.", kind="info")
+
+    def _open_pro_details_from_easy(self):
+        self.set_ui_mode("pro", animate=True)
+        self.tabs.setCurrentIndex(3)
+
+    def _run_easy_scenario(self, scenario_id: str):
+        """
+        Run the chosen Easy scenario using the EXACT same physics engine as Pro.
+        NEVER overwrites Pro parameters in TabParameters!
+        """
+        if self._prop_data is None:
+            self.toasts.show_toast("Seleziona prima un'elica.", kind="warning")
+            return
+        scen = next((s for s in EASY_SCENARIOS if s["id"] == scenario_id), EASY_SCENARIOS[0])
+        base_cfg = copy.deepcopy(self.tab_params.get_config())
+        eff_cfg = copy.deepcopy(base_cfg)
+        for k, v in scen.get("config_overrides", {}).items():
+            eff_cfg[k] = v
+        # Ensure lift flag maps identically to physics keys
+        if "lift_enabled" in eff_cfg:
+            eff_cfg["lift_active"] = bool(eff_cfg["lift_enabled"])
+
+        allowed_ids = set(scen.get("point_ids", []))
+        eff_mat = copy.deepcopy(STANDARD_CFD_MATRIX)
+        for pt in eff_mat:
+            pt["enabled"] = (pt["id"] in allowed_ids) if allowed_ids else True
+
+        mesh_q = eff_cfg.get("mesh_quality", "standard")
+        use_cache = bool(eff_cfg.get("use_cfd_cache", True))
+        cfd_for_run: dict = {}
+        for pt in eff_mat:
+            pid = pt["id"]
+            if self._last_cfd_results and pid in self._last_cfd_results:
+                cfd_for_run[pid] = self._last_cfd_results[pid]
+            elif use_cache:
+                hit = self._cache.lookup(self._prop_data, pt, mesh_q)
+                if hit:
+                    cfd_for_run[pid] = hit
+
+        res = run_full_physics_suite(self._prop_data, cfd_for_run, eff_mat, eff_cfg)
+        self._last_sim_results = res
+        self.tab_res.display_results(self._prop_data, res)
+        self.tab_sim.record_fast_simulation_summary(self._prop_data["name"], res)
+        self.easy_view.display_results(self._prop_data, res, self._comparison_items)
+        self.easy_view.set_step(2)
+
     def _on_theme_pill_changed(self, idx: int):
         new_mode = "dark" if idx == 1 else "light"
         tm = get_theme_manager()
         if (tm.palette.is_dark and new_mode == "dark") or (not tm.palette.is_dark and new_mode == "light"):
             return
         tm.set_mode(new_mode)
+        pal = tm.palette
         self.toasts.show_toast(
-            f"Tema {'Scuro Vetro' if new_mode == 'dark' else 'Chiaro Pastello'} attivato",
+            f"Tema {pal.theme_label} ({'Scuro' if pal.is_dark else 'Chiaro'}) attivato",
             kind="info",
             duration_ms=1900,
         )
 
     def _apply_window_theme(self, pal):
         apply_window_backdrop(self, is_dark=pal.is_dark, transient=False)
+        self.setWindowIcon(render_logo_icon("dark" if pal.is_dark else "light", palette=pal))
         self.theme_switch.set_current_index(1 if pal.is_dark else 0, animate=False, emit_signal=False)
         self.btn_quick_run_top.setIcon(svg_icon("play", "#FFFFFF", 14))
         self.btn_env_top.setIcon(svg_icon("cpu", pal.indigo, 15))
+        self.btn_glass_top.setIcon(svg_icon("water", pal.accent, 16))
         self.btn_settings_top.setIcon(svg_icon("settings", pal.text_primary, 16))
-        self.btn_settings_top.setStyleSheet(
+        round_style = (
             f"QPushButton {{ background-color: {pal.bg_control}; border: 1px solid {pal.border_card}; "
             f"border-radius: 18px; padding: 0px; }}"
             f"QPushButton:hover {{ background-color: {pal.bg_control_hover}; }}"
         )
+        self.btn_glass_top.setStyleSheet(round_style)
+        self.btn_settings_top.setStyleSheet(round_style)
         if self._prop_data is not None and self._last_sim_results is not None:
             self.tab_res.display_results(self._prop_data, self._last_sim_results)
         if self._comparison_items:
@@ -455,6 +608,7 @@ class KaioScaleMainWindow(QMainWindow):
     def _on_config_changed(self, cfg: dict):
         self._sim_config = cfg
         self._sim_memo.clear()
+        self.easy_view.set_pro_customized(self._is_pro_customized())
         self.tab_sim.set_mode(cfg.get("sim_mode", "rapida"))
         self.tab_sim.chk_use_cache.setChecked(bool(cfg.get("use_cfd_cache", True)))
         if self._prop_data is not None and cfg.get("sim_mode", "rapida") == "rapida":
@@ -599,9 +753,13 @@ class KaioScaleMainWindow(QMainWindow):
         self._last_cfd_results = dict(known_cfd)
         self.tab_prop.display_propeller(pd, has_known_cfd=(len(known_cfd) > 0))
         self.tabs.bottom_bar.sync_active_propeller(pd["name"], pd.get("source_path", ""))
+        self.easy_view.sync_propeller(pd)
         badge_src = "CFD Reale" if known_cfd else "Stima"
         self.lbl_active_pill.setText(
-            f"● {pd['name']}  •  D {pd['metrology']['D_mm']:.1f} mm  •  {pd['metrology']['pitch_chord_07_in']:.2f}\" ({badge_src})"
+            f"● {pd['name']} · {pd['metrology']['pitch_chord_07_in']:.2f}\""
+        )
+        self.lbl_active_pill.setToolTip(
+            f"{pd['name']} — D {pd['metrology']['D_mm']:.1f} mm • Passo 0.7R {pd['metrology']['pitch_chord_07_in']:.2f}\" ({badge_src})"
         )
         self.statusBar().showMessage(
             f"Elica attiva: {pd['name']}  |  D={pd['metrology']['D_mm']} mm  |  Passo 0.7R={pd['metrology']['pitch_chord_07_in']}\""
@@ -685,6 +843,7 @@ class KaioScaleMainWindow(QMainWindow):
 
         self.tab_res.display_results(self._prop_data, res)
         self.tab_sim.record_fast_simulation_summary(self._prop_data["name"], res)
+        self.easy_view.display_results(self._prop_data, res, self._comparison_items)
 
         if self._comparison_items:
             updated_cmp = False
@@ -901,13 +1060,21 @@ class KaioScaleMainWindow(QMainWindow):
         dlg.exec()
         self._refresh_env_badge()
 
+    def _toggle_glass_popover(self):
+        if self._glass_popover is None:
+            self._glass_popover = GlassQuickPopover(self)
+        if self._glass_popover.isVisible():
+            self._glass_popover.hide()
+        else:
+            self._glass_popover.popup_below(self.btn_glass_top)
+
     def _open_settings_dialog(self):
         dlg = SettingsDialog(self)
         dlg.open_env_wizard_requested.connect(self._open_env_wizard)
         dlg.exec()
 
-    def _open_license_dialog(self):
-        dlg = LicenseDialog(self, lang=self.lang)
+    def _open_about_dialog(self):
+        dlg = AboutDialog(self, lang=self.lang)
         dlg.exec()
 
     def _check_updates(self, silent: bool = False):

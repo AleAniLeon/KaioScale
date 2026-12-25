@@ -7,6 +7,11 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+.coverage
+htmlcov/
+*.bak
+*.old
+*.tmp
 
 # Build & Release Artifacts (distributed via GitHub Releases, not Git history)
 dist/

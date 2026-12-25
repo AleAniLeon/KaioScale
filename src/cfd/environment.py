@@ -6,13 +6,11 @@ Supports BOTH:
   - Windows Native OpenFOAM v2412 (MinGW) if already installed locally on the workstation.
 """
 import os
-import re
 import glob
 import time
 import shutil
 import ctypes
 import subprocess
-from pathlib import Path
 
 from src.core.config import get_cfd_work_dir, get_examples_dir
 from .case_generator import create_openfoam_v2412_case, parse_openfoam_forces

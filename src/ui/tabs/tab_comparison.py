@@ -34,7 +34,7 @@ class _PropCompareCard(FrostedGlassCard):
     """Individual Frosted Bento Card for one propeller in the side-by-side comparison row."""
 
     def __init__(self, item: dict, best_lap: float, is_leader: bool, parent=None):
-        super().__init__(accent=is_leader, radius=26, elevated=True, parent=parent)
+        super().__init__(accent=is_leader, radius=24, elevated=True, parent=parent)
         pal = get_theme_manager().palette
         sim = item.get("sim", {})
         lap = sim.get("lap", {})
@@ -82,7 +82,10 @@ class TabComparison(QWidget):
         super().__init__(parent)
         self.lang = lang
         self._build_ui()
-        get_theme_manager().theme_changed.connect(lambda _p: self._refresh_icons())
+        get_theme_manager().theme_changed.connect(self._on_theme_changed)
+
+    def _on_theme_changed(self, _p=None):
+        self._refresh_icons()
 
     def _build_ui(self):
         outer = QVBoxLayout(self)
@@ -136,9 +139,9 @@ class TabComparison(QWidget):
         self._prop_cards_row.setSpacing(10)
         bento_top.addLayout(self._prop_cards_row, 7)
 
-        bar_card = FrostedGlassCard(radius=26, elevated=True)
+        bar_card = FrostedGlassCard(radius=24, elevated=True)
         bl = QVBoxLayout(bar_card)
-        bl.setContentsMargins(14, 10, 14, 8)
+        bl.setContentsMargins(16, 12, 16, 8)
         bl.setSpacing(4)
         bh = QHBoxLayout()
         bh.addWidget(IconBadge("bolt", accent_role="accent", size=26))
@@ -154,26 +157,44 @@ class TabComparison(QWidget):
         root.addLayout(bento_top)
 
         # Morphing Comparison Curves Card
-        chart_card = FrostedGlassCard(radius=28, elevated=True)
+        chart_card = FrostedGlassCard(radius=24, elevated=True)
         cl = QVBoxLayout(chart_card)
-        cl.setContentsMargins(14, 12, 14, 12)
+        cl.setContentsMargins(16, 12, 16, 12)
         self.cmp_chart = DarkChartWidget(width=10.5, height=3.8)
         cl.addWidget(self.cmp_chart, 1)
         root.addWidget(chart_card)
 
-        # Clean Gridless Summary Table Card
-        tbl_card = FrostedGlassCard(radius=28, elevated=True)
+        # Clean Gridless Summary Table Card (concise non-clipping headers + full tooltips)
+        tbl_card = FrostedGlassCard(radius=24, elevated=True)
         tl = QVBoxLayout(tbl_card)
-        tl.setContentsMargins(16, 12, 16, 14)
+        tl.setContentsMargins(16, 12, 16, 16)
         self.tbl_cmp = QTableWidget(0, 13)
-        self.tbl_cmp.setHorizontalHeaderLabels([
-            "Elica", "Origine", "D (mm)", "EAR", "Passo 0.7R", "Fz 128 km/h",
-            "η 128", "Fz Curva D", "Fz Lift E", "Tempo Giro", "Δ Giro", "Vmax (km/h)", "0–120 Lift"
-        ])
+        cmp_headers = [
+            ("Elica", "Nome elica confrontata"),
+            ("Origine", "CFD Reale OpenFOAM, Misto o Stima"),
+            ("D (mm)", "Diametro esterno elica (mm)"),
+            ("EAR", "Rapporto area espansa pale"),
+            ("Passo", "Passo geometrico corda a 0.7R (pollici)"),
+            ("Fz 128", "Spinta assiale al Punto A — 128 km/h (N)"),
+            ("η 128", "Rendimento VOF al Punto A — 128 km/h (%)"),
+            ("Fz D", "Spinta in curva SX +12° — Punto D (N)"),
+            ("Fz E", "Spinta partenza con lift 45 mm — Punto E (N)"),
+            ("Giro", "Tempo giro completo circuito UIM 1171 m (s)"),
+            ("Δ Giro", "Distacco dal tempo migliore (s)"),
+            ("Vmax", "Velocità massima a fine rettilineo (km/h)"),
+            ("0–120", "Tempo accelerazione 0–120 km/h con lift (s)"),
+        ]
+        self.tbl_cmp.setHorizontalHeaderLabels([h[0] for h in cmp_headers])
+        for ci, (_, tip) in enumerate(cmp_headers):
+            it_h = self.tbl_cmp.horizontalHeaderItem(ci)
+            if it_h:
+                it_h.setToolTip(tip)
         self.tbl_cmp.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.tbl_cmp.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        self.tbl_cmp.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.tbl_cmp.horizontalHeader().setMinimumSectionSize(56)
         style_modern_table(self.tbl_cmp, editable=False, row_height=38)
-        self.tbl_cmp.setMinimumHeight(175)
+        self.tbl_cmp.setMinimumHeight(185)
         tl.addWidget(self.tbl_cmp)
         root.addWidget(tbl_card)
 
@@ -196,8 +217,11 @@ class TabComparison(QWidget):
         pal = get_theme_manager().palette
         while self._prop_cards_row.count():
             it = self._prop_cards_row.takeAt(0)
-            if it.widget():
-                it.widget().deleteLater()
+            w = it.widget()
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
 
         self.tbl_cmp.setRowCount(len(items))
         if not items:
@@ -257,6 +281,9 @@ class TabComparison(QWidget):
                 f"{vmax_val:.1f}" if vmax_val is not None else "—",
                 f"{t120_val:.2f} s" if t120_val is not None else "—",
             ]
+            from src.ui.design_tokens import parse_color as _pc
+            _ac = _pc(pal.accent)
+            _sc = _pc(pal.success)
             for c, txt in enumerate(vals):
                 fg = None
                 bg = None
@@ -274,19 +301,19 @@ class TabComparison(QWidget):
                         bold = True
                     elif abs(float(fz_a_val) - best_fza) < 0.1 and len(items) > 1:
                         fg = pal.accent
-                        bg = (244, 143, 34, 24)
+                        bg = (_ac.red(), _ac.green(), _ac.blue(), 26)
                         bold = True
                 elif c in (9, 10) and lap_val is not None and abs(float(lap_val) - best_lap) < 0.01 and len(items) > 1:
                     fg = pal.success
-                    bg = (38, 162, 105, 24)
+                    bg = (_sc.red(), _sc.green(), _sc.blue(), 24)
                     bold = True
                 elif c == 11 and vmax_val is not None and abs(float(vmax_val) - best_vmax) < 0.05 and len(items) > 1:
                     fg = pal.success
-                    bg = (38, 162, 105, 24)
+                    bg = (_sc.red(), _sc.green(), _sc.blue(), 24)
                     bold = True
                 elif c == 12 and t120_val is not None and abs(float(t120_val) - best_t120) < 0.01 and len(items) > 1:
                     fg = pal.success
-                    bg = (38, 162, 105, 24)
+                    bg = (_sc.red(), _sc.green(), _sc.blue(), 24)
                     bold = True
 
                 self.tbl_cmp.setItem(r, c, make_table_item(txt, align=align, fg_hex=fg, bg_rgba=bg, bold=bold))

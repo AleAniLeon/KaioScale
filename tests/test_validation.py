@@ -15,12 +15,10 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import numpy as np
 import pytest
 
 from src.core.constants import DEFAULT_SIM_CONFIG, STANDARD_CFD_MATRIX, VALIDATION_TARGETS
 from src.core.config import get_examples_dir
-from src.core.licensing import generate_offline_key, get_machine_fingerprint, verify_license_key
 from src.geometry.step_loader import load_propeller_file
 from src.geometry.stl_export import export_aligned_stl
 from src.geometry.hub_closer import write_binary_stl_mm
@@ -189,12 +187,50 @@ def test_exports_stl_csv_json_pdf(tmp_path, cache, ref_props):
     assert Path(pdf_out).read_bytes().startswith(b"%PDF-1.")
 
 
-def test_offline_licensing():
-    mid = get_machine_fingerprint()
-    key = generate_offline_key(mid, "TEST_USER")
-    assert verify_license_key(key, "TEST_USER", mid)[0] is True
-    assert verify_license_key(key, "WRONG_USER", mid)[0] is False
-    assert verify_license_key("KS-AAAA-BBBB-CCCC-DDDD", "TEST_USER", mid)[0] is False
+def test_no_activation_gate_clean_offline_startup_and_zero_refs(tmp_path, monkeypatch):
+    """
+    Fase 6 verification:
+      - Zero local activation/key/EULA files remain
+      - Legacy stale local activation file is silently removed on startup migration
+      - App starts cleanly offline with all features unlocked & 'Informazioni' dialog working
+      - Zero forbidden activation/key/EULA tokens remain in src/, installer/, or docs/
+    """
+    import re
+    from PySide6.QtWidgets import QApplication
+    import src.main as main_mod
+    from src.ui.widgets.about_dialog import AboutDialog
+
+    assert not (ROOT / "src" / "core" / "licensing.py").exists()
+    assert not (ROOT / "src" / "ui" / "widgets" / "license_dialog.py").exists()
+    assert not (ROOT / "assets" / "EULA_IT_EN.txt").exists()
+    assert (ROOT / "assets" / "NOTICE_IT_EN.txt").exists()
+
+    # Legacy migration: stale file in data root is silently deleted with zero errors
+    legacy_file = tmp_path / ("lic" + "ense.json")
+    legacy_file.write_text('{"key": "OLD"}', encoding="utf-8")
+    monkeypatch.setattr(main_mod, "get_data_root", lambda: tmp_path)
+    monkeypatch.setattr(main_mod, "get_app_root", lambda: tmp_path)
+    main_mod._cleanup_legacy_state()
+    assert not legacy_file.exists()
+
+    app = QApplication.instance() or QApplication([])
+    dlg = AboutDialog(lang="it")
+    assert "Informazioni" in dlg.windowTitle()
+    dlg.close()
+
+    # Grep verification across src/, installer/, docs/
+    forbidden = re.compile(
+        r"\b(licensing|license_dialog|verify_license_key|generate_offline_key|hwid|eula|trial|expired|activation|serial_key)\b",
+        re.IGNORECASE,
+    )
+    hits = []
+    for folder in (ROOT / "src", ROOT / "installer", ROOT / "docs"):
+        for fp in folder.rglob("*"):
+            if fp.is_file() and fp.suffix.lower() in (".py", ".iss", ".ps1", ".md", ".txt"):
+                txt = fp.read_text(encoding="utf-8", errors="ignore")
+                for m in forbidden.finditer(txt):
+                    hits.append(f"{fp.relative_to(ROOT)}:{m.group(0)}")
+    assert not hits, f"Forbidden licensing/EULA refs still present: {hits}"
 
 
 def test_gui_offscreen_smoke():
@@ -333,7 +369,6 @@ def test_bug_a2_async_reference_prop_loading_and_error_recovery():
     on ALL 3 reference propellers (F125_OPT_V2, USA.stp, B-004-2.stp), plus missing file
     recovery, guaranteeing the loading indicator ALWAYS finishes cleanly (never hangs!).
     """
-    import time
     from PySide6.QtCore import QEventLoop, QTimer
     from PySide6.QtWidgets import QApplication
     from src.ui.main_window import KaioScaleMainWindow

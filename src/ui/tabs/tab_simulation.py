@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QHBoxLayout,
     QLabel,
-    QFrame,
     QCheckBox,
     QTableWidget,
     QTableWidgetItem,
@@ -107,7 +106,10 @@ class TabSimulation(QWidget):
         self._point_cards: dict[str, _PointChipCard] = {}
         self._build_ui()
         self.populate_matrix(self._matrix)
-        get_theme_manager().theme_changed.connect(lambda _p: self._refresh_icons())
+        get_theme_manager().theme_changed.connect(self._on_theme_changed)
+
+    def _on_theme_changed(self, _p=None):
+        self._refresh_icons()
 
     def _build_ui(self):
         outer = QVBoxLayout(self)
@@ -120,10 +122,10 @@ class TabSimulation(QWidget):
         root.setContentsMargins(2, 2, 8, 6)
 
         # Control Bar Card
-        top_card = FrostedGlassCard(radius=28, elevated=True)
+        top_card = FrostedGlassCard(radius=24, elevated=True)
         tc = QVBoxLayout(top_card)
-        tc.setContentsMargins(20, 14, 20, 14)
-        tc.setSpacing(10)
+        tc.setContentsMargins(16, 16, 16, 16)
+        tc.setSpacing(8)
 
         row1 = QHBoxLayout()
         row1.setSpacing(12)
@@ -181,10 +183,10 @@ class TabSimulation(QWidget):
         mid_row = QHBoxLayout()
         mid_row.setSpacing(14)
 
-        prog_card = FrostedGlassCard(radius=28, elevated=True)
+        prog_card = FrostedGlassCard(radius=24, elevated=True)
         pl = QVBoxLayout(prog_card)
-        pl.setContentsMargins(20, 16, 20, 16)
-        pl.setSpacing(10)
+        pl.setContentsMargins(16, 16, 16, 16)
+        pl.setSpacing(8)
 
         ring_hdr = QHBoxLayout()
         ring_hdr.setSpacing(16)
@@ -212,10 +214,10 @@ class TabSimulation(QWidget):
         self.log_tail.setPlaceholderText("Qui appariranno lo stato dei punti A–E e i log OpenFOAM in tempo reale.")
         pl.addWidget(self.log_tail, 1)
 
-        res_card = FrostedGlassCard(radius=28, elevated=True)
+        res_card = FrostedGlassCard(radius=24, elevated=True)
         rl = QVBoxLayout(res_card)
-        rl.setContentsMargins(16, 14, 16, 14)
-        rl.setSpacing(6)
+        rl.setContentsMargins(16, 16, 16, 16)
+        rl.setSpacing(8)
         rh = QHBoxLayout()
         rh.setSpacing(10)
         rh.addWidget(IconBadge("chart", accent_role="indigo", size=32))
@@ -233,9 +235,9 @@ class TabSimulation(QWidget):
         root.addLayout(mid_row, 1)
 
         # Expandable Matrix Editor Card (for custom points — clean 38px header, NEVER clipped!)
-        mat_card = FrostedGlassCard(radius=26, elevated=True)
+        mat_card = FrostedGlassCard(radius=24, elevated=True)
         ml = QVBoxLayout(mat_card)
-        ml.setContentsMargins(18, 12, 18, 14)
+        ml.setContentsMargins(16, 12, 16, 16)
         ml.setSpacing(8)
 
         m_hdr = QHBoxLayout()
@@ -304,8 +306,11 @@ class TabSimulation(QWidget):
         # Rebuild selectable frosted cards row
         while self._cards_row.count():
             it = self._cards_row.takeAt(0)
-            if it.widget():
-                it.widget().deleteLater()
+            w = it.widget()
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
         self._point_cards.clear()
 
         self.tbl_matrix.setRowCount(len(pts))

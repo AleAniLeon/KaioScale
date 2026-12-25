@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QSplitter,
 )
 
-from src.ui.design_tokens import get_theme_manager
+from src.ui.design_tokens import get_theme_manager, RADIUS_CARD, concentric_radius
 from src.ui.theme import style_modern_table, make_table_item
 from src.ui.components import (
     FrostedGlassCard,
@@ -66,10 +66,10 @@ class TabPropeller(QWidget):
         # LEFT (HERO): Large Frosted Glass 3D Viewport Card
         # (Zero QGraphicsEffect on FrostedGlassCard -> 100% OpenGL-safe!)
         # =====================================================================
-        hero_card = FrostedGlassCard(radius=30, elevated=True)
+        hero_card = FrostedGlassCard(radius=RADIUS_CARD, elevated=True)
         hl = QVBoxLayout(hero_card)
-        hl.setContentsMargins(20, 18, 20, 16)
-        hl.setSpacing(10)
+        hl.setContentsMargins(16, 16, 16, 16)
+        hl.setSpacing(8)
 
         hero_hdr = QHBoxLayout()
         hero_hdr.setSpacing(10)
@@ -128,10 +128,10 @@ class TabPropeller(QWidget):
         right.setContentsMargins(2, 0, 8, 4)
 
         # Card 1: Load & Quick Actions
-        load_card = FrostedGlassCard(radius=28, elevated=True)
+        load_card = FrostedGlassCard(radius=RADIUS_CARD, elevated=True)
         lc = QVBoxLayout(load_card)
-        lc.setContentsMargins(18, 15, 18, 15)
-        lc.setSpacing(10)
+        lc.setContentsMargins(16, 16, 16, 16)
+        lc.setSpacing(8)
 
         l_hdr = QHBoxLayout()
         l_hdr.setSpacing(10)
@@ -183,11 +183,11 @@ class TabPropeller(QWidget):
         lc.addLayout(ex_row)
         right.addWidget(load_card)
 
-        # Card 2: Geometry Mini-Cards Bento Grid (with icons & count-up)
-        geo_wrap = FrostedGlassCard(radius=28, elevated=True)
+        # Card 2: Geometry Mini-Cards Bento Grid (concentric inner radius = 24 - 8 = 16)
+        geo_wrap = FrostedGlassCard(radius=RADIUS_CARD, elevated=True)
         gl = QVBoxLayout(geo_wrap)
-        gl.setContentsMargins(18, 14, 18, 16)
-        gl.setSpacing(10)
+        gl.setContentsMargins(16, 16, 16, 16)
+        gl.setSpacing(8)
 
         g_hdr = QHBoxLayout()
         g_hdr.setSpacing(10)
@@ -202,28 +202,31 @@ class TabPropeller(QWidget):
         kv_grid.setSpacing(8)
         self._kv_tiles: dict[str, AnimatedKpiTile] = {}
         kv_defs = [
-            ("diam", "Diametro D", "ruler", "accent", 0, 0),
-            ("ear", "EAR Area", "water", "cyan", 0, 1),
-            ("p_chord", "Passo 0.7R", "propeller", "accent", 1, 0),
-            ("p_exit", "Passo Cup", "bolt", "indigo", 1, 1),
-            ("p_entry", "Ingresso 0.7R", "sliders", "indigo", 2, 0),
-            ("rake", "Rake Uscita", "gauge", "warning", 2, 1),
-            ("t_te", "Spessore TE", "cube", "cyan", 3, 0),
-            ("hub_bore", "Mozzo CFD", "shield", "success", 3, 1),
+            ("diam", "Diametro D", "ruler", "accent", 0, 0, "Diametro esterno complessivo dell'elica in millimetri."),
+            ("ear", "EAR Area", "water", "cyan", 0, 1, "Expanded Area Ratio: rapporto tra area delle pale e area del disco spazzato."),
+            ("p_chord", "Passo 0.7R", "propeller", "accent", 1, 0, "Passo geometrico misurato al 70% del raggio: avanzamento teorico per giro in pollici."),
+            ("p_exit", "Passo Cup", "bolt", "indigo", 1, 1, "Passo effettivo sul bordo d'uscita (cup): determina il carico e la spinta in allungo."),
+            ("p_entry", "Ingresso 0.7R", "sliders", "indigo", 2, 0, "Passo sul bordo d'attacco al 70% del raggio: influisce su penetrazione e accelerazione."),
+            ("rake", "Rake Uscita", "gauge", "warning", 2, 1, "Inclinazione longitudinale delle pale: aiuta a sollevare la prua della barca."),
+            ("t_te", "Spessore TE", "cube", "cyan", 3, 0, "Spessore del bordo d'uscita (Trailing Edge): incide su resistenza e robustezza."),
+            ("hub_bore", "Mozzo CFD", "shield", "success", 3, 1, "Foro interno del mozzo (sempre tappato automaticamente per la simulazione CFD)."),
         ]
-        for k, label, ic, role, rr, cc in kv_defs:
-            tile = AnimatedKpiTile(label, icon_name=ic, accent_role=role)
-            tile.layout().setContentsMargins(12, 10, 12, 10)
-            tile.lbl_value.setStyleSheet("font-size: 16px; font-weight: 700;")
+        inner_r = int(concentric_radius(RADIUS_CARD, 8))
+        for k, label, ic, role, rr, cc, tip in kv_defs:
+            tile = AnimatedKpiTile(label, icon_name=ic, accent_role=role, radius=inner_r)
+            tile.setToolTip(tip)
+            tile.layout().setContentsMargins(12, 8, 12, 8)
+            tile.layout().setSpacing(2)
+            tile.lbl_value.setStyleSheet("font-size: 15px; font-weight: 700;")
             self._kv_tiles[k] = tile
             kv_grid.addWidget(tile, rr, cc)
         gl.addLayout(kv_grid)
         right.addWidget(geo_wrap)
 
         # Card 3: Expandable Radial Pitch & Chord Table
-        sec_card = FrostedGlassCard(radius=26, elevated=True)
+        sec_card = FrostedGlassCard(radius=RADIUS_CARD, elevated=True)
         sl = QVBoxLayout(sec_card)
-        sl.setContentsMargins(18, 12, 18, 14)
+        sl.setContentsMargins(16, 12, 16, 16)
         sl.setSpacing(8)
 
         shdr = QHBoxLayout()
@@ -350,9 +353,11 @@ class TabPropeller(QWidget):
                 f'{p_ex:.2f}"',
                 f"{float(s.get('t_te_mm', 0.0)):.2f}",
             ]
+            from src.ui.design_tokens import parse_color as _pc
+            _ac = _pc(pal.accent)
             for c, txt in enumerate(vals):
                 fg = pal.accent if is_07 else (pal.text_primary if c in (0, 2) else pal.text_secondary)
-                bg = (244, 143, 34, 28) if is_07 else None
+                bg = (_ac.red(), _ac.green(), _ac.blue(), 26) if is_07 else None
                 self.tbl_sections.setItem(r, c, make_table_item(txt, fg_hex=fg, bg_rgba=bg, bold=is_07 or (c == 0)))
 
         self.viewer_3d.set_mesh(prop_data.get("aligned_tris_mm", prop_data.get("preview_tris_mm")), label=nm)

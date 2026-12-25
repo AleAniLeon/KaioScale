@@ -1,9 +1,8 @@
 """KaioScale v3 Frosted Glass Component Library."""
 from .icons import svg_icon, svg_pixmap
+from src.ui.glass_engine import FrostedGlassCard, GlassInnerContainer
 from .controls import (
     GlassCard,
-    FrostedGlassCard,
-    GlassInnerContainer,
     IconBadge,
     GlassSwitch,
     AppleSwitch,
@@ -19,6 +18,7 @@ from .controls import (
     ProgressRing,
     LoadingSheet,
     ToastManager,
+    CompletionCheckmark,
     apply_soft_shadow,
     stagger_reveal,
 )
@@ -50,6 +50,7 @@ __all__ = [
     "ProgressRing",
     "LoadingSheet",
     "ToastManager",
+    "CompletionCheckmark",
     "apply_soft_shadow",
     "stagger_reveal",
     "FloatingPillSidebar",

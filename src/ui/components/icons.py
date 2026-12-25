@@ -23,7 +23,7 @@ _SVG_PATHS: dict[str, str] = {
         '<circle cx="10" cy="17.5" r="2.1" fill="none"/>'
     ),
     "bolt": '<path d="M13 2.5L5.5 13h5.5l-1 8.5L18.5 11H13z" stroke-linejoin="round"/>',
-    "play": '<polygon points="7,4.5 19.5,12 7,19.5" stroke-linejoin="round"/>',
+    "play": '<polygon points="5.5,4.5 18.5,12 5.5,19.5" stroke-linejoin="round"/>',
     "pause": '<rect x="6" y="5" width="4" height="14" rx="1.4"/><rect x="14" y="5" width="4" height="14" rx="1.4"/>',
     "stop": '<rect x="6" y="6" width="12" height="12" rx="2.5"/>',
     "chart": (
@@ -100,6 +100,8 @@ def svg_pixmap(name: str, color_hex: str = "#1E1F28", size: int = 18) -> QPixmap
     p.setRenderHint(QPainter.Antialiasing, True)
     renderer.render(p, QRectF(0.0, 0.0, float(size), float(size)))
     p.end()
+    if len(_PIXMAP_CACHE) >= 256:
+        _PIXMAP_CACHE.clear()
     _PIXMAP_CACHE[key] = pm
     return pm
 

@@ -1,26 +1,126 @@
 """
-Frosted Glass Settings & About Dialog:
-  - Theme Selector (Chiaro Pastello / Scuro Vetro / Automatico Windows)
+Liquid Glass Settings Dialog:
+  - 3 Curated Color Themes with Live Visual Preview Cards ("Pietra & Salvia", "Oceano", "Grafite")
+  - Polarity Selector (Chiaro / Scuro / Automatico Windows)
+  - Liquid Glass Controls (Trasparenza 0-100%, Sfocatura, Intensità effetti, Qualità, Ripristina)
   - Accessibility 'Riduci movimento' Toggle
   - Quick OpenFOAM Environment Wizard
-  - 'Informazioni su KaioScale' card with the new Brand Logo & version
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QRectF, Signal
+from PySide6.QtGui import QPainter, QPen, QBrush, QLinearGradient, QFont
 from PySide6.QtWidgets import (
     QDialog,
     QVBoxLayout,
     QHBoxLayout,
     QLabel,
     QComboBox,
+    QWidget,
 )
 
 from src.core.version import APP_VERSION
-from src.ui.design_tokens import get_theme_manager
+from src.ui.design_tokens import (
+    COLOR_THEMES,
+    COLOR_THEME_META,
+    get_theme_manager,
+    make_tabular_font,
+    parse_color,
+    hairline_width,
+)
 from src.ui.logo import BrandLogoMark, render_logo_icon
 from src.ui.mica import apply_window_backdrop
-from src.ui.components import FrostedGlassCard, GlassSwitch, GlassButton
+from src.ui.components import FrostedGlassCard, GlassSwitch, GlassButton, GlassSlider
+
+
+class _ThemePreviewCard(QWidget):
+    """Clickable visual swatch preview card for one of the 3 curated color themes."""
+
+    selected = Signal(str)
+
+    def __init__(self, theme_id: str, title: str, desc: str, parent=None):
+        super().__init__(parent)
+        self.theme_id = theme_id
+        self._title = title
+        self._desc = desc
+        self._hovered = False
+        self.setFixedHeight(102)
+        self.setMinimumWidth(148)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip(f"{title} — {desc}")
+        get_theme_manager().theme_changed.connect(self._on_tm_changed)
+
+    def _on_tm_changed(self, _p):
+        self.update()
+
+    def enterEvent(self, event):
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.selected.emit(self.theme_id)
+            event.accept()
+
+    def paintEvent(self, event):
+        tm = get_theme_manager()
+        cur_pal = tm.palette
+        light_p, dark_p = COLOR_THEMES[self.theme_id]
+        sw_pal = dark_p if cur_pal.is_dark else light_p
+        is_active = (tm.color_theme == self.theme_id)
+
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        dpr = float(self.devicePixelRatioF())
+        r = QRectF(2.0, 2.0, self.width() - 4.0, self.height() - 4.0)
+
+        # Card backdrop
+        bg_c = parse_color(cur_pal.bg_control_hover if (is_active or self._hovered) else cur_pal.bg_control)
+        b_col = parse_color(cur_pal.accent if is_active else cur_pal.border_control)
+        p.setPen(QPen(b_col, 2.0 if is_active else hairline_width(dpr)))
+        p.setBrush(bg_c)
+        p.drawRoundedRect(r, 16.0, 16.0)
+
+        # Mini palette preview strip (ambient canvas + glass card + accent dot)
+        sw = QRectF(r.left() + 10.0, r.top() + 10.0, r.width() - 20.0, 40.0)
+        bg_g = QLinearGradient(sw.left(), sw.top(), sw.right(), sw.bottom())
+        bg_g.setColorAt(0.0, parse_color(sw_pal.blob_1))
+        bg_g.setColorAt(0.5, parse_color(sw_pal.bg_canvas))
+        bg_g.setColorAt(1.0, parse_color(sw_pal.blob_3))
+        p.setPen(QPen(parse_color(sw_pal.glass_border), hairline_width(dpr)))
+        p.setBrush(QBrush(bg_g))
+        p.drawRoundedRect(sw, 10.0, 10.0)
+
+        # Mini glass chip inside preview
+        chip = QRectF(sw.left() + 8.0, sw.top() + 8.0, sw.width() * 0.56, 24.0)
+        p.setPen(Qt.NoPen)
+        p.setBrush(parse_color(sw_pal.glass_fill_top))
+        p.drawRoundedRect(chip, 7.0, 7.0)
+
+        # Signature accent pill dot inside preview
+        acc_g = QLinearGradient(sw.right() - 34.0, sw.top(), sw.right() - 8.0, sw.bottom())
+        acc_g.setColorAt(0.0, parse_color(sw_pal.accent_start))
+        acc_g.setColorAt(1.0, parse_color(sw_pal.accent_end))
+        p.setBrush(QBrush(acc_g))
+        p.drawRoundedRect(QRectF(sw.right() - 32.0, sw.top() + 11.0, 22.0, 18.0), 9.0, 9.0)
+
+        # Theme title + active indicator
+        p.setPen(parse_color(cur_pal.text_primary))
+        p.setFont(make_tabular_font(9, QFont.Bold if is_active else QFont.DemiBold))
+        lbl = f"✓ {self._title}" if is_active else self._title
+        p.drawText(QRectF(r.left() + 10.0, sw.bottom() + 6.0, r.width() - 20.0, 18.0), Qt.AlignLeft | Qt.AlignVCenter, lbl)
+
+        p.setPen(parse_color(cur_pal.text_muted))
+        p.setFont(make_tabular_font(7, QFont.Normal))
+        short_d = p.fontMetrics().elidedText(self._desc, Qt.ElideRight, int(r.width() - 20.0))
+        p.drawText(QRectF(r.left() + 10.0, sw.bottom() + 23.0, r.width() - 20.0, 16.0), Qt.AlignLeft | Qt.AlignVCenter, short_d)
+        p.end()
 
 
 class SettingsDialog(QDialog):
@@ -28,60 +128,110 @@ class SettingsDialog(QDialog):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Impostazioni & Informazioni — KaioScale")
-        self.setWindowIcon(render_logo_icon("light"))
-        self.setMinimumWidth(480)
+        self.setWindowTitle("Impostazioni & Aspetto — KaioScale")
         tm = get_theme_manager()
+        self.setWindowIcon(render_logo_icon("dark" if tm.palette.is_dark else "light", palette=tm.palette))
+        self.setMinimumWidth(560)
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(22, 22, 22, 22)
-        lay.setSpacing(14)
+        lay.setContentsMargins(20, 20, 20, 20)
+        lay.setSpacing(12)
 
-        # Brand About Header
+        # Brand Header
         about_card = FrostedGlassCard(radius=24, elevated=True)
         al = QVBoxLayout(about_card)
-        al.setContentsMargins(20, 16, 20, 16)
-        al.setSpacing(8)
-        al.addWidget(BrandLogoMark(icon_size=42, show_subtitle=True))
+        al.setContentsMargins(16, 14, 16, 14)
+        al.setSpacing(6)
+        al.addWidget(BrandLogoMark(icon_size=38, show_subtitle=True))
         info = QLabel(
-            f"<b>Versione v{APP_VERSION}</b>  •  Licenza Open Source MIT<br>"
-            "<span style='font-size:12px;'>Suite desktop CAD, metrologia radiale 0.7R, OpenFOAM v2412 VOF "
-            "(solver esterno GPLv3) e telemetria gara UIM Formula 125 Hydro GP.</span>"
+            f"<b>Versione v{APP_VERSION}</b>  •  Open Source MIT  •  "
+            "Palette, trasparenza Liquid Glass e animazioni si applicano in tempo reale."
         )
         info.setWordWrap(True)
         info.setObjectName("MutedText")
         al.addWidget(info)
         lay.addWidget(about_card)
 
-        # Appearance & Motion Controls
-        card = FrostedGlassCard(radius=24, elevated=True)
-        cl = QVBoxLayout(card)
-        cl.setContentsMargins(20, 18, 20, 18)
-        cl.setSpacing(14)
+        # Theme Palette Swatches Card (3 Curated Themes)
+        pal_card = FrostedGlassCard(radius=24, elevated=True)
+        pl = QVBoxLayout(pal_card)
+        pl.setContentsMargins(16, 14, 16, 16)
+        pl.setSpacing(10)
 
-        row_t = QHBoxLayout()
-        row_t.addWidget(QLabel("Tema interfaccia"))
+        row_mode = QHBoxLayout()
+        t_lbl = QLabel("Tema Colore & Polarità")
+        t_lbl.setObjectName("SectionTitle")
+        row_mode.addWidget(t_lbl)
+        row_mode.addStretch()
         self.cmb_theme = QComboBox()
-        self.cmb_theme.addItem("Chiaro Pastello (Vetro)", "light")
-        self.cmb_theme.addItem("Scuro Notte (Vetro)", "dark")
-        self.cmb_theme.addItem("Automatico (segue Windows)", "auto")
+        self.cmb_theme.addItem("Chiaro", "light")
+        self.cmb_theme.addItem("Scuro", "dark")
+        self.cmb_theme.addItem("Automatico (Windows)", "auto")
         idx = self.cmb_theme.findData(tm.mode)
         if idx >= 0:
             self.cmb_theme.setCurrentIndex(idx)
         self.cmb_theme.currentIndexChanged.connect(self._on_theme_changed)
-        row_t.addWidget(self.cmb_theme)
-        cl.addLayout(row_t)
+        row_mode.addWidget(self.cmb_theme)
+        pl.addLayout(row_mode)
 
-        self.sw_motion = GlassSwitch("Riduci movimento (disattiva animazioni e deriva sfondo)")
+        sw_row = QHBoxLayout()
+        sw_row.setSpacing(10)
+        self._preview_cards: list[_ThemePreviewCard] = []
+        for tid, title, desc in COLOR_THEME_META:
+            pc = _ThemePreviewCard(tid, title, desc)
+            pc.selected.connect(tm.set_color_theme)
+            self._preview_cards.append(pc)
+            sw_row.addWidget(pc, 1)
+        pl.addLayout(sw_row)
+        lay.addWidget(pal_card)
+
+        # Liquid Glass Controls Card (Trasparenza, Sfocatura, Intensità, Qualità, Ripristina)
+        glass_card = FrostedGlassCard(radius=24, elevated=True)
+        gl = QVBoxLayout(glass_card)
+        gl.setContentsMargins(16, 14, 16, 16)
+        gl.setSpacing(8)
+
+        gh = QHBoxLayout()
+        gt = QLabel("Liquid Glass & Effetti Visivi")
+        gt.setObjectName("SectionTitle")
+        self.btn_reset_glass = GlassButton("Ripristina")
+        self.btn_reset_glass.setObjectName("GhostBtn")
+        self.btn_reset_glass.clicked.connect(self._on_reset_glass)
+        gh.addWidget(gt)
+        gh.addStretch()
+        gh.addWidget(self.btn_reset_glass)
+        gl.addLayout(gh)
+
+        self.sld_trans = self._make_slider_row(gl, "Trasparenza vetro", 0, 100, tm.transparency, "%")
+        self.sld_blur = self._make_slider_row(gl, "Sfocatura sfondo", 0, 100, tm.blur_amount, "%")
+        self.sld_fx = self._make_slider_row(gl, "Intensità effetti & riflessi", 0, 100, tm.fx_intensity, "%")
+
+        self.sld_trans.valueChanged.connect(lambda v: tm.set_transparency(v, persist=True))
+        self.sld_blur.valueChanged.connect(lambda v: tm.set_blur_amount(v, persist=True))
+        self.sld_fx.valueChanged.connect(lambda v: tm.set_fx_intensity(v, persist=True))
+
+        q_row = QHBoxLayout()
+        ql = QLabel("Qualità grafica")
+        ql.setObjectName("MutedText")
+        self.cmb_quality = QComboBox()
+        self.cmb_quality.addItem("Automatica (60 fps adattiva)", "auto")
+        self.cmb_quality.addItem("Alta (rifrazione + grana + luce)", "high")
+        self.cmb_quality.addItem("Media (bilanciata)", "medium")
+        self.cmb_quality.addItem("Bassa (massima reattività)", "low")
+        qi = self.cmb_quality.findData(tm.quality)
+        if qi >= 0:
+            self.cmb_quality.setCurrentIndex(qi)
+        self.cmb_quality.currentIndexChanged.connect(lambda: tm.set_quality(self.cmb_quality.currentData()))
+        q_row.addWidget(ql)
+        q_row.addStretch()
+        q_row.addWidget(self.cmb_quality)
+        gl.addLayout(q_row)
+
+        self.sw_motion = GlassSwitch("Riduci movimento (disattiva animazioni e parallasse)")
         self.sw_motion.setChecked(tm.reduce_motion)
         self.sw_motion.toggled.connect(tm.set_reduce_motion)
-        cl.addWidget(self.sw_motion)
-
-        note = QLabel("Le preferenze si applicano dal vivo e vengono salvate automaticamente.")
-        note.setWordWrap(True)
-        note.setObjectName("MutedText")
-        cl.addWidget(note)
-        lay.addWidget(card)
+        gl.addWidget(self.sw_motion)
+        lay.addWidget(glass_card)
 
         btn_row = QHBoxLayout()
         btn_cfd = GlassButton("Ambiente CFD OpenFOAM…")
@@ -95,7 +245,52 @@ class SettingsDialog(QDialog):
         lay.addLayout(btn_row)
 
         apply_window_backdrop(self, is_dark=tm.palette.is_dark, transient=True)
-        tm.theme_changed.connect(lambda p: apply_window_backdrop(self, is_dark=p.is_dark, transient=True))
+        tm.theme_changed.connect(self._on_live_theme)
+        tm.glass_changed.connect(self._sync_glass_controls)
+
+    def _make_slider_row(self, parent_lay, label: str, lo: int, hi: int, val: int, unit: str) -> GlassSlider:
+        row = QHBoxLayout()
+        row.setSpacing(12)
+        lb = QLabel(label)
+        lb.setObjectName("MutedText")
+        lb.setMinimumWidth(168)
+        sld = GlassSlider(Qt.Horizontal, unit=unit)
+        sld.setRange(lo, hi)
+        sld.setValue(val)
+        val_lbl = QLabel(f"{val}{unit}")
+        val_lbl.setFont(make_tabular_font(9, QFont.DemiBold))
+        val_lbl.setMinimumWidth(42)
+        val_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        sld.valueChanged.connect(lambda v, l=val_lbl, u=unit: l.setText(f"{v}{u}"))
+        row.addWidget(lb)
+        row.addWidget(sld, 1)
+        row.addWidget(val_lbl)
+        parent_lay.addLayout(row)
+        return sld
+
+    def _sync_glass_controls(self):
+        tm = get_theme_manager()
+        for sld, v in (
+            (self.sld_trans, tm.transparency),
+            (self.sld_blur, tm.blur_amount),
+            (self.sld_fx, tm.fx_intensity),
+        ):
+            if sld.value() != v:
+                sld.blockSignals(True)
+                sld.setValue(v)
+                sld.blockSignals(False)
+        qi = self.cmb_quality.findData(tm.quality)
+        if qi >= 0 and self.cmb_quality.currentIndex() != qi:
+            self.cmb_quality.blockSignals(True)
+            self.cmb_quality.setCurrentIndex(qi)
+            self.cmb_quality.blockSignals(False)
+
+    def _on_reset_glass(self):
+        get_theme_manager().reset_glass_defaults()
+
+    def _on_live_theme(self, pal):
+        apply_window_backdrop(self, is_dark=pal.is_dark, transient=True)
+        self.setWindowIcon(render_logo_icon("dark" if pal.is_dark else "light", palette=pal))
 
     def _on_theme_changed(self):
         mode = self.cmb_theme.currentData()

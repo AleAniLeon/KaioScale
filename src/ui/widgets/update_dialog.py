@@ -69,7 +69,7 @@ class UpdateDialog(QDialog):
         notes.setPlainText(self.manifest.get("notes_it", "Miglioramenti generali e correzioni bug."))
         lay.addWidget(notes, 1)
 
-        self.lbl_status = QLabel("Pronto per il download. I tuoi preset, licenza e cache CFD resteranno intatti.")
+        self.lbl_status = QLabel("Pronto per il download. I tuoi preset, impostazioni e cache CFD resteranno intatti.")
         self.lbl_status.setObjectName("MutedText")
         lay.addWidget(self.lbl_status)
 

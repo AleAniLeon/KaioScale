@@ -14,14 +14,13 @@ from PySide6.QtCore import (
     Qt,
     QRectF,
     QPoint,
-    QPointF,
     Signal,
     QEasingCurve,
     QVariantAnimation,
     QPropertyAnimation,
     QParallelAnimationGroup,
 )
-from PySide6.QtGui import QColor, QPainter, QBrush, QPen, QFont
+from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QWidget,
     QVBoxLayout,
@@ -32,7 +31,7 @@ from PySide6.QtWidgets import (
     QGraphicsOpacityEffect,
 )
 
-from src.ui.design_tokens import get_theme_manager, parse_color, DUR_VIEW_MS
+from src.ui.design_tokens import get_theme_manager, DUR_VIEW_MS
 from src.ui.glass_engine import GlassInnerContainer, paint_frosted_surface
 from src.ui.components.icons import svg_icon
 
@@ -52,6 +51,7 @@ class FloatingPillSidebar(QWidget):
         self._icon_names: list[str] = []
         self._current = 0
         self._circle_y = 8.0
+        self._morph_t = 0.0
 
         self.setFixedWidth(64)
         self._lay = QVBoxLayout(self)
@@ -63,10 +63,25 @@ class FloatingPillSidebar(QWidget):
         self._anim_y.setEasingCurve(QEasingCurve.OutBack)
         self._anim_y.valueChanged.connect(self._on_y)
 
-        get_theme_manager().theme_changed.connect(lambda _p: self.refresh_theme())
+        self._anim_m = QVariantAnimation(self)
+        self._anim_m.setEasingCurve(QEasingCurve.InOutSine)
+        self._anim_m.valueChanged.connect(self._on_m)
+
+        self._grp = QParallelAnimationGroup(self)
+        self._grp.addAnimation(self._anim_y)
+        self._grp.addAnimation(self._anim_m)
+
+        get_theme_manager().theme_changed.connect(self._on_theme_refresh)
+
+    def _on_theme_refresh(self, _p=None):
+        self.refresh_theme()
 
     def _on_y(self, v):
         self._circle_y = float(v)
+        self.update()
+
+    def _on_m(self, v):
+        self._morph_t = float(v)
         self.update()
 
     def add_item(self, label: str, icon_name: str = "") -> int:
@@ -113,17 +128,21 @@ class FloatingPillSidebar(QWidget):
         self._current = idx
         self.refresh_theme()
         b = self._buttons[idx]
-        ty = float(b.y())
+        ty = float(b.geometry().center().y())
         dur = get_theme_manager().duration(280) if (animate and changed) else 0
         if dur <= 0 or b.height() <= 0:
             self._circle_y = ty
+            self._morph_t = 0.0
             self.update()
         else:
-            self._anim_y.stop()
+            self._grp.stop()
             self._anim_y.setDuration(dur)
             self._anim_y.setStartValue(self._circle_y)
             self._anim_y.setEndValue(ty)
-            self._anim_y.start()
+            self._anim_m.setDuration(dur)
+            self._anim_m.setStartValue(0.0)
+            self._anim_m.setEndValue(1.0)
+            self._grp.start()
         if changed:
             self.currentChanged.emit(idx)
 
@@ -131,7 +150,7 @@ class FloatingPillSidebar(QWidget):
         if 0 <= self._current < len(self._buttons):
             b = self._buttons[self._current]
             if b.height() > 0:
-                self._circle_y = float(b.y())
+                self._circle_y = float(b.geometry().center().y())
                 self.update()
 
     def resizeEvent(self, event):
@@ -159,16 +178,19 @@ class FloatingPillSidebar(QWidget):
             transparent_glass=False,
         )
 
-        # Sliding elevated pure-white circle behind active icon!
+        # Sliding liquid droplet white circle (vertical squash & stretch during motion!)
         if self._buttons:
+            import math as _m
+            stretch = _m.sin(_m.pi * self._morph_t)
             cx = self.width() * 0.5
-            r = 22.5
-            circle = QRectF(cx - r, self._circle_y + 0.5, r * 2.0, r * 2.0)
+            rx = 22.0 * (1.0 - 0.13 * stretch)
+            ry = 22.0 * (1.0 + 0.24 * stretch)
+            circle = QRectF(cx - rx, self._circle_y - ry, rx * 2.0, ry * 2.0)
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(40, 48, 84, 34 if not pal.is_dark else 90))
-            p.drawEllipse(circle.translated(0, 3.0))
+            p.setBrush(QColor(40, 48, 84, 30 if not pal.is_dark else 84))
+            p.drawRoundedRect(circle.translated(0, 2.5), rx, rx)
             p.setBrush(QColor("#FFFFFF"))
-            p.drawEllipse(circle)
+            p.drawRoundedRect(circle, rx, rx)
         p.end()
 
 
@@ -232,7 +254,10 @@ class BottomPropellerPillBar(QWidget):
         self._grp.addAnimation(self._aw)
 
         self._rebuild_buttons()
-        get_theme_manager().theme_changed.connect(lambda _p: self.refresh_theme())
+        get_theme_manager().theme_changed.connect(self._on_theme_refresh)
+
+    def _on_theme_refresh(self, _p=None):
+        self.refresh_theme()
 
     def _on_x(self, v):
         self._pill_x = float(v)
@@ -251,6 +276,7 @@ class BottomPropellerPillBar(QWidget):
         for idx, (label, key) in enumerate(self._items):
             b = QPushButton(label)
             b.setFlat(True)
+            b.setFixedHeight(38)
             b.setCursor(Qt.PointingHandCursor)
             b.setFocusPolicy(Qt.StrongFocus)
             b.clicked.connect(lambda _c=False, i=idx, k=key: self._on_btn_clicked(i, k))
@@ -320,8 +346,8 @@ class BottomPropellerPillBar(QWidget):
             active = (i == self._current)
             fg = "#1E1F28" if active else pal.text_secondary
             btn.setStyleSheet(
-                f"QPushButton {{ background: transparent; border: none; border-radius: 18px; "
-                f"padding: 6px 20px; font-weight: {700 if active else 600}; font-size: 13px; color: {fg}; }}"
+                f"QPushButton {{ background: transparent; border: none; border-radius: 19px; "
+                f"padding: 0px 20px; font-weight: {700 if active else 600}; font-size: 13px; color: {fg}; }}"
                 f"QPushButton:hover {{ color: {fg if active else pal.text_primary}; }}"
             )
         bg_add = "#FFFFFF" if not pal.is_dark else "#2B304A"
@@ -396,10 +422,10 @@ class AnimatedTabHost(QWidget):
         side_col.addStretch()
         mid.addLayout(side_col)
 
-        # Large frosted inner container (36px radius) housing the bento pages
+        # Large frosted inner container (36px radius, 12px pad -> 24px concentric bento cards!)
         self._inner_bay = GlassInnerContainer()
         bay_l = QVBoxLayout(self._inner_bay)
-        bay_l.setContentsMargins(18, 16, 18, 16)
+        bay_l.setContentsMargins(12, 12, 12, 12)
         bay_l.setSpacing(0)
         bay_l.addWidget(self._stack, 1)
         mid.addWidget(self._inner_bay, 1)
@@ -454,6 +480,15 @@ class AnimatedTabHost(QWidget):
             return
 
         old_pm = self._stack.currentWidget().grab()
+        # Subtle blur-out effect on outgoing frame via fast smooth downscale->upscale (<1.5ms!)
+        if get_theme_manager().effective_quality != "low" and old_pm.width() > 64:
+            tiny = old_pm.scaled(
+                max(32, old_pm.width() // 6),
+                max(32, old_pm.height() // 6),
+                Qt.IgnoreAspectRatio,
+                Qt.SmoothTransformation,
+            )
+            old_pm = tiny.scaled(old_pm.size(), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
         self._cleanup_overlay()
         self._stack.setCurrentIndex(next_idx)
         direction = 1 if next_idx > old_idx else -1
