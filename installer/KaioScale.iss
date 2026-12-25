@@ -38,21 +38,23 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
-Name: "wsl_openfoam"; Description: "Configura automaticamente WSL2 Ubuntu + OpenFOAM v2412 + OpenMPI (scaricamento ufficiale da internet)"; GroupDescription: "Solver CFD Esterno (GPLv3 separato):"
+Name: "wsl_openfoam"; Description: "Installa automaticamente OpenFOAM v2412 Nativo Windows + MS-MPI (scaricamento ufficiale ESI, zero WSL2/riavvio)"; GroupDescription: "Solver CFD Esterno (GPLv3 separato):"
 
 [Files]
 ; Compiled Closed-Source Native Application (zero .py files)
 Source: "{#DistDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; Installer WSL/OpenFOAM setup script and technical docs
+Source: "D:\KaioScale\installer\setup_openfoam_windows.ps1"; DestDir: "{app}\installer"; Flags: ignoreversion
 Source: "D:\KaioScale\installer\setup_wsl_openfoam.ps1"; DestDir: "{app}\installer"; Flags: ignoreversion
 Source: "D:\KaioScale\docs\*"; DestDir: "{app}\docs"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
-Name: "{group}\Configura Ambiente CFD (WSL2)"; Filename: "powershell.exe"; Parameters: "-ExecutionPolicy Bypass -File ""{app}\installer\setup_wsl_openfoam.ps1"" -AppExe ""{app}\{#MyAppExeName}"""
+Name: "{group}\Configura OpenFOAM v2412 (Windows Nativo)"; Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\installer\setup_openfoam_windows.ps1"" -AppExe ""{app}\{#MyAppExeName}"""
+Name: "{group}\Configura OpenFOAM v2412 (WSL2 Linux)"; Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\installer\setup_wsl_openfoam.ps1"" -AppExe ""{app}\{#MyAppExeName}"""
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Run]
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\installer\setup_wsl_openfoam.ps1"" -FromApp -AppExe ""{app}\{#MyAppExeName}"""; Tasks: wsl_openfoam; StatusMsg: "Configurazione WSL2 Ubuntu + OpenFOAM v2412 in corso (può richiedere alcuni minuti)..."; Flags: waituntilterminated
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\installer\setup_openfoam_windows.ps1"" -FromApp -AppExe ""{app}\{#MyAppExeName}"""; Tasks: wsl_openfoam; StatusMsg: "Download e configurazione OpenFOAM v2412 Nativo Windows + MS-MPI..."; Flags: waituntilterminated
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent

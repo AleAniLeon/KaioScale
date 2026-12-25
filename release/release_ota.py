@@ -79,9 +79,10 @@ def create_delta_patch_zip(dist_dir: Path, out_zip: Path) -> Path:
                 for fp in base.rglob("*"):
                     if fp.is_file() and not fp.name.endswith(".py"):
                         zf.write(fp, str(Path(sub) / fp.relative_to(base)))
-        ps_setup = ROOT / "installer" / "setup_wsl_openfoam.ps1"
-        if ps_setup.exists():
-            zf.write(ps_setup, "installer/setup_wsl_openfoam.ps1")
+        for ps_name in ("setup_openfoam_windows.ps1", "setup_wsl_openfoam.ps1"):
+            ps_setup = ROOT / "installer" / ps_name
+            if ps_setup.exists():
+                zf.write(ps_setup, f"installer/{ps_name}")
     return out_zip
 
 

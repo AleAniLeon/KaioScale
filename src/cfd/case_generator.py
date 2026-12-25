@@ -17,7 +17,7 @@ from src.geometry.hub_closer import export_ascii_stl_m_closed_hub
 
 def _wfile(path: str, content: str) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", newline="\n", encoding="ascii") as f:
+    with open(path, "w", newline="\n", encoding="utf-8") as f:
         f.write(content.lstrip("\n"))
 
 

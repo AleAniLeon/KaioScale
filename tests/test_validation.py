@@ -366,3 +366,110 @@ def test_cfd_runner_scripts_wsl_resume_singlecore_and_dynamic_ami(tmp_path, ref_
     save_preset_json(pr, DEFAULT_SIM_CONFIG)
     cfg_back, _ = load_preset_json(pr)
     assert cfg_back["mass_kg"] == DEFAULT_SIM_CONFIG["mass_kg"]
+
+
+def test_v2_bugfixes_radial_table_sim_log_lap_consistency_and_themes():
+    """
+    Regression suite for all 4 v2.0.0 reported UI/data bugs + Apple HIG theming:
+      1. Radial pitch/chord table in Tab 1 shows real non-zero pitches (> 8.0"), never 0.00".
+      2. Tab 3 simulation log_tail is populated after rapid/cached simulation completes.
+      3. Tab 4 KPI lap time and Tab 5 Comparison lap time match identically for the same propeller.
+      4. Dark/Light theme switching + Reduce Motion toggle work seamlessly.
+    """
+    from PySide6.QtWidgets import QApplication
+    from src.ui.design_tokens import get_theme_manager
+    from src.ui.main_window import KaioScaleMainWindow
+
+    app = QApplication.instance() or QApplication([])
+    tm = get_theme_manager()
+    tm.set_reduce_motion(True)
+
+    win = KaioScaleMainWindow(lang="it", autoload_default=True)
+    win._load_all_3_examples_into_comparison()
+
+    # 1. Exact required Italian tab names
+    nav_labels = [b.text() for b in win.tabs.nav._buttons]
+    assert nav_labels == [
+        "1. Elica",
+        "2. Parametri",
+        "3. Simulazione",
+        "4. Risultati",
+        "5. Confronto",
+        "6. Export",
+    ]
+
+    # 2. Radial sections table in Tab 1 must have real non-zero pitch values
+    tbl_s = win.tab_prop.tbl_sections
+    assert tbl_s.rowCount() >= 5
+    pitches = []
+    for r in range(tbl_s.rowCount()):
+        p_ch = float(tbl_s.item(r, 2).text().replace('"', "").strip())
+        p_in = float(tbl_s.item(r, 3).text().replace('"', "").strip())
+        p_ex = float(tbl_s.item(r, 4).text().replace('"', "").strip())
+        pitches.append((p_ch, p_in, p_ex))
+    assert any(p[0] > 8.0 and p[1] > 7.5 and p[2] > 8.0 for p in pitches), f"Radial pitches stuck at zero: {pitches}"
+
+    # 3. Tab 3 log must NOT be empty after rapid/cached simulation completes
+    assert "F125_OPT_V2" in win.tab_sim.log_tail.toPlainText()
+    assert "GIRO" in win.tab_sim.log_tail.toPlainText()
+
+    # 4. Tab 4 KPI lap time MUST identically match Tab 5 Comparison lap time for active prop
+    kpi_lap_txt = win.tab_res._kpis["lap"].lbl_value.text().strip()
+    cmp_tbl = win.tab_cmp.tbl_cmp
+    matched_row = None
+    for r in range(cmp_tbl.rowCount()):
+        if cmp_tbl.item(r, 0).text().strip() == win._prop_data["name"]:
+            matched_row = r
+            break
+    assert matched_row is not None
+    cmp_lap_txt = cmp_tbl.item(matched_row, 9).text().strip()
+    assert kpi_lap_txt == cmp_lap_txt, f"KPI lap ({kpi_lap_txt}) != Comparison lap ({cmp_lap_txt})"
+
+    # 5. Live Dark / Light theme switch + Reduce Motion
+    tm.set_mode("light")
+    assert tm.palette.is_dark is False
+    tm.set_mode("dark")
+    assert tm.palette.is_dark is True
+    assert tm.reduce_motion is True
+    assert tm.duration(300) == 0  # reduce_motion active
+    tm.set_reduce_motion(False)
+    assert tm.reduce_motion is False
+    tm.set_mode("auto")
+    win.close()
+
+
+def test_windows_native_openfoam_installer_and_msmpi_fallback(tmp_path):
+    import subprocess
+    from src.cfd.environment import write_case_runner_script
+
+    ps_win = ROOT / "installer" / "setup_openfoam_windows.ps1"
+    assert ps_win.exists()
+    chk = subprocess.run(
+        [
+            "powershell.exe",
+            "-NoProfile",
+            "-Command",
+            (
+                f"$e=$null; [void][System.Management.Automation.Language.Parser]::ParseFile('{str(ps_win)}',[ref]$null,[ref]$e); "
+                "if ($e.Count -gt 0) { $e; exit 1 }"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert chk.returncode == 0, chk.stderr
+
+    # Verify Windows Native script falls back gracefully to serial interFoam when MS-MPI is absent
+    case_dir = str(tmp_path / "win_serial_case")
+    os.makedirs(case_dir, exist_ok=True)
+    win_no_mpi = {
+        "active_backend": "windows_native",
+        "windows_openfoam": {"available": True, "of_root": "C:\\OpenFOAM\\v2412", "has_msmpi": False},
+    }
+    bt, _cmd = write_case_runner_script(case_dir, win_no_mpi, reuse_mesh=False, is_resuming=False, n_procs=8)
+    bat = (Path(case_dir) / "run_win.bat").read_text(encoding="utf-8")
+    assert bt == "windows_native"
+    assert "chcp 65001" in bat
+    assert "mpiexec" not in bat and "interFoam > log.interFoam" in bat
+

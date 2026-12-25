@@ -261,9 +261,9 @@ class CFDBatchWorker(QThread):
             cd_path = os.path.join(self._active_case_dir, "system", "controlDict")
             if os.path.exists(cd_path):
                 try:
-                    txt = Path(cd_path).read_text(encoding="ascii")
+                    txt = Path(cd_path).read_text(encoding="utf-8", errors="ignore")
                     txt = re.sub(r"stopAt\s+\w+;", "stopAt          writeNow;", txt)
-                    Path(cd_path).write_text(txt, encoding="ascii")
+                    Path(cd_path).write_text(txt, encoding="utf-8")
                 except Exception:
                     pass
 
@@ -303,7 +303,9 @@ class CFDBatchWorker(QThread):
 
         mesh_q = self.sim_config.get("mesh_quality", "standard")
         use_cache = bool(self.sim_config.get("use_cfd_cache", True))
-        n_procs = max(1, int(self.sim_config.get("cpu_cores") or detect_default_mpi_cores()))
+        req_cores = max(1, int(self.sim_config.get("cpu_cores") or detect_default_mpi_cores()))
+        # Prevent scotch over-partitioning on tiny draft meshes (can produce empty cyclicAMI patches on 16-32T CPUs)
+        n_procs = min(req_cores, 8) if mesh_q == "bozza" else req_cores
         est_per_pt = MESH_QUALITY_PRESETS.get(mesh_q, MESH_QUALITY_PRESETS["standard"])["est_min_per_point"]
 
         req = None
@@ -361,10 +363,10 @@ class CFDBatchWorker(QThread):
             if is_resuming:
                 # Resume paused case cleanly from saved latestTime without wiping processor* dirs!
                 try:
-                    txt = Path(cd_path).read_text(encoding="ascii")
+                    txt = Path(cd_path).read_text(encoding="utf-8", errors="ignore")
                     txt = re.sub(r"stopAt\s+\w+;", "stopAt          endTime;", txt)
                     txt = re.sub(r"startFrom\s+\w+;", "startFrom       latestTime;", txt)
-                    Path(cd_path).write_text(txt, encoding="ascii")
+                    Path(cd_path).write_text(txt, encoding="utf-8")
                     reuse_m = True
                 except Exception:
                     is_resuming = False
