@@ -346,4 +346,4 @@ class TabPropeller(QWidget):
                 it = make_table_item(txt, fg_hex=fg, bg_rgba=bg, bold=is_07 or (c == 0))
                 self.tbl_sections.setItem(r, c, it)
 
-        self.viewer_3d.set_mesh(prop_data.get("preview_tris_mm"), label=nm)
+        self.viewer_3d.set_mesh(prop_data.get("aligned_tris_mm", prop_data.get("preview_tris_mm")), label=nm)

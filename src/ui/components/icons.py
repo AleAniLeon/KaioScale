@@ -4,7 +4,7 @@ Tinted dynamically to the active Apple HIG ThemePalette with pixmap caching.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QByteArray, Qt
+from PySide6.QtCore import QByteArray, QRectF, Qt
 from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
@@ -85,7 +85,7 @@ def svg_pixmap(name: str, color_hex: str = "#F5F5F7", size: int = 18) -> QPixmap
     pm.fill(Qt.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.Antialiasing, True)
-    renderer.render(p)
+    renderer.render(p, QRectF(0.0, 0.0, float(size), float(size)))
     p.end()
     _PIXMAP_CACHE[key] = pm
     return pm

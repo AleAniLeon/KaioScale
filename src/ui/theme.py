@@ -37,6 +37,11 @@ QWidget {{
     font-family: {font_stack};
 }}
 
+QScrollArea, QScrollArea > QWidget, QScrollArea > QWidget > QWidget {{
+    background-color: transparent;
+    border: none;
+}}
+
 QStatusBar {{
     background-color: {t.bg_surface};
     color: {t.text_muted};

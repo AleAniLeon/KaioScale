@@ -95,7 +95,7 @@ class TabExport(QWidget):
         row_rpm.addWidget(self.spn_actual_rpm)
         l2.addLayout(row_rpm)
         l2.addStretch()
-        self.btn_opt = AppleButton("Genera & Esporta Ottimizzata (.stl + .step)…")
+        self.btn_opt = AppleButton("Genera && Esporta Ottimizzata (.stl + .step)…")
         self.btn_opt.setObjectName("SuccessBtn")
         self.btn_opt.clicked.connect(lambda: self.export_optimized_cad_requested.emit(self.spn_actual_rpm.value()))
         l2.addWidget(self.btn_opt)

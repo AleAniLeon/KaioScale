@@ -102,7 +102,7 @@ class TabResults(QWidget):
         root.addWidget(self.subtabs, 1)
 
         self.chart_lap = DarkChartWidget(width=10.5, height=4.4)
-        self.subtabs.addTab(self.chart_lap, "Giro, 0–120 km/h & GPS Live")
+        self.subtabs.addTab(self.chart_lap, "Giro, 0–120 km/h && GPS Live")
 
         self.chart_cfd = DarkChartWidget(width=10.5, height=4.4)
         self.subtabs.addTab(self.chart_cfd, "Grafici CFD Punti A–E")
