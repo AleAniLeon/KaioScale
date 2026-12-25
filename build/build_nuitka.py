@@ -38,6 +38,8 @@ def build(dist_base: Path | None = None):
         "--include-package=trimesh",
         "--include-package=reportlab",
         "--include-package=cryptography",
+        "--include-package=pyqtgraph",
+        "--include-package=OpenGL",
         # Exclude unused heavy Qt/VTK backends to keep binary lean & fast
         "--nofollow-import-to=vtk",
         "--nofollow-import-to=vtkmodules",

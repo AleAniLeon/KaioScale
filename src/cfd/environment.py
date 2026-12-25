@@ -128,10 +128,10 @@ def get_system_requirements_status() -> dict:
     # 4. CPU Virtualization check (Intel + AMD safe)
     virt_ok, virt_detail = detect_virtualization_status(wsl_ready=bool(wsl_distro.get("available")))
 
-    if wsl_distro["available"]:
-        backend = "wsl2"
-    elif win_of["available"]:
+    if win_of["available"]:
         backend = "windows_native"
+    elif wsl_distro["available"]:
+        backend = "wsl2"
     else:
         backend = "none"
 
@@ -248,8 +248,16 @@ def detect_windows_openfoam() -> dict:
         wm_dir = os.path.join(root, "msys64", "home", "ofuser", "OpenFOAM", "OpenFOAM-v2412")
         interfoam_exe = os.path.join(wm_dir, "platforms", "win64MingwDPInt32Opt", "bin", "interFoam.exe")
         if os.path.isfile(interfoam_exe):
-            return {"available": True, "ready": True, "of_root": root, "wm_dir": wm_dir}
-    return {"available": False, "ready": False}
+            mpi_exe = r"C:\Program Files\Microsoft MPI\Bin\mpiexec.exe"
+            has_mpi = os.path.isfile(mpi_exe) or (shutil.which("mpiexec") is not None)
+            return {
+                "available": True,
+                "ready": True,
+                "of_root": root,
+                "wm_dir": wm_dir,
+                "has_msmpi": has_mpi,
+            }
+    return {"available": False, "ready": False, "has_msmpi": False}
 
 
 def write_case_runner_script(
@@ -339,7 +347,10 @@ echo "=== SOLVE DONE ==="
         return "wsl2", [wsl_exe, "-d", distro, *user_args, "--", "bash", f"{wsl_case}/run_wsl.sh", str(np_int)]
 
     # Windows Native MinGW OpenFOAM v2412
-    of_root = backend_info["windows_openfoam"]["of_root"]
+    win_info = backend_info["windows_openfoam"]
+    of_root = win_info["of_root"]
+    has_msmpi = bool(win_info.get("has_msmpi", True))
+    eff_np = np_int if has_msmpi else 1
     if is_resuming:
         prep_steps = "echo === [RESUME] Ripresa simulazione da latestTime ===\n"
     else:
@@ -361,24 +372,27 @@ checkMesh > log.checkMesh 2>&1
             "echo === [STAGE 5b/6] setFields ===\n"
             "setFields > log.setFields 2>&1 || exit /b 1\n"
         )
-        if np_int > 1:
+        if eff_np > 1:
             prep_steps += (
                 "echo === [STAGE 5c/6] decomposePar ===\n"
                 "decomposePar -force > log.decomposePar 2>&1 || exit /b 1\n"
             )
 
-    if np_int > 1:
+    if eff_np > 1:
         solve_steps = (
             "echo === [STAGE 6/6] interFoam MPI (%NPROCS% cores) ===\n"
             "mpiexec -n %NPROCS% interFoam -parallel > log.interFoam 2>&1\n"
         )
     else:
+        note_mpi = "" if has_msmpi else "echo === [NOTE] MS-MPI non installato: esecuzione seriale 1 core ===\n"
         solve_steps = (
+            f"{note_mpi}"
             "echo === [STAGE 6/6] interFoam (1 core seriale) ===\n"
             "interFoam > log.interFoam 2>&1\n"
         )
 
     bat_script = f"""@echo off
+chcp 65001 >nul
 setlocal
 set "OFROOT={of_root}"
 set "HOME=%OFROOT%\\msys64\\home\\ofuser\\OpenFOAM"
@@ -392,7 +406,7 @@ set "FOAM_SIGFPE=1"
 set "FOAM_ETC=%WM_PROJECT_DIR%\\etc"
 set "PATH=%WM_PROJECT_DIR%\\platforms\\%TYPE%\\bin;%WM_PROJECT_DIR%\\platforms\\%TYPE%\\lib;%WM_PROJECT_DIR%\\platforms\\%TYPE%\\lib\\msmpi;%WM_PROJECT_DIR%\\platforms\\%TYPE%\\lib\\mpi;%WM_THIRD_PARTY_DIR%\\platforms\\%TYPE_THIRDPARTY%\\lib;%OFROOT%\\msys64\\mingw64\\bin;%OFROOT%\\msys64\\usr\\bin;C:\\Program Files\\Microsoft MPI\\Bin;%PATH%"
 set "NPROCS=%~1"
-if "%NPROCS%"=="" set "NPROCS={np_int}"
+if "%NPROCS%"=="" set "NPROCS={eff_np}"
 cd /d "%~dp0" || exit /b 1
 {prep_steps}
 {solve_steps}
@@ -401,9 +415,9 @@ echo === SOLVE DONE ===
 exit /b 0
 """
     bat_path = os.path.join(case_dir, "run_win.bat")
-    with open(bat_path, "w", newline="\r\n", encoding="ascii") as f:
+    with open(bat_path, "w", newline="\r\n", encoding="utf-8") as f:
         f.write(bat_script.lstrip("\n"))
-    return "windows_native", ["cmd.exe", "/c", bat_path, str(np_int)]
+    return "windows_native", ["cmd.exe", "/c", bat_path, str(eff_np)]
 
 
 def run_cfd_self_check(n_procs: int = 4, progress_cb=None) -> dict:
