@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Literal
 
 from PySide6.QtCore import QObject, Signal
-from PySide6.QtGui import QFont, QFontDatabase
+from PySide6.QtGui import QColor, QFont, QFontDatabase
 
 from src.core.config import get_assets_dir, get_data_root
 
@@ -195,6 +195,19 @@ LIGHT_TOKENS = ThemePalette(
 )
 
 
+def parse_color(spec: str) -> QColor:
+    """Parse hex '#RRGGBB' or CSS 'rgba(r, g, b, a)' (a in 0..1 or 0..255) into QColor."""
+    s = str(spec).strip()
+    if s.startswith("rgba(") and s.endswith(")"):
+        parts = [p.strip() for p in s[5:-1].split(",")]
+        if len(parts) == 4:
+            r, g, b = int(float(parts[0])), int(float(parts[1])), int(float(parts[2]))
+            a_f = float(parts[3])
+            a = int(round(a_f * 255.0)) if a_f <= 1.0 else int(round(a_f))
+            return QColor(r, g, b, max(0, min(255, a)))
+    return QColor(s)
+
+
 _LOADED_FONT_FAMILY: str | None = None
 
 
@@ -203,6 +216,11 @@ def load_app_fonts() -> str:
     global _LOADED_FONT_FAMILY
     if _LOADED_FONT_FAMILY:
         return _LOADED_FONT_FAMILY
+
+    # Guard against module-import-time calls before QApplication is constructed
+    from PySide6.QtGui import QGuiApplication
+    if QGuiApplication.instance() is None:
+        return FONT_FAMILY_PRIMARY
 
     font_path = get_assets_dir() / "fonts" / "Inter-Variable.ttf"
     if font_path.exists():

@@ -40,6 +40,10 @@ def build(dist_base: Path | None = None):
         "--include-package=cryptography",
         "--include-package=pyqtgraph",
         "--include-package=OpenGL",
+        "--include-package=PySide6.QtSvg",
+        "--include-package=PySide6.QtOpenGLWidgets",
+        "--include-package=PySide6.QtOpenGL",
+        "--include-qt-plugins=svg,iconengines",
         # Exclude unused heavy Qt/VTK backends to keep binary lean & fast
         "--nofollow-import-to=vtk",
         "--nofollow-import-to=vtkmodules",

@@ -1,20 +1,24 @@
 """
-Tab 5 - Multi-Propeller Side-by-Side Comparison Matrix & Overlaid Charts.
+Tab 5 - 5. Confronto: Apple HIG Side-by-Side A/B Propeller Comparison with
+Consistent Lap-Time Source of Truth, Delta vs Leader Column, Skeleton Loading,
+and Smooth 60fps Morphing Charts.
 """
+from __future__ import annotations
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QWidget,
     QVBoxLayout,
     QHBoxLayout,
     QLabel,
-    QPushButton,
-    QFrame,
     QTableWidget,
     QHeaderView,
     QSplitter,
 )
 
+from src.ui.design_tokens import get_theme_manager
 from src.ui.theme import style_modern_table, make_table_item
+from src.ui.components import GlassCard, AppleButton, SkeletonBar, svg_icon
 from src.ui.widgets.charts import DarkChartWidget
 
 
@@ -28,67 +32,89 @@ class TabComparison(QWidget):
         super().__init__(parent)
         self.lang = lang
         self._build_ui()
+        get_theme_manager().theme_changed.connect(lambda _p: self._refresh_icons())
 
     def _build_ui(self):
         root = QVBoxLayout(self)
-        root.setSpacing(10)
-        root.setContentsMargins(10, 10, 10, 10)
+        root.setSpacing(12)
+        root.setContentsMargins(0, 4, 0, 4)
 
-        hdr = QFrame()
-        hdr.setObjectName("Card")
+        hdr = GlassCard()
         hl = QHBoxLayout(hdr)
-        hl.setSpacing(8)
+        hl.setContentsMargins(18, 12, 18, 12)
+        hl.setSpacing(10)
+
         lbl = QLabel("Confronto Affiancato A/B tra Eliche")
         lbl.setObjectName("SectionTitle")
 
-        self.btn_add_cur = QPushButton("+ Aggiungi Elica Corrente")
+        self.btn_add_cur = AppleButton("Aggiungi Elica Corrente")
         self.btn_add_cur.clicked.connect(self.add_current_prop_requested.emit)
 
-        self.btn_refs = QPushButton("⚡ Confronta con le 3 di Riferimento")
+        self.btn_refs = AppleButton("Confronta con 3 Riferimenti")
         self.btn_refs.setObjectName("PrimaryBtn")
         self.btn_refs.setToolTip(
-            "Carica F125_OPT_V2, USA.stp e B-004-2 mantenendo intatte tutte le eliche già caricate nel confronto."
+            "Carica F125_OPT_V2, USA.stp e B-004-2 preservando tutte le eliche già presenti nel confronto."
         )
         self.btn_refs.clicked.connect(self.load_all_3_refs_requested.emit)
 
-        btn_rem = QPushButton("Rimuovi")
-        btn_rem.clicked.connect(lambda: self.remove_selected_requested.emit(self.tbl_cmp.currentRow()))
-        btn_clr = QPushButton("Svuota")
-        btn_clr.clicked.connect(self.clear_comparison_requested.emit)
+        self.btn_rem = AppleButton("Rimuovi")
+        self.btn_rem.clicked.connect(lambda: self.remove_selected_requested.emit(self.tbl_cmp.currentRow()))
+        self.btn_clr = AppleButton("Svuota")
+        self.btn_clr.setObjectName("GhostBtn")
+        self.btn_clr.clicked.connect(self.clear_comparison_requested.emit)
 
         hl.addWidget(lbl)
         hl.addStretch()
         hl.addWidget(self.btn_add_cur)
         hl.addWidget(self.btn_refs)
-        hl.addWidget(btn_rem)
-        hl.addWidget(btn_clr)
+        hl.addWidget(self.btn_rem)
+        hl.addWidget(self.btn_clr)
         root.addWidget(hdr)
+
+        self.skeleton_cmp = SkeletonBar(height=16, radius=8)
+        self.skeleton_cmp.hide()
+        root.addWidget(self.skeleton_cmp)
 
         splitter = QSplitter(Qt.Vertical)
         root.addWidget(splitter, 1)
 
-        self.tbl_cmp = QTableWidget(0, 12)
+        tbl_card = GlassCard()
+        tl = QVBoxLayout(tbl_card)
+        tl.setContentsMargins(14, 12, 14, 12)
+        self.tbl_cmp = QTableWidget(0, 13)
         self.tbl_cmp.setHorizontalHeaderLabels([
-            "Elica", "Origine", "D (mm)", "EAR", "Passo 0.7R", "Fz 128km/h",
-            "eta 128", "Fz Curva D", "Fz Lift E", "Tempo Giro", "Vmax (km/h)", "0-120 Lift"
+            "Elica", "Origine", "D (mm)", "EAR", "Passo 0.7R", "Fz 128 km/h",
+            "η 128", "Fz Curva D", "Fz Lift E", "Tempo Giro", "Δ Giro", "Vmax (km/h)", "0–120 Lift"
         ])
         self.tbl_cmp.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.tbl_cmp.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
         style_modern_table(self.tbl_cmp, editable=False, row_height=38)
-        self.tbl_cmp.setMinimumHeight(180)
-        splitter.addWidget(self.tbl_cmp)
+        self.tbl_cmp.setMinimumHeight(185)
+        tl.addWidget(self.tbl_cmp)
+        splitter.addWidget(tbl_card)
 
+        chart_card = GlassCard()
+        cl = QVBoxLayout(chart_card)
+        cl.setContentsMargins(12, 12, 12, 12)
         self.cmp_chart = DarkChartWidget(width=10.5, height=4.4)
-        splitter.addWidget(self.cmp_chart)
-        splitter.setSizes([230, 460])
+        cl.addWidget(self.cmp_chart, 1)
+        splitter.addWidget(chart_card)
+        splitter.setSizes([245, 455])
+        self._refresh_icons()
+
+    def _refresh_icons(self):
+        pal = get_theme_manager().palette
+        self.btn_add_cur.setIcon(svg_icon("plus", pal.text_primary, 14))
+        self.btn_refs.setIcon(svg_icon("compare", pal.text_on_accent, 14))
+        self.btn_rem.setIcon(svg_icon("trash", pal.text_secondary, 14))
 
     def set_loading_state(self, loading: bool):
         self.btn_refs.setEnabled(not loading)
-        self.btn_refs.setText(
-            "⏳ Caricamento 3 Eliche..." if loading else "⚡ Confronta con le 3 di Riferimento"
-        )
+        self.skeleton_cmp.setVisible(loading)
+        self.btn_refs.setText("Caricamento 3 Eliche…" if loading else "Confronta con 3 Riferimenti")
 
     def refresh_comparison(self, items: list[dict]):
+        pal = get_theme_manager().palette
         self.tbl_cmp.setRowCount(len(items))
         if not items:
             self.cmp_chart.plot_comparison(items, self.lang)
@@ -121,20 +147,24 @@ class TabComparison(QWidget):
             lap_val = lap.get("lap_time_s")
             vmax_val = lap.get("vmax_kmh")
             t120_val = pl.get("t_0_120_s")
+            delta_str = "Leader" if (lap_val is not None and abs(float(lap_val) - best_lap) < 0.005) else (
+                f"+{float(lap_val) - best_lap:.2f} s" if lap_val is not None else "—"
+            )
 
             vals = [
                 item.get("name", "?"),
                 src,
                 f"{m.get('D_mm', 0):.1f}",
                 f"{m.get('EAR', 0):.3f}",
-                f"{m.get('pitch_chord_07_in', 0):.2f}\"",
-                f"{fz_a_val:+.1f} N" if fz_a_val is not None else "-",
-                f"{pt_a.get('eta_pct', 0):.1f}%" if pt_a else "-",
-                f"{pt_d.get('Fz_N', 0):.0f} N" if pt_d else "-",
-                f"{pt_e.get('Fz_N', 0):.0f} N" if pt_e else "-",
-                f"{lap_val:.2f} s" if lap_val is not None else "-",
-                f"{vmax_val:.1f}" if vmax_val is not None else "-",
-                f"{t120_val:.2f} s" if t120_val is not None else "-",
+                f'{m.get("pitch_chord_07_in", 0):.2f}"',
+                f"{fz_a_val:+.1f} N" if fz_a_val is not None else "—",
+                f"{pt_a.get('eta_pct', 0):.1f}%" if pt_a else "—",
+                f"{pt_d.get('Fz_N', 0):.0f} N" if pt_d else "—",
+                f"{pt_e.get('Fz_N', 0):.0f} N" if pt_e else "—",
+                f"{lap_val:.2f} s" if lap_val is not None else "—",
+                delta_str,
+                f"{vmax_val:.1f}" if vmax_val is not None else "—",
+                f"{t120_val:.2f} s" if t120_val is not None else "—",
             ]
             for c, txt in enumerate(vals):
                 fg = None
@@ -142,30 +172,30 @@ class TabComparison(QWidget):
                 bold = False
                 align = Qt.AlignLeft | Qt.AlignVCenter if c == 0 else (Qt.AlignCenter | Qt.AlignVCenter)
                 if c == 0:
-                    fg = "#FFFFFF"
+                    fg = pal.text_primary
                     bold = True
                 elif c == 1:
-                    fg = "#34D399" if is_real else "#FBBF24"
+                    fg = pal.success if is_real else pal.warning
                     bold = True
                 elif c == 5 and fz_a_val is not None:
                     if float(fz_a_val) < 0:
-                        fg = "#F87171"
+                        fg = pal.error
                         bold = True
                     elif abs(float(fz_a_val) - best_fza) < 0.1 and len(items) > 1:
-                        fg = "#22D3EE"
-                        bg = (6, 182, 212, 24)
+                        fg = pal.accent
+                        bg = (10, 132, 255, 24)
                         bold = True
-                elif c == 9 and lap_val is not None and abs(float(lap_val) - best_lap) < 0.01 and len(items) > 1:
-                    fg = "#34D399"
-                    bg = (16, 185, 129, 26)
+                elif c in (9, 10) and lap_val is not None and abs(float(lap_val) - best_lap) < 0.01 and len(items) > 1:
+                    fg = pal.success
+                    bg = (48, 209, 88, 24)
                     bold = True
-                elif c == 10 and vmax_val is not None and abs(float(vmax_val) - best_vmax) < 0.05 and len(items) > 1:
-                    fg = "#34D399"
-                    bg = (16, 185, 129, 26)
+                elif c == 11 and vmax_val is not None and abs(float(vmax_val) - best_vmax) < 0.05 and len(items) > 1:
+                    fg = pal.success
+                    bg = (48, 209, 88, 24)
                     bold = True
-                elif c == 11 and t120_val is not None and abs(float(t120_val) - best_t120) < 0.01 and len(items) > 1:
-                    fg = "#34D399"
-                    bg = (16, 185, 129, 26)
+                elif c == 12 and t120_val is not None and abs(float(t120_val) - best_t120) < 0.01 and len(items) > 1:
+                    fg = pal.success
+                    bg = (48, 209, 88, 24)
                     bold = True
 
                 self.tbl_cmp.setItem(r, c, make_table_item(txt, align=align, fg_hex=fg, bg_rgba=bg, bold=bold))

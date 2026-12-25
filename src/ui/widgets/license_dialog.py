@@ -22,6 +22,8 @@ from src.core.licensing import (
     load_eula_text,
     save_license_state,
 )
+from src.ui.design_tokens import get_theme_manager
+from src.ui.mica import apply_window_backdrop
 
 
 class LicenseDialog(QDialog):
@@ -101,6 +103,7 @@ class LicenseDialog(QDialog):
         btns.addWidget(btn_cancel)
         btns.addWidget(btn_ok)
         lay.addLayout(btns)
+        apply_window_backdrop(self, is_dark=get_theme_manager().palette.is_dark, transient=True)
 
     def _fill_local_key(self):
         owner = self.ed_owner.text().strip() or "PERSONAL"

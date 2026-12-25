@@ -27,6 +27,7 @@ logs/
 presets/
 updates/
 marketing/
+ui_settings.json
 
 # Private Keys, Local License Files & Personal CAD Prototypes
 license.json

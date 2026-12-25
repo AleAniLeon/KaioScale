@@ -1,9 +1,9 @@
 # KaioScale — Documentazione Tecnica Architettura & Modelli
 
 ## 1. Panoramica & Stack
-**KaioScale** è un'applicazione desktop open-source (licenza MIT) per Windows 10/11 (64 bit) sviluppata in **PySide6 (Qt6 Widgets + Matplotlib Agg/QtAgg + NumPy QPainter 3D Viewport + OpenCascade OCP)**, pacchettizzabile in eseguibile nativo tramite **Nuitka** (`KaioScale.exe`) e **Inno Setup 6** (`KaioScale_Setup.exe`).
+**KaioScale v2.0** è un'applicazione desktop open-source (licenza MIT) per Windows 10/11 (64 bit) sviluppata in **PySide6 (Qt6 Widgets + pyqtgraph 60 fps + GPU QOpenGLWidget 3D Viewport + OpenCascade OCP)**, pacchettizzabile in eseguibile nativo tramite **Nuitka** (`KaioScale.exe`) e **Inno Setup 6** (`KaioScale_Setup.exe`).
 
-**Scelta stack UI:** PySide6 + QPainter 3D compilato via Nuitka offre un binario nativo leggero privo di runtime Chromium, rendering 3D affidabile anche senza driver OpenGL dedicati e integrazione diretta con OpenFOAM MPI.
+**Scelta stack UI:** PySide6 con design system centralizzato Apple HIG (`src/ui/design_tokens.py`), grafici GPU/GraphicsView `pyqtgraph` e viewport 3D `QOpenGLWidget` (con fallback software automatico) offre frame time < 16.6 ms (60 fps), supporto Windows 11 Mica/Acrylic, Dark/Light automatico e scaling DPI 100–250% senza il peso di Chromium.
 
 ---
 
@@ -20,7 +20,7 @@
   - `parametric_builder.py` & `stl_export.py`: Generatore cleaver parametrico nativo OpenCascade (STEP + STL watertight) con compensazione automatica passo/cup.
 - `src/cfd/`:
   - `case_generator.py`: Generatore completo di casi OpenFOAM v2412 `interFoam` VOF aria/acqua, turbolenza `kOmegaSST`, mesh rotante `cyclicAMI` dimensionata dinamicamente, partizionamento MPI `scotch` su `N-1` core, parser robusto di `force.dat`/`moment.dat` sull'ultimo terzo di giro.
-  - `environment.py`: Rilevamento automatico doppio backend (**WSL2 Ubuntu OpenFOAM v2412** primario + **Windows OpenFOAM v2412 MinGW** se presente), check RAM/Spazio/Virtualizzazione BIOS, esecuzione self-check mini-CFD.
+  - `environment.py`: Rilevamento automatico doppio backend (**OpenFOAM v2412 Nativo Windows MinGW + MS-MPI** primario senza WSL2/riavvio + **WSL2 Ubuntu OpenFOAM v2412** secondario), check RAM/Spazio/Virtualizzazione BIOS, fallback seriale automatico se MS-MPI manca, esecuzione self-check mini-CFD.
   - `runner.py`: Worker `QThread` con cache SHA-256 locale + dataset CFD validati (`known_cfd_cache.json`), Pausa sicura OpenFOAM (`stopAt writeNow` -> ripresa `latestTime`), streaming log e residui in tempo reale ed ETA.
 - `src/physics/`:
   - `prop_model.py`: Curva `KT(J), KQ(J)` con blending immersione lift (`50% -> ~77%`), deriva curva SX (+12°), ventilazione allo spunto da fermo e **Surrogato Geometrico Calibrato (`estimate`)** per eliche nuove prive di CFD.
@@ -33,7 +33,8 @@
 
 ## 3. Separazione Licenze OpenFOAM (GPLv3) vs KaioScale (MIT)
 - **OpenFOAM è GPLv3:** Nessun binario o libreria OpenFOAM è incluso nel repository né nei pacchetti binari.
-- Lo script `installer/setup_wsl_openfoam.ps1` scarica direttamente dai repository ufficiali Microsoft (WSL2 MSI), Canonical (Ubuntu 24.04 LTS WSL rootfs) ed ESI (`https://dl.openfoam.com/add-debian-repo.sh`) OpenFOAM v2412 dentro WSL2 invocandolo unicamente come processo CLI esterno.
+- Lo script consigliato `installer/setup_openfoam_windows.ps1` scarica direttamente dai repository ufficiali ESI (`https://dl.openfoam.com/source/v2412/OpenFOAM-v2412-windows-mingw.exe`) e Microsoft (`Microsoft-MPI v10.1.1`), senza richiedere WSL2, Hyper-V o riavvii.
+- In alternativa, `installer/setup_wsl_openfoam.ps1` configura WSL2 + Ubuntu 24.04 LTS + OpenFOAM v2412 Linux. In entrambi i casi OpenFOAM viene invocato unicamente come processo CLI esterno.
 
 ---
 

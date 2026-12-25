@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
     QGraphicsOpacityEffect,
 )
 
-from src.ui.design_tokens import get_theme_manager, DUR_VIEW_MS
+from src.ui.design_tokens import get_theme_manager, parse_color, DUR_VIEW_MS
 from src.ui.components.icons import svg_icon
 
 
@@ -148,7 +148,7 @@ class AppleSegmentedNav(QWidget):
 
         # Outer segmented track
         track = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
-        p.setPen(QPen(QColor(pal.border_subtle), 1.0))
+        p.setPen(QPen(parse_color(pal.border_subtle), 1.0))
         p.setBrush(QBrush(QColor(pal.bg_control if pal.is_dark else "#E5E6EC")))
         p.drawRoundedRect(track, 13.0, 13.0)
 
@@ -159,7 +159,7 @@ class AppleSegmentedNav(QWidget):
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(0, 0, 0, 42 if pal.is_dark else 20))
             p.drawRoundedRect(pill.translated(0, 1.5), 10.0, 10.0)
-            p.setPen(QPen(QColor(pal.border_card), 1.0))
+            p.setPen(QPen(parse_color(pal.border_card), 1.0))
             p.setBrush(QBrush(QColor(pal.bg_card_hover if pal.is_dark else "#FFFFFF")))
             p.drawRoundedRect(pill, 10.0, 10.0)
         p.end()

@@ -27,6 +27,8 @@ from src.core.updater import (
     build_apply_update_script,
     launch_detached_updater,
 )
+from src.ui.design_tokens import get_theme_manager
+from src.ui.mica import apply_window_backdrop
 
 
 class UpdateDialog(QDialog):
@@ -51,12 +53,13 @@ class UpdateDialog(QDialog):
         card = QFrame()
         card.setObjectName("CardAccent")
         cl = QVBoxLayout(card)
-        cl.addWidget(QLabel(f"<b>Nuova versione disponibile:</b> <span style='color:#22D3EE'>v{self.remote_ver}</span> &nbsp; (attuale: v{APP_VERSION})"))
+        pal = get_theme_manager().palette
+        cl.addWidget(QLabel(f"<b>Nuova versione disponibile:</b> <span style='color:{pal.accent}'>v{self.remote_ver}</span> &nbsp; (attuale: v{APP_VERSION})"))
         rel_date = self.manifest.get("released_at", "-")
         setup_mb = round(float((self.manifest.get("setup") or {}).get("size", 0)) / (1024 ** 2), 1)
         patch_mb = round(float((self.manifest.get("patch") or {}).get("size", 0)) / (1024 ** 2), 1)
         cl.addWidget(QLabel(
-            f"<span style='color:#94A3B8'>Data rilascio: {rel_date} &nbsp;|&nbsp; Setup: {setup_mb} MB &nbsp;|&nbsp; Patch delta: {patch_mb} MB &nbsp;|&nbsp; Firma Ed25519: VERIFICATA</span>"
+            f"<span style='color:{pal.text_secondary}'>Data rilascio: {rel_date} &nbsp;|&nbsp; Setup: {setup_mb} MB &nbsp;|&nbsp; Patch delta: {patch_mb} MB &nbsp;|&nbsp; Firma Ed25519: VERIFICATA</span>"
         ))
         lay.addWidget(card)
 
@@ -84,6 +87,7 @@ class UpdateDialog(QDialog):
         btns.addWidget(self.btn_later)
         btns.addWidget(self.btn_install)
         lay.addLayout(btns)
+        apply_window_backdrop(self, is_dark=get_theme_manager().palette.is_dark, transient=True)
 
     def _on_cancel_or_close(self):
         if self._dl_worker and self._dl_worker.isRunning():

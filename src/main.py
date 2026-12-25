@@ -1,7 +1,7 @@
 """
-KaioScale Application Entry Point.
+KaioScale Application Entry Point (v2.0.0 — Apple HIG Edition).
 Supports:
-  - Standard interactive GUI launch (with offline EULA + machine lock check on first launch)
+  - Standard interactive GUI launch (with animated Splash Screen, Inter font, Auto Dark/Light Mica theme)
   - --smoke-test : headless/offscreen verification of UI tabs, example load, simulation & exports
   - --self-check : runs OpenFOAM v2412 mini-CFD self-check directly
 """
@@ -36,23 +36,34 @@ def _run_self_check_cli(log) -> int:
     print("=== KaioScale Self-Check Ambiente ===")
     print("RAM GB:", st.get("ram_gb"), "| Disk Free GB:", st.get("disk_free_gb"), "| Backend:", st.get("active_backend"))
     if st.get("active_backend") == "none":
-        print("[FAIL] Nessun OpenFOAM v2412 attivo rilevato (WSL2 o Windows Native).")
+        print("[FAIL] Nessun OpenFOAM v2412 attivo rilevato (Windows Native o WSL2).")
         return 2
     res = run_cfd_self_check(n_procs=min(4, st.get("cpu_default_mpi", 4)), progress_cb=lambda m: print(" ", m))
     print("Self-Check Outcome:", res)
     return 0 if res.get("ok") else 1
 
 
+def _init_theme_for_app(app):
+    from src.ui.design_tokens import load_app_fonts, get_theme_manager
+    from src.ui.theme import build_stylesheet
+
+    load_app_fonts()
+    tm = get_theme_manager()
+    app.setStyleSheet(build_stylesheet(tm.palette))
+    tm.theme_changed.connect(lambda pal: app.setStyleSheet(build_stylesheet(pal)))
+    return tm
+
+
 def _run_smoke_test(log) -> int:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
-    from src.ui.theme import DARK_OCEAN_QSS
     from src.ui.main_window import KaioScaleMainWindow
     from src.export import export_results_csv, export_results_json, export_results_pdf
     from src.geometry.stl_export import export_aligned_stl
 
     app = QApplication.instance() or QApplication(sys.argv)
-    app.setStyleSheet(DARK_OCEAN_QSS)
+    _init_theme_for_app(app)
+
     win = KaioScaleMainWindow(lang="it", autoload_default=True)
     win._load_all_3_examples_into_comparison()
 
@@ -97,14 +108,17 @@ def main() -> int:
     if "--smoke-test" in args:
         return _run_smoke_test(log)
 
+    from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication
-    from src.ui.theme import DARK_OCEAN_QSS
     from src.ui.main_window import KaioScaleMainWindow
     from src.ui.widgets.license_dialog import LicenseDialog
+    from src.ui.widgets.splash_screen import KaioSplashScreen
 
+    # Crisp DPI scaling 100%-250% across multi-monitor setups
+    QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
     app.setApplicationName("KaioScale")
-    app.setStyleSheet(DARK_OCEAN_QSS)
+    _init_theme_for_app(app)
 
     # Verify offline license + EULA on startup
     lic = load_license_state()
@@ -116,7 +130,17 @@ def main() -> int:
         if dlg.exec() != LicenseDialog.Accepted:
             return 0
 
+    splash = None
+    if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+        splash = KaioSplashScreen()
+        splash.show()
+        app.processEvents()
+
     win = KaioScaleMainWindow(lang="it", autoload_default=True)
+    if splash is not None:
+        splash.set_status("Pronto.")
+        app.processEvents()
+        splash.close()
     win.show()
     return app.exec()
 

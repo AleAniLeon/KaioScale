@@ -18,7 +18,8 @@ High-speed surface-piercing cleaver propellers (125–135+ km/h, ~50% disk subme
 - **Automated OpenFOAM v2412 Multiphase CFD (`src/cfd/`):** Generates complete transient `interFoam` (VOF air/water + `kOmegaSST` + dynamically sized `cyclicAMI` rotating zone + MPI `scotch` decomposition) cases across customizable operating matrices (straight high/mid/low-J, left-buoy oblique turn `+12°`, and `-45 mm` hydraulic lift standing start) with SHA-256 caching, live residual streaming, and `writeNow` / `latestTime` pause-resume.
 - **Fast Calibrated Race-Lap & Launch Simulator (`src/physics/`):** Simulates full UIM F125 oval laps (`1171.2 m`, two left buoys up to `1.52 g` or custom ovals), `0–120 km/h` and `65–120 km/h` acceleration with vs. without hydraulic lift pedal, choppy-water aeration losses, and an automatic engineering diagnosis in Italian/English. Unseen propellers without CFD runs are transparently flagged as calibrated geometric surrogate estimates (`Stima`).
 - **Parametric Cleaver Generator & Exports (`src/geometry/parametric_builder.py`, `src/export/`):** Generates watertight parametric cleaver variants (`.step` + `.stl`) tuned toward the `13,950–14,100 RPM` engine window, plus A4 PDF technical reports, CSV, and JSON exports.
-- **Guided External WSL2 + Ubuntu 24.04 + OpenFOAM v2412 Setup (`installer/setup_wsl_openfoam.ps1`):** Downloads official Microsoft WSL2 MSI, Canonical Ubuntu 24.04 LTS rootfs (`wsl --import`), and ESI OpenFOAM v2412 externally—without bundling GPL binaries or relying on the Microsoft Store.
+- **Guided External OpenFOAM v2412 Setup (`installer/setup_openfoam_windows.ps1` + `setup_wsl_openfoam.ps1`):** Primary 1-click installation of official ESI **OpenFOAM v2412 Native Windows (MinGW)** + **Microsoft MPI** (zero WSL2, zero Hyper-V, zero BIOS VT-x, zero Windows reboot), plus optional WSL2 + Ubuntu 24.04 LTS rootfs setup—without ever bundling GPL binaries.
+- **Apple HIG Desktop UI (`src/ui/design_tokens.py`):** Native PySide6 (Qt6) interface with Windows 11 Mica/Acrylic backdrop, automatic Dark/Light theme switching, 60 fps `pyqtgraph` interactive charts with synchronized GPS track, GPU OpenGL shaded 3D propeller viewer, and `Riduci movimento` accessibility mode.
 
 ---
 
@@ -35,7 +36,7 @@ Download the latest signed Windows installer (`KaioScale_Setup.exe`) from [**Git
 ### Requirements
 - Windows 10/11 (64-bit)
 - Python 3.11+
-- *(Optional, for Full CFD mode)* WSL2 Ubuntu + OpenFOAM v2412 + OpenMPI (can be configured directly via `installer/setup_wsl_openfoam.ps1` or from inside the app under **Ambiente CFD / WSL2**).
+- *(Optional, for Full CFD mode)* Official ESI **OpenFOAM v2412 Native Windows + MS-MPI** (recommended 1-click via `installer/setup_openfoam_windows.ps1`, no WSL2/reboot required) or **WSL2 Ubuntu + OpenFOAM v2412** (`installer/setup_wsl_openfoam.ps1`), both configurable directly from inside the app under **Ambiente CFD**.
 
 ### Quickstart
 ```powershell

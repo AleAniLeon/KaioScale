@@ -23,6 +23,7 @@ from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame
 from src.ui.design_tokens import (
     get_theme_manager,
     make_tabular_font,
+    parse_color,
     DUR_CHART_DRAW_MS,
     DUR_MORPH_MS,
 )
@@ -57,7 +58,7 @@ def _attach_crosshair(pw: pg.PlotWidget, x_unit: str, y_unit: str, curves_ref: l
     vline.setVisible(False)
     pw.addItem(vline, ignoreBounds=True)
 
-    tip = pg.TextItem(anchor=(0, 1), fill=pg.mkBrush(pal.bg_toast), border=pg.mkPen(pal.border_card))
+    tip = pg.TextItem(anchor=(0, 1), fill=pg.mkBrush(parse_color(pal.bg_toast)), border=pg.mkPen(parse_color(pal.border_card)))
     tip.setColor(pal.text_primary)
     tip.setFont(make_tabular_font(8, QFont.DemiBold))
     tip.setVisible(False)
@@ -310,7 +311,7 @@ class DarkChartWidget(QWidget):
             th = np.linspace(0, 2 * np.pi, 180)
             gx = 210.0 * np.cos(th)
             gy = 70.0 * np.sin(th)
-        pw_gps.plot(gx, gy, pen=pg.mkPen(pal.border_control, width=3.2))
+        pw_gps.plot(gx, gy, pen=pg.mkPen(parse_color(pal.border_control), width=3.2))
 
         trail_len = 26
         trail_scatter = pg.ScatterPlotItem(pxMode=True)
