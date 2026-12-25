@@ -1,1 +1,1 @@
-"""Core configuration, constants, localization, and offline licensing."""
+"""Core configuration, constants, localization, versioning, and OTA updater."""

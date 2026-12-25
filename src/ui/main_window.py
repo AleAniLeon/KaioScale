@@ -1,8 +1,8 @@
 """
 KaioScale Main Application Window — v3 Frosted Glassmorphism Architecture:
   - GlassBackdropWidget with softly drifting blurred pastel aura mesh (Light & Dark)
-  - Top Frosted Glass Header Bar: Brand Logo + Page Title + Active Prop Chip + Gradient Simula +
-    OpenFOAM Pill + Unified [ Chiaro | Scuro ] Pill Switch + Settings/Info + License
+  - Top Liquid Glass Header Bar: Brand Logo + Page Title + Active Prop Chip + Easy/Pro Switch +
+    Simula + CFD Pill + [ Chiaro | Scuro ] Switch + Liquid Glass Popover + Settings + Informazioni
   - Left Floating Vertical Pill Sidebar (spring-sliding white circle across 6 sections)
   - Center 36px Rounded Frosted Inner Bay with 60fps OpenGL-safe Crossfade+Slide transitions
   - Bottom Floating Pill Propeller Selector (F125_OPT_V2 | USA | B-004-2 | +)
@@ -73,7 +73,7 @@ from .tabs import (
 )
 from .tabs.easy_mode_view import EASY_SCENARIOS
 from .widgets.env_wizard import EnvironmentWizardDialog
-from .widgets.license_dialog import LicenseDialog
+from .widgets.about_dialog import AboutDialog
 from .widgets.update_dialog import UpdateDialog
 from .widgets.settings_dialog import SettingsDialog
 from .widgets.glass_popover import GlassQuickPopover
@@ -252,22 +252,21 @@ class KaioScaleMainWindow(QMainWindow):
         # =====================================================================
         hdr = FrostedGlassCard(radius=24, elevated=True)
         hl = QHBoxLayout(hdr)
-        hl.setContentsMargins(18, 10, 18, 10)
-        hl.setSpacing(12)
+        hl.setContentsMargins(14, 8, 14, 8)
+        hl.setSpacing(8)
 
-        self._brand = BrandLogoMark(icon_size=36, show_subtitle=False)
+        self._brand = BrandLogoMark(icon_size=34, show_subtitle=False)
         hl.addWidget(self._brand)
 
         self.lbl_page_title = QLabel("Elica & 3D")
         self.lbl_page_title.setObjectName("SectionTitle")
-        hl.addSpacing(4)
         hl.addWidget(self.lbl_page_title)
-        hl.addSpacing(6)
 
-        self.lbl_active_pill = QLabel("Nessuna elica caricata")
+        self.lbl_active_pill = QLabel("Nessuna elica")
         self.lbl_active_pill.setObjectName("StatusPill")
+        self.lbl_active_pill.setMaximumWidth(235)
         hl.addWidget(self.lbl_active_pill)
-        hl.addStretch()
+        hl.addStretch(1)
 
         # Liquid Easy | Pro mode selector
         self.mode_switch = PillSegmentedControl(
@@ -280,14 +279,18 @@ class KaioScaleMainWindow(QMainWindow):
 
         self.btn_quick_run_top = GlassButton("Simula")
         self.btn_quick_run_top.setObjectName("PrimaryBtn")
+        self.btn_quick_run_top.setFixedHeight(36)
+        self.btn_quick_run_top.setMinimumWidth(92)
         self.btn_quick_run_top.setToolTip("Esegue la simulazione fisica rapida aggiornata.")
         self.btn_quick_run_top.clicked.connect(lambda: self._run_fast_physics(switch_tab=True))
 
-        self.btn_env_top = GlassButton("OpenFOAM")
+        self.btn_env_top = GlassButton("CFD")
+        self.btn_env_top.setFixedHeight(36)
+        self.btn_env_top.setMinimumWidth(78)
         self.btn_env_top.setToolTip("Stato e installazione OpenFOAM v2412 (Windows Nativo o WSL2).")
         self.btn_env_top.clicked.connect(self._open_env_wizard)
 
-        # Exact reference top-right pill switch: [ ☀ Chiaro | ☾ Scuro ]
+        # Unified Light / Dark liquid pill switch (never clips at 1280px+)
         self.theme_switch = PillSegmentedControl(
             [("Chiaro", "sun"), ("Scuro", "moon")],
             pill_style="white",
@@ -297,7 +300,8 @@ class KaioScaleMainWindow(QMainWindow):
 
         self.btn_upd_top = GlassButton(f"v{APP_VERSION}")
         self.btn_upd_top.setObjectName("GhostBtn")
-        self.btn_upd_top.setToolTip("Controlla aggiornamenti OTA firmati su GitHub Releases.")
+        self.btn_upd_top.setFixedHeight(34)
+        self.btn_upd_top.setToolTip("Controlla aggiornamenti OTA opzionali su GitHub Releases.")
         self.btn_upd_top.clicked.connect(lambda: self._check_updates(silent=False))
 
         self.btn_glass_top = GlassButton("")
@@ -311,9 +315,11 @@ class KaioScaleMainWindow(QMainWindow):
         self.btn_settings_top.setToolTip("Impostazioni, Temi Colore e Riduci movimento (Ctrl+,)")
         self.btn_settings_top.clicked.connect(self._open_settings_dialog)
 
-        self.btn_lic_top = GlassButton("Licenza")
-        self.btn_lic_top.setObjectName("GhostBtn")
-        self.btn_lic_top.clicked.connect(self._open_license_dialog)
+        self.btn_about_top = GlassButton("Informazioni")
+        self.btn_about_top.setObjectName("GhostBtn")
+        self.btn_about_top.setFixedHeight(34)
+        self.btn_about_top.setToolTip("Versione, crediti, cartella log e note open source")
+        self.btn_about_top.clicked.connect(self._open_about_dialog)
 
         hl.addWidget(self.mode_switch)
         hl.addWidget(self.btn_quick_run_top)
@@ -322,7 +328,7 @@ class KaioScaleMainWindow(QMainWindow):
         hl.addWidget(self.btn_glass_top)
         hl.addWidget(self.btn_upd_top)
         hl.addWidget(self.btn_settings_top)
-        hl.addWidget(self.btn_lic_top)
+        hl.addWidget(self.btn_about_top)
         root.addWidget(hdr)
 
         # =====================================================================
@@ -748,7 +754,10 @@ class KaioScaleMainWindow(QMainWindow):
         self.easy_view.sync_propeller(pd)
         badge_src = "CFD Reale" if known_cfd else "Stima"
         self.lbl_active_pill.setText(
-            f"● {pd['name']}  •  D {pd['metrology']['D_mm']:.1f} mm  •  {pd['metrology']['pitch_chord_07_in']:.2f}\" ({badge_src})"
+            f"● {pd['name']} · {pd['metrology']['pitch_chord_07_in']:.2f}\""
+        )
+        self.lbl_active_pill.setToolTip(
+            f"{pd['name']} — D {pd['metrology']['D_mm']:.1f} mm • Passo 0.7R {pd['metrology']['pitch_chord_07_in']:.2f}\" ({badge_src})"
         )
         self.statusBar().showMessage(
             f"Elica attiva: {pd['name']}  |  D={pd['metrology']['D_mm']} mm  |  Passo 0.7R={pd['metrology']['pitch_chord_07_in']}\""
@@ -1062,8 +1071,8 @@ class KaioScaleMainWindow(QMainWindow):
         dlg.open_env_wizard_requested.connect(self._open_env_wizard)
         dlg.exec()
 
-    def _open_license_dialog(self):
-        dlg = LicenseDialog(self, lang=self.lang)
+    def _open_about_dialog(self):
+        dlg = AboutDialog(self, lang=self.lang)
         dlg.exec()
 
     def _check_updates(self, silent: bool = False):

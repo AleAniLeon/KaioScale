@@ -10,7 +10,7 @@ Security & Integrity Model:
       2) Exact SHA-256 digest and byte length of the downloaded file on disk
   - Self-update on Windows detaches a lightweight PowerShell runner that waits cleanly
     for current KaioScale.exe PID exit, applies `KaioScale_Setup.exe` (`/VERYSILENT /TASKS=""`)
-    or extracts delta patch files, preserves user license/cache/presets, and relaunches KaioScale.exe.
+    or extracts delta patch files, preserves user settings/cache/presets, and relaunches KaioScale.exe.
 """
 import os
 import sys

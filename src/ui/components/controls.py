@@ -626,14 +626,19 @@ class PillSegmentedControl(QWidget):
             else:
                 fg = pal.text_secondary
                 ic_col = pal.text_muted
+            h_pad = 10 if self.height() <= 36 else 14
             btn.setStyleSheet(
                 f"QPushButton {{ background: transparent; border: none; border-radius: {(self.height() - 8) // 2}px; "
-                f"padding: 0px 14px; font-weight: {700 if active else 600}; font-size: 12px; color: {fg}; }}"
+                f"padding: 0px {h_pad}px; font-weight: {700 if active else 600}; font-size: 12px; color: {fg}; }}"
                 f"QPushButton:hover {{ color: {fg if active else pal.text_primary}; }}"
             )
             ic = self._icon_names[i]
             if ic:
                 btn.setIcon(svg_icon(ic, ic_col, 14))
+            # Ensure segment button NEVER truncates its icon + label in tight toolbars
+            fm_b = QFontMetricsF(btn.font())
+            need_w = int(math.ceil(fm_b.horizontalAdvance(btn.text()) + (22 if ic else 0) + h_pad * 2 + 6))
+            btn.setMinimumWidth(need_w)
         self.update()
 
     def paintEvent(self, event):

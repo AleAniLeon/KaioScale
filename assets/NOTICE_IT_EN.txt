@@ -1,0 +1,29 @@
+KAIOSCALE — INFORMAZIONI LEGALI & OPEN SOURCE (IT / EN)
+=======================================================
+
+ITALIANO
+--------
+KaioScale è distribuito gratuitamente come software Open Source (MIT).
+Tutte le funzioni di analisi CAD, metrologia radiale 0.7R, simulazione fisica
+rapida, CFD OpenFOAM v2412, confronto A/B ed export (STL, PDF, CSV, JSON)
+sono completamente sbloccate senza registrazione, chiavi locali o attivazione.
+
+Componenti di terze parti:
+- OpenFOAM v2412 (OpenCFD / ESI Group) è un software separato sotto licenza
+  GNU GPLv3, NON distribuito nel pacchetto KaioScale: viene scaricato
+  separatamente dalle sorgenti ufficiali solo su richiesta dell'utente ed
+  eseguito come programma esterno isolato.
+- PySide6 / Qt6 (LGPLv3), OpenCascade / OCP (LGPL-2.1), NumPy, pyqtgraph,
+  ReportLab, Pillow, Cryptography.
+
+Nota tecnica CFD:
+Il solver multifase interFoam VOF (senza cambio di fase cavitazionale) fornisce
+confronti relativi A/B affidabili tra geometrie di eliche; i valori assoluti
+vanno sempre validati con prove reali in acqua.
+
+ENGLISH
+-------
+KaioScale is free and open-source software (MIT). All features are unlocked
+out of the box with no registration, activation keys, or machine locking.
+OpenFOAM v2412 is an independent GPLv3 solver downloaded separately from
+official sources and invoked exclusively as an external process.

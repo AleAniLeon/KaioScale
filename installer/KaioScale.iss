@@ -1,6 +1,5 @@
-; KaioScale Inno Setup 6 Installer Script
-; IMPORTANT: Bundles ONLY closed-source compiled native binary + assets + helper scripts.
-; Never bundles Python .py sources and NEVER bundles GPL OpenFOAM binaries (downloaded via WSL2 setup).
+; KaioScale Inno Setup 6 Installer Script (Open Source MIT Standalone Windows Build)
+; Never bundles GPL OpenFOAM binaries (downloaded separately on user request).
 
 #define MyAppName "KaioScale"
 #define MyAppVersion "2.0.0"
@@ -20,7 +19,6 @@ DefaultGroupName={#MyAppName}
 AllowNoIcons=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-LicenseFile=D:\KaioScale\assets\EULA_IT_EN.txt
 SetupIconFile=D:\KaioScale\assets\icon.ico
 OutputDir=D:\KaioScale\Output
 OutputBaseFilename=KaioScale_Setup
@@ -41,7 +39,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Name: "wsl_openfoam"; Description: "Installa automaticamente OpenFOAM v2412 Nativo Windows + MS-MPI (scaricamento ufficiale ESI, zero WSL2/riavvio)"; GroupDescription: "Solver CFD Esterno (GPLv3 separato):"
 
 [Files]
-; Compiled Closed-Source Native Application (zero .py files)
+; Compiled Native Standalone Application
 Source: "{#DistDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; Installer WSL/OpenFOAM setup script and technical docs
 Source: "D:\KaioScale\installer\setup_openfoam_windows.ps1"; DestDir: "{app}\installer"; Flags: ignoreversion

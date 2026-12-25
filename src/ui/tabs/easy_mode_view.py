@@ -509,8 +509,8 @@ class EasyModeView(QWidget):
         self.verdict_card.set_accent_border(st_col)
         self.lbl_verdict.setText(f"<span style='color:{st_col}'>[{st_code}]</span> {diag.get('headline', 'Simulazione completata.')}")
 
-        # Single crisp primary speed chart
-        self.main_chart.plot_lap_and_launch(sim_results, nm, "it")
+        # Single spacious primary speed chart
+        self.main_chart.plot_single_lap_curve(sim_results, nm, "it")
 
         # Side comparison vs reference propellers
         items = list(comparison_items or [])

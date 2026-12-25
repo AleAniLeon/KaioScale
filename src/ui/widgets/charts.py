@@ -410,6 +410,43 @@ class DarkChartWidget(QWidget):
 
         self._animate_draw_in(draw_items, duration_ms=DUR_CHART_DRAW_MS)
 
+    def plot_single_lap_curve(self, sim_results: dict, prop_name: str, lang: str = "it"):
+        """Single spacious speed-on-lap chart tailored for Easy Mode simplified results."""
+        self._last_mode = ("plot_single_lap_curve", (sim_results, prop_name, lang))
+        self._clear_widgets()
+        pal = get_theme_manager().palette
+
+        pw_lap = pg.PlotWidget()
+        self._row.addWidget(pw_lap, 1)
+        _style_plot_widget(pw_lap, "Profilo Velocità sul Giro UIM F125 (1171 m)", "Distanza (m)", "Velocità (km/h)")
+
+        lap = sim_results.get("lap", {})
+        draw_items = []
+        meta = []
+        pw_lap.addLegend(offset=(10, 10), labelTextColor=pal.text_secondary)
+        if lap.get("s") and lap.get("v_kmh"):
+            s_arr = np.asarray(lap["s"], dtype=np.float64)
+            v_arr = np.asarray(lap["v_kmh"], dtype=np.float64)
+            min_y = max(40.0, float(np.min(v_arr)) - 8.0)
+            c1 = pw_lap.plot(
+                [], [],
+                pen=pg.mkPen(pal.accent, width=3.0),
+                fillLevel=min_y,
+                brush=_area_brush(pal.accent, 42),
+                name=f"{prop_name}  ({lap.get('lap_time_s')} s · Vmax {lap.get('vmax_kmh')} km/h)",
+            )
+            draw_items.append((c1, s_arr, v_arr))
+            meta.append((prop_name, s_arr, v_arr, pal.accent))
+            if lap.get("aim_v_kmh") and len(lap["aim_v_kmh"]) == len(lap["s"]):
+                va = np.asarray(lap["aim_v_kmh"], dtype=np.float64)
+                c_ref = pw_lap.plot([], [], pen=pg.mkPen(pal.indigo, width=1.8, style=Qt.DashLine), name="Telemetria Riferimento")
+                draw_items.append((c_ref, s_arr, va))
+                meta.append(("Riferimento", s_arr, va, pal.indigo))
+            pw_lap.setXRange(0, float(s_arr[-1]), padding=0.02)
+            pw_lap.setYRange(min_y, max(142.0, float(np.max(v_arr)) + 6.0))
+        _attach_crosshair(pw_lap, "m", "km/h", meta)
+        self._animate_draw_in(draw_items, duration_ms=DUR_CHART_DRAW_MS)
+
     def _tick_gps(self):
         if not self._gps_state:
             return
