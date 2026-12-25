@@ -66,14 +66,20 @@ def update_version_and_repo(new_version: str, repo_slug: str | None = None) -> N
 
 def create_delta_patch_zip(dist_dir: Path, out_zip: Path) -> Path:
     """
-    Create lean delta patch containing updated KaioScale.exe + assets + docs
-    (excludes static 264 MB VTK / Qt DLL libraries unless modified).
+    Create complete OTA patch containing updated KaioScale.exe, assets (incl. Inter font),
+    docs, installer scripts, and new v2.0 runtime libraries (pyqtgraph, Qt6Svg/OpenGL, PySide6 plugins)
+    while excluding static 264 MB OpenCascade/VTK DLLs already installed on client PCs.
     """
     out_zip.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         exe_p = dist_dir / "KaioScale.exe"
         zf.write(exe_p, "KaioScale.exe")
-        for sub in ("assets", "docs", "cryptography"):
+        # Include new/updated root Qt6 DLLs introduced in v2.0
+        for dll_name in ("qt6svg.dll", "qt6opengl.dll", "qt6openglwidgets.dll", "qt6pdf.dll", "qt6test.dll"):
+            dp = dist_dir / dll_name
+            if dp.exists():
+                zf.write(dp, dll_name)
+        for sub in ("assets", "docs", "cryptography", "pyqtgraph", "PySide6", "llvmlite", "llvmlite.libs", "numba"):
             base = dist_dir / sub
             if base.exists():
                 for fp in base.rglob("*"):
@@ -128,16 +134,22 @@ def main():
     assert (dist_main / "KaioScale.exe").exists(), "Missing compiled KaioScale.exe"
     assert len(list(dist_main.rglob("*.py"))) == 0, "Closed-source violation: .py files inside main.dist!"
 
-    # Clean transient files before packaging
-    for rem in ("license.json", "logs", "exports", "cache", "cfd_cases", "updates"):
+    # Clean transient files & stray Windows Resource Editor .tmp files before packaging
+    for rem in ("license.json", "ui_settings.json", "logs", "exports", "cache", "cfd_cases", "updates"):
         p = dist_main / rem
         if p.is_dir():
             shutil.rmtree(p, ignore_errors=True)
         elif p.is_file():
             p.unlink(missing_ok=True)
+    for tmpf in dist_main.glob("*.tmp"):
+        tmpf.unlink(missing_ok=True)
 
     # Step 4: Inno Setup Installer + Delta Patch ZIP
     iscc = next((p for p in ISCC_CANDIDATES if p.exists()), None)
+    if not iscc:
+        w_iscc = shutil.which("ISCC") or shutil.which("iscc")
+        if w_iscc:
+            iscc = Path(w_iscc)
     if not iscc:
         raise SystemExit("ISCC.exe non trovato!")
     rc = subprocess.run([str(iscc), f"/DDistDir={dist_main}", str(ROOT / "installer" / "KaioScale.iss")], cwd=str(ROOT)).returncode
