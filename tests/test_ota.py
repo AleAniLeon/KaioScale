@@ -57,9 +57,9 @@ def test_ota_ed25519_loopback_flow(tmp_path):
     srv_dir.mkdir()
 
     # Build a sample patch ZIP and sample installer file
-    patch_zip = srv_dir / "KaioScale_Patch_v1.2.0.zip"
+    patch_zip = srv_dir / "KaioScale_Patch_v99.0.0.zip"
     with zipfile.ZipFile(patch_zip, "w") as zf:
-        zf.writestr("assets/ota_test_marker.txt", "KaioScale OTA v1.2.0 verified")
+        zf.writestr("assets/ota_test_marker.txt", "KaioScale OTA v99.0.0 verified")
     setup_bin = srv_dir / "KaioScale_Setup.exe"
     setup_bin.write_bytes(b"FAKE_SETUP_BINARY_BYTES_" * 200)
 
@@ -81,9 +81,9 @@ def test_ota_ed25519_loopback_flow(tmp_path):
         base_url = f"http://127.0.0.1:{port}"
         manifest = {
             "app": "KaioScale",
-            "version": "1.2.0",
+            "version": "99.0.0",
             "released_at": "2026-12-15",
-            "notes_it": "Test OTA automatico v1.2.0",
+            "notes_it": "Test OTA automatico v99.0.0",
             "setup": {"filename": "KaioScale_Setup.exe", "url": f"{base_url}/KaioScale_Setup.exe", "sha256": s_sha, "size": s_sz},
             "patch": {"filename": patch_zip.name, "url": f"{base_url}/{patch_zip.name}", "sha256": p_sha, "size": p_sz},
         }
@@ -95,7 +95,7 @@ def test_ota_ed25519_loopback_flow(tmp_path):
         chk = fetch_update_manifest(f"{base_url}/latest.json", pub_pem_bytes=pk_pem)
         assert chk["ok"] is True
         assert chk["update_available"] is True
-        assert chk["remote_version"] == "1.2.0"
+        assert chk["remote_version"] == "99.0.0"
 
         # 2. Tamper check: altering sha256 or version in manifest MUST fail Ed25519 signature!
         bad_manifest = dict(manifest)
