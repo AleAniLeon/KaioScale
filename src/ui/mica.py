@@ -65,9 +65,10 @@ def apply_window_backdrop(widget, is_dark: bool = True, transient: bool = False)
             ctypes.sizeof(backdrop_type),
         )
 
-        # 4. Sync caption color softly with palette to eliminate bright titlebar seams
-        # COLORREF is 0x00BBGGRR
-        cap_col = ctypes.c_int(0x000F0B0B if is_dark else 0x00F7F5F5)
+        # 4. Sync caption color dynamically with active theme canvas (zero titlebar seam!)
+        from src.ui.design_tokens import get_theme_manager, parse_color
+        c = parse_color(get_theme_manager().palette.bg_canvas)
+        cap_col = ctypes.c_int((c.blue() << 16) | (c.green() << 8) | c.red())
         DwmSetWindowAttribute(
             ctypes.c_void_p(hwnd),
             ctypes.c_uint(35),  # DWMWA_CAPTION_COLOR

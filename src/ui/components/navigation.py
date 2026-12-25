@@ -71,7 +71,10 @@ class FloatingPillSidebar(QWidget):
         self._grp.addAnimation(self._anim_y)
         self._grp.addAnimation(self._anim_m)
 
-        get_theme_manager().theme_changed.connect(lambda _p: self.refresh_theme())
+        get_theme_manager().theme_changed.connect(self._on_theme_refresh)
+
+    def _on_theme_refresh(self, _p=None):
+        self.refresh_theme()
 
     def _on_y(self, v):
         self._circle_y = float(v)
@@ -251,7 +254,10 @@ class BottomPropellerPillBar(QWidget):
         self._grp.addAnimation(self._aw)
 
         self._rebuild_buttons()
-        get_theme_manager().theme_changed.connect(lambda _p: self.refresh_theme())
+        get_theme_manager().theme_changed.connect(self._on_theme_refresh)
+
+    def _on_theme_refresh(self, _p=None):
+        self.refresh_theme()
 
     def _on_x(self, v):
         self._pill_x = float(v)

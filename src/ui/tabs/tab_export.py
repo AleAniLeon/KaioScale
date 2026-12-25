@@ -30,7 +30,10 @@ class TabExport(QWidget):
         self._status_badges: dict[str, QLabel] = {}
         self._status_checks: dict[str, CompletionCheckmark] = {}
         self._build_ui()
-        get_theme_manager().theme_changed.connect(lambda _p: self._refresh_icons())
+        get_theme_manager().theme_changed.connect(self._on_theme_changed)
+
+    def _on_theme_changed(self, _p=None):
+        self._refresh_icons()
 
     def _make_card_header(self, icon_name: str, role: str, title: str, key: str) -> QHBoxLayout:
         row = QHBoxLayout()

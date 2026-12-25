@@ -100,6 +100,8 @@ def svg_pixmap(name: str, color_hex: str = "#1E1F28", size: int = 18) -> QPixmap
     p.setRenderHint(QPainter.Antialiasing, True)
     renderer.render(p, QRectF(0.0, 0.0, float(size), float(size)))
     p.end()
+    if len(_PIXMAP_CACHE) >= 256:
+        _PIXMAP_CACHE.clear()
     _PIXMAP_CACHE[key] = pm
     return pm
 

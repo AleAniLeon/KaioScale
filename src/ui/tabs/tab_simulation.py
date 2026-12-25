@@ -106,7 +106,10 @@ class TabSimulation(QWidget):
         self._point_cards: dict[str, _PointChipCard] = {}
         self._build_ui()
         self.populate_matrix(self._matrix)
-        get_theme_manager().theme_changed.connect(lambda _p: self._refresh_icons())
+        get_theme_manager().theme_changed.connect(self._on_theme_changed)
+
+    def _on_theme_changed(self, _p=None):
+        self._refresh_icons()
 
     def _build_ui(self):
         outer = QVBoxLayout(self)

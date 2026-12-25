@@ -209,6 +209,7 @@ class KaioScaleMainWindow(QMainWindow):
         self._last_sim_results: dict | None = None
         self._comparison_items: list[dict] = []
         self._revealed_tabs: set[int] = set()
+        self._last_easy_sig: tuple | None = None
 
         self._sim_config = copy.deepcopy(DEFAULT_SIM_CONFIG)
         self._sim_config["cpu_cores"] = detect_default_mpi_cores()
@@ -446,7 +447,10 @@ class KaioScaleMainWindow(QMainWindow):
             if self._prop_data is not None:
                 self.easy_view.sync_propeller(self._prop_data)
                 if self._last_sim_results is not None:
-                    self.easy_view.display_results(self._prop_data, self._last_sim_results, self._comparison_items)
+                    sig = (id(self._prop_data), id(self._last_sim_results), len(self._comparison_items))
+                    if sig != self._last_easy_sig:
+                        self._last_easy_sig = sig
+                        self.easy_view.display_results(self._prop_data, self._last_sim_results, self._comparison_items)
         else:
             idx = self.tabs.currentIndex()
             if 0 <= idx < len(_PAGE_TITLES):

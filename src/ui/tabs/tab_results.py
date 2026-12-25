@@ -37,7 +37,10 @@ class TabResults(QWidget):
         super().__init__(parent)
         self.lang = lang
         self._build_ui()
-        get_theme_manager().theme_changed.connect(lambda _p: self._refresh_icons())
+        get_theme_manager().theme_changed.connect(self._on_theme_changed)
+
+    def _on_theme_changed(self, _p=None):
+        self._refresh_icons()
 
     def _build_ui(self):
         root = QVBoxLayout(self)

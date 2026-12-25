@@ -83,7 +83,10 @@ class IconBadge(QWidget):
         self._accent_role = accent_role
         self.setFixedSize(size + 6, size + 6)
         self._d = float(size)
-        get_theme_manager().theme_changed.connect(lambda _p: self.update())
+        get_theme_manager().theme_changed.connect(self._on_theme_update)
+
+    def _on_theme_update(self, _p=None):
+        self.update()
 
     def set_icon(self, icon_name: str, accent_role: str | None = None):
         self._icon_name = icon_name
@@ -530,7 +533,10 @@ class PillSegmentedControl(QWidget):
             for lbl, ic in items:
                 self.add_item(lbl, ic)
 
-        get_theme_manager().theme_changed.connect(lambda _p: self.refresh_theme())
+        get_theme_manager().theme_changed.connect(self._on_theme_refresh)
+
+    def _on_theme_refresh(self, _p=None):
+        self.refresh_theme()
 
     def _on_x(self, v):
         self._pill_x = float(v)
@@ -708,7 +714,10 @@ class ArcGaugeWidget(QWidget):
         self._anim = QVariantAnimation(self)
         self._anim.setEasingCurve(QEasingCurve.OutCubic)
         self._anim.valueChanged.connect(self._on_val)
-        get_theme_manager().theme_changed.connect(lambda _p: self.update())
+        get_theme_manager().theme_changed.connect(self._on_theme_update)
+
+    def _on_theme_update(self, _p=None):
+        self.update()
 
     def _on_val(self, v):
         self._val = float(v)
@@ -840,7 +849,10 @@ class PillBarChart(QWidget):
         self._anim = QVariantAnimation(self)
         self._anim.setEasingCurve(QEasingCurve.OutBack)
         self._anim.valueChanged.connect(self._on_tick)
-        get_theme_manager().theme_changed.connect(lambda _p: self.update())
+        get_theme_manager().theme_changed.connect(self._on_theme_update)
+
+    def _on_theme_update(self, _p=None):
+        self.update()
 
     def set_data(self, labels: list[str], values: list[float], highlight_idx: int = 0, unit: str | None = None):
         if unit is not None:

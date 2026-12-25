@@ -129,6 +129,7 @@ def _attach_crosshair(pw: pg.PlotWidget, x_unit: str, y_unit: str, curves_ref: l
             tip.setVisible(False)
 
     pw.scene().sigMouseMoved.connect(_on_move)
+    pw._kaio_mouse_cb = _on_move
 
 
 class DarkChartWidget(QWidget):
@@ -182,6 +183,18 @@ class DarkChartWidget(QWidget):
             it = self._row.takeAt(0)
             w = it.widget()
             if w is not None:
+                cb = getattr(w, "_kaio_mouse_cb", None)
+                if cb is not None:
+                    try:
+                        w.scene().sigMouseMoved.disconnect(cb)
+                    except Exception:
+                        pass
+                    w._kaio_mouse_cb = None
+                try:
+                    w.clear()
+                    w.close()
+                except Exception:
+                    pass
                 w.setParent(None)
                 w.deleteLater()
 

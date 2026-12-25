@@ -355,7 +355,10 @@ class _CameraMixin:
         self._fade_anim.setEasingCurve(QEasingCurve.OutCubic)
         self._fade_anim.valueChanged.connect(self._on_fade_tick)
 
-        get_theme_manager().theme_changed.connect(lambda _p: self._request_redraw())
+        get_theme_manager().theme_changed.connect(self._on_theme_redraw)
+
+    def _on_theme_redraw(self, _p=None):
+        self._request_redraw()
 
     def _request_redraw(self):
         self.update()
