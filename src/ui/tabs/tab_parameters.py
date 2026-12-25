@@ -1,8 +1,10 @@
 """
-Tab 2 - Physics, Boat, Lift, Water State, Engine Curve, Circuit, CPU Cores & JSON Presets.
+Tab 2 - 2. Parametri: Apple HIG Clean 8-pt Grid Parameters with iOS-Style Switches,
+Contextual Controls, Live Peak Shaft Power Indicator, and JSON Preset Persistence.
 """
+from __future__ import annotations
+
 import copy
-import numpy as np
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QWidget,
@@ -10,25 +12,25 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QGridLayout,
     QLabel,
-    QPushButton,
     QFrame,
     QDoubleSpinBox,
     QSpinBox,
     QComboBox,
-    QCheckBox,
     QScrollArea,
     QFileDialog,
     QMessageBox,
     QLineEdit,
 )
 
-from src.core.constants import DEFAULT_SIM_CONFIG, ENG_RPM_PTS, ENG_TQ_CRANK_BASE
+from src.core.constants import DEFAULT_SIM_CONFIG
 from src.core.config import detect_default_mpi_cores, save_preset_json, load_preset_json
+from src.ui.design_tokens import get_theme_manager
+from src.ui.components import GlassCard, AppleSwitch, AppleButton
 
 
 class TabParameters(QWidget):
     config_changed = Signal(dict)
-    preset_loaded = Signal(dict, object)  # sim_config, matrix_or_none
+    preset_loaded = Signal(dict, object)
 
     def __init__(self, sim_config: dict, parent=None, lang: str = "it"):
         super().__init__(parent)
@@ -39,22 +41,25 @@ class TabParameters(QWidget):
 
     def _build_ui(self):
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(6, 6, 6, 6)
+        outer.setContentsMargins(0, 4, 0, 4)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
         content = QWidget()
         lay = QVBoxLayout(content)
-        lay.setSpacing(12)
+        lay.setSpacing(16)
+        lay.setContentsMargins(2, 2, 10, 8)
 
         grid = QGridLayout()
-        grid.setSpacing(12)
+        grid.setSpacing(16)
 
         # Card 1: Hull & Drivetrain
-        c1 = QFrame()
-        c1.setObjectName("Card")
+        c1 = GlassCard()
         g1 = QGridLayout(c1)
+        g1.setContentsMargins(20, 18, 20, 18)
+        g1.setVerticalSpacing(12)
+        g1.setHorizontalSpacing(14)
         t1 = QLabel("Scafo, Trasmissione & Motore 125cc 2T")
         t1.setObjectName("SectionTitle")
         g1.addWidget(t1, 0, 0, 1, 2)
@@ -74,52 +79,58 @@ class TabParameters(QWidget):
         self.spn_pwr_scale.setDecimals(3)
         self.spn_pwr_scale.setRange(0.70, 1.40)
         self.spn_pwr_scale.setSingleStep(0.02)
-        self.spn_pwr_scale.setToolTip("Moltiplicatore curva coppia/potenza albero (1.060 = ~59.9 CV calibrati su telemetria AiM).")
+        self.spn_pwr_scale.setToolTip("Moltiplicatore curva coppia/potenza albero (1.060 ≈ 59.9 CV).")
 
         self.spn_rpm_lim = QSpinBox()
         self.spn_rpm_lim.setRange(12500, 16500)
         self.spn_rpm_lim.setSingleStep(100)
         self.spn_rpm_lim.setSuffix(" rpm")
-        self.spn_rpm_lim.setToolTip("Soglia taglio limitatore/anticipo (calo naturale 2T inizia già sopra ~14.350 rpm).")
+        self.spn_rpm_lim.setToolTip("Soglia limitatore/anticipo (calo naturale 2T sopra ~14.350 rpm).")
 
         self.ed_eng_curve = QLineEdit()
-        self.ed_eng_curve.setToolTip("Opzionale: coppie rpm:Nm personalizzate (es. 10000:26,13800:30.1,14300:28.1) oppure vuoto per curva F125 2T calibrata.")
-        self.ed_eng_curve.setPlaceholderText("Vuoto = curva 125cc 2T calibrata (~60 CV @ 13.8k-14.1k rpm)")
+        self.ed_eng_curve.setPlaceholderText("Vuoto = curva 125cc 2T calibrata (~60 CV @ 13.8k–14.1k rpm)")
+        self.ed_eng_curve.setToolTip("Opzionale: coppie rpm:Nm (es. 10000:26,13800:30.1,14300:28.1).")
 
-        g1.addWidget(QLabel("Limitatore Motore:"), 4, 0)
-        g1.addWidget(self.spn_rpm_lim, 4, 1)
-        g1.addWidget(QLabel("Curva Coppia Custom (rpm:Nm):"), 5, 0)
-        g1.addWidget(self.ed_eng_curve, 5, 1)
-        self.lbl_eng_peak = QLabel("Potenza picco stimata: ~59.9 CV @ 14.000 rpm")
-        self.lbl_eng_peak.setStyleSheet("color: #22D3EE; font-size: 12px; font-weight: 600;")
+        for r, (lbl, w) in enumerate([
+            ("Peso Barca + Pilota", self.spn_mass),
+            ("Rapporto Piede (14:9)", self.spn_gear),
+            ("Scala Potenza Motore", self.spn_pwr_scale),
+            ("Limitatore Motore", self.spn_rpm_lim),
+            ("Curva Coppia Custom", self.ed_eng_curve),
+        ], start=1):
+            g1.addWidget(QLabel(lbl), r, 0)
+            g1.addWidget(w, r, 1)
+
+        self.lbl_eng_peak = QLabel("Picco stimato all'albero: ~59.9 CV")
+        self.lbl_eng_peak.setObjectName("StatusPill")
         g1.addWidget(self.lbl_eng_peak, 6, 0, 1, 2)
         grid.addWidget(c1, 0, 0)
 
         # Card 2: Lift Pedal, Trim & Water State
-        c2 = QFrame()
-        c2.setObjectName("Card")
+        c2 = GlassCard()
         g2 = QGridLayout(c2)
-        t2 = QLabel("Pedale Lift, Immersione & Stato Acqua")
+        g2.setContentsMargins(20, 18, 20, 18)
+        g2.setVerticalSpacing(12)
+        g2.setHorizontalSpacing(14)
+        t2 = QLabel("Pedale Lift, Immersione & Superficie Acqua")
         t2.setObjectName("SectionTitle")
         g2.addWidget(t2, 0, 0, 1, 2)
 
         self.spn_base_sub = QDoubleSpinBox()
         self.spn_base_sub.setRange(30.0, 75.0)
         self.spn_base_sub.setSuffix(" %")
-        self.spn_base_sub.setToolTip("Immersione disco elica in assetto rettilineo (default = 50%, asse mozzo Y=0).")
+        self.spn_base_sub.setToolTip("Immersione disco elica in rettilineo (default = 50%, asse Y=0).")
 
-        self.chk_lift = QCheckBox("Pedale Lift Attivo in Partenza / Uscita Boa")
-        self.chk_lift.setToolTip("Abbassa il motore idraulicamente allo spunto e rilascia in planata per massimizzare lo 0-120.")
+        self.chk_lift = AppleSwitch("Pedale Lift attivo in partenza / uscita boa")
+        self.chk_lift.setToolTip("Abbassa il motore idraulicamente allo spunto e rilascia in planata.")
 
         self.spn_lift_mm = QDoubleSpinBox()
         self.spn_lift_mm.setRange(0.0, 70.0)
         self.spn_lift_mm.setSuffix(" mm")
-        self.spn_lift_mm.setToolTip("Corsa totale verso il basso del lift idraulico (default reale = 45 mm -> ~77% immersione).")
 
         self.spn_lift_rel = QDoubleSpinBox()
         self.spn_lift_rel.setRange(2.0, 20.0)
         self.spn_lift_rel.setSuffix(" cm/s")
-        self.spn_lift_rel.setToolTip("Velocità di rientro del lift dopo l'ingresso in planata (~52-75 km/h).")
 
         self.cmb_water = QComboBox()
         self.cmb_water.addItem("Acqua Liscia / Lago Calmo (Flat)", "flat")
@@ -129,64 +140,68 @@ class TabParameters(QWidget):
         self.spn_wave.setRange(0.0, 0.45)
         self.spn_wave.setSingleStep(0.03)
         self.spn_wave.setSuffix(" m")
-        self.spn_wave.setToolTip("Altezza media ondina in modalità Acqua Mossa.")
 
         self.spn_aer = QDoubleSpinBox()
         self.spn_aer.setRange(0.0, 0.30)
         self.spn_aer.setSingleStep(0.02)
-        self.spn_aer.setToolTip("Perdita media spinta per ventilazione intermittente sulle onde (0.04-0.12).")
 
-        g2.addWidget(QLabel("Immersione Base Rettilineo:"), 1, 0)
+        g2.addWidget(QLabel("Immersione Base Rettilineo"), 1, 0)
         g2.addWidget(self.spn_base_sub, 1, 1)
         g2.addWidget(self.chk_lift, 2, 0, 1, 2)
-        self.lbl_lift_mm = QLabel("Corsa Lift Motore:")
+        self.lbl_lift_mm = QLabel("Corsa Lift Motore")
         g2.addWidget(self.lbl_lift_mm, 3, 0)
         g2.addWidget(self.spn_lift_mm, 3, 1)
-        self.lbl_lift_rel = QLabel("Velocità Rilascio Lift:")
+        self.lbl_lift_rel = QLabel("Velocità Rilascio Lift")
         g2.addWidget(self.lbl_lift_rel, 4, 0)
         g2.addWidget(self.spn_lift_rel, 4, 1)
-        g2.addWidget(QLabel("Condizione Superficie Acqua:"), 5, 0)
+        g2.addWidget(QLabel("Stato Superficie Acqua"), 5, 0)
         g2.addWidget(self.cmb_water, 5, 1)
-        self.lbl_wave = QLabel("Altezza Onda (se mossa):")
+        self.lbl_wave = QLabel("Altezza Onda (se mossa)")
         g2.addWidget(self.lbl_wave, 6, 0)
         g2.addWidget(self.spn_wave, 6, 1)
-        self.lbl_aer = QLabel("Intermittenza Ventilazione:")
+        self.lbl_aer = QLabel("Intermittenza Ventilazione")
         g2.addWidget(self.lbl_aer, 7, 0)
         g2.addWidget(self.spn_aer, 7, 1)
         grid.addWidget(c2, 0, 1)
 
         # Card 3: Track
-        c3 = QFrame()
-        c3.setObjectName("Card")
+        c3 = GlassCard()
         g3 = QGridLayout(c3)
+        g3.setContentsMargins(20, 18, 20, 18)
+        g3.setVerticalSpacing(12)
+        g3.setHorizontalSpacing(14)
         t3 = QLabel("Circuito Gara UIM Hydro GP")
         t3.setObjectName("SectionTitle")
         g3.addWidget(t3, 0, 0, 1, 2)
 
         self.cmb_circuit = QComboBox()
-        self.cmb_circuit.addItem("Giro Riferimento Reale (1171.2 m - UIM F125, 2 boe SX 1.52g)", "reference")
+        self.cmb_circuit.addItem("Giro Riferimento Reale (1171.2 m — UIM F125, 2 boe SX 1.52g)", "reference")
         self.cmb_circuit.addItem("Circuito Personalizzato (Ovale Parametrico)", "custom")
+
         self.spn_circ_len = QDoubleSpinBox()
         self.spn_circ_len.setRange(500.0, 3000.0)
         self.spn_circ_len.setSuffix(" m")
+
         self.spn_turn_r = QDoubleSpinBox()
         self.spn_turn_r.setRange(22.0, 140.0)
         self.spn_turn_r.setSuffix(" m")
 
-        g3.addWidget(QLabel("Tipo Circuito:"), 1, 0)
+        g3.addWidget(QLabel("Tipo Circuito"), 1, 0)
         g3.addWidget(self.cmb_circuit, 1, 1)
-        self.lbl_circ_len = QLabel("Lunghezza Giro Custom:")
+        self.lbl_circ_len = QLabel("Lunghezza Giro Custom")
         g3.addWidget(self.lbl_circ_len, 2, 0)
         g3.addWidget(self.spn_circ_len, 2, 1)
-        self.lbl_turn_r = QLabel("Raggio Boa Custom:")
+        self.lbl_turn_r = QLabel("Raggio Boa Custom")
         g3.addWidget(self.lbl_turn_r, 3, 0)
         g3.addWidget(self.spn_turn_r, 3, 1)
         grid.addWidget(c3, 1, 0)
 
         # Card 4: CFD Hardware & Mesh Quality
-        c4 = QFrame()
-        c4.setObjectName("Card")
+        c4 = GlassCard()
         g4 = QGridLayout(c4)
+        g4.setContentsMargins(20, 18, 20, 18)
+        g4.setVerticalSpacing(12)
+        g4.setHorizontalSpacing(14)
         t4 = QLabel("Solver CFD OpenFOAM v2412 & Hardware")
         t4.setObjectName("SectionTitle")
         g4.addWidget(t4, 0, 0, 1, 2)
@@ -202,45 +217,45 @@ class TabParameters(QWidget):
 
         self.spn_cores = QSpinBox()
         self.spn_cores.setRange(1, max(16, (detect_default_mpi_cores() + 1) * 2))
-        self.spn_cores.setToolTip("Numero di processi MPI paralleli per OpenFOAM (default automatico = N_core - 1).")
+        self.spn_cores.setToolTip("Processi MPI paralleli OpenFOAM (default automatico = N − 1).")
 
-        self.chk_cache = QCheckBox("Usa Cache CFD Locale + Validata (evita simulazioni identiche)")
+        self.chk_cache = AppleSwitch("Usa Cache CFD (evita ricalcoli identici)")
 
-        g4.addWidget(QLabel("Modalità Esecuzione Default:"), 1, 0)
+        g4.addWidget(QLabel("Modalità Default"), 1, 0)
         g4.addWidget(self.cmb_mode, 1, 1)
-        g4.addWidget(QLabel("Qualità Mesh OpenFOAM:"), 2, 0)
+        g4.addWidget(QLabel("Qualità Mesh OpenFOAM"), 2, 0)
         g4.addWidget(self.cmb_mesh, 2, 1)
-        g4.addWidget(QLabel("Core CPU Paralleli (MPI):"), 3, 0)
+        g4.addWidget(QLabel("Core CPU Paralleli (MPI)"), 3, 0)
         g4.addWidget(self.spn_cores, 3, 1)
         g4.addWidget(self.chk_cache, 4, 0, 1, 2)
         grid.addWidget(c4, 1, 1)
 
         lay.addLayout(grid)
 
-        # Presets bar
-        p_card = QFrame()
-        p_card.setObjectName("Card")
+        # Presets Bar
+        p_card = GlassCard()
         p_row = QHBoxLayout(p_card)
-        btn_save_p = QPushButton("Salva Preset JSON...")
+        p_row.setContentsMargins(20, 14, 20, 14)
+        p_row.setSpacing(10)
+        btn_save_p = AppleButton("Salva Preset JSON…")
         btn_save_p.clicked.connect(self._on_save_preset)
-        btn_load_p = QPushButton("Carica Preset JSON...")
+        btn_load_p = AppleButton("Carica Preset JSON…")
         btn_load_p.clicked.connect(self._on_load_preset)
-        btn_def = QPushButton("Ripristina Default UIM F125")
+        btn_def = AppleButton("Ripristina Default UIM F125")
         btn_def.clicked.connect(self._on_reset_defaults)
         p_row.addWidget(btn_save_p)
         p_row.addWidget(btn_load_p)
         p_row.addWidget(btn_def)
         p_row.addStretch()
-        lbl_live = QLabel("● Sincronizzazione automatica con Simulazione Rapida")
-        lbl_live.setStyleSheet("color: #34D399; font-size: 12px; font-weight: 600;")
-        p_row.addWidget(lbl_live)
+        self.lbl_live = QLabel("● Sincronizzazione live con Simulazione Rapida")
+        self.lbl_live.setObjectName("MutedText")
+        p_row.addWidget(self.lbl_live)
         lay.addWidget(p_card)
         lay.addStretch()
 
         scroll.setWidget(content)
         outer.addWidget(scroll)
 
-        # Wire live change signals
         for w in (
             self.spn_mass, self.spn_gear, self.spn_pwr_scale, self.spn_rpm_lim,
             self.spn_base_sub, self.spn_lift_mm, self.spn_lift_rel, self.spn_wave,
@@ -269,7 +284,7 @@ class TabParameters(QWidget):
 
         cv_peak = 59.9 * (self.spn_pwr_scale.value() / 1.060)
         rpm_prop_ref = 14000.0 / max(0.5, self.spn_gear.value())
-        self.lbl_eng_peak.setText(f"Picco stimato all'albero: ~{cv_peak:.1f} CV  ({rpm_prop_ref:.0f} rpm elica @ 14k)")
+        self.lbl_eng_peak.setText(f"Picco stimato all'albero: ~{cv_peak:.1f} CV  •  {rpm_prop_ref:.0f} rpm elica @ 14k")
 
     def _parse_custom_curve(self) -> dict | None:
         txt = self.ed_eng_curve.text().strip()
@@ -283,10 +298,7 @@ class TabParameters(QWidget):
                     pairs.append((float(r.strip()), float(tq.strip())))
             if len(pairs) >= 3:
                 pairs.sort()
-                return {
-                    "rpm_pts": [p[0] for p in pairs],
-                    "tq_crank_pts": [p[1] for p in pairs],
-                }
+                return {"rpm_pts": [p[0] for p in pairs], "tq_crank_pts": [p[1] for p in pairs]}
         except Exception:
             pass
         return None
