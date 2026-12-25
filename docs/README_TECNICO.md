@@ -17,7 +17,7 @@
   - `step_loader.py`: Lettore STEP/STL via OpenCascade `OCP` (`STEPControl_Reader` + tessellazione `BRepMesh_IncrementalMesh`), rilevamento analitico asse cilindro mozzo (`GeomAbs_Cylinder`) o fit circolare Kåsa 2D, allineamento canonico asse `+Z` / rotazione `LH`.
   - `hub_closer.py`: **Invariante di dominio CFD** — tappa sempre assialmente e radialmente il foro albero interno (`r <= 9.2 mm`) tramite `plug_hub_bore_tris()` prima di qualsiasi simulazione OpenFOAM (`close_hub_bore=True`).
   - `metrology.py`: Affettamento cilindrico radiale `r/R = 0.22..0.98`, calcolo EAR, diametro, passo geometrico ingresso/corda/uscita cup a `0.7R`, rake bordo d'uscita e spessore TE.
-  - `parametric_builder.py` & `stl_export.py`: Generatore cleaver parametrico nativo OpenCascade (STEP + STL watertight) con compensazione automatica passo/cup.
+  - `stl_export.py`: Esportazione STL binaria allineata (+Z, LH) con opzione mozzo chiuso per verifica CFD.
 - `src/cfd/`:
   - `case_generator.py`: Generatore completo di casi OpenFOAM v2412 `interFoam` VOF aria/acqua, turbolenza `kOmegaSST`, mesh rotante `cyclicAMI` dimensionata dinamicamente, partizionamento MPI `scotch` su `N-1` core, parser robusto di `force.dat`/`moment.dat` sull'ultimo terzo di giro.
   - `environment.py`: Rilevamento automatico doppio backend (**OpenFOAM v2412 Nativo Windows MinGW + MS-MPI** primario senza WSL2/riavvio + **WSL2 Ubuntu OpenFOAM v2412** secondario), check RAM/Spazio/Virtualizzazione BIOS, fallback seriale automatico se MS-MPI manca, esecuzione self-check mini-CFD.

@@ -401,24 +401,27 @@ class ProgressRing(QWidget):
         p.end()
 
 
-class LoadingSheet(QDialog):
-    """Minimal Apple-style modal sheet with ProgressRing for async STEP/export operations."""
+class LoadingSheet(QWidget):
+    """
+    Non-blocking frosted overlay sheet with damped ProgressRing for async STEP/export operations.
+    BUG A2 FIX: Exposes clean show_loading(title, subtitle) / hide_loading() / set_status() API
+    with parent-overlay geometry (never steals QLabel parent or raises AttributeError!).
+    """
 
-    def __init__(self, title: str, subtitle: str = "", parent=None):
+    def __init__(self, parent: QWidget | None = None, title: str = "Caricamento…", subtitle: str = ""):
         super().__init__(parent)
-        self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
-        self.setAttribute(Qt.WA_TranslucentBackground, True)
-        self.setModal(True)
-        self.setFixedWidth(360)
+        self.hide()
+        self.setAttribute(Qt.WA_StyledBackground, True)
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(16, 16, 16, 16)
+        outer.setContentsMargins(24, 24, 24, 24)
+        outer.setAlignment(Qt.AlignCenter)
 
-        card = QFrame()
-        card.setObjectName("SheetModal")
-        apply_soft_shadow(card, blur=32, y_offset=10, alpha=90)
-        cl = QVBoxLayout(card)
-        cl.setContentsMargins(24, 24, 24, 24)
+        self._card = QFrame()
+        self._card.setObjectName("SheetModal")
+        self._card.setFixedWidth(360)
+        cl = QVBoxLayout(self._card)
+        cl.setContentsMargins(28, 26, 28, 26)
         cl.setSpacing(12)
         cl.setAlignment(Qt.AlignCenter)
 
@@ -437,7 +440,26 @@ class LoadingSheet(QDialog):
         self.lbl_sub.setAlignment(Qt.AlignCenter)
         cl.addWidget(self.lbl_sub)
 
-        outer.addWidget(card)
+        outer.addWidget(self._card)
+
+    def paintEvent(self, event):
+        pal = get_theme_manager().palette
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor(12, 14, 22, 128 if pal.is_dark else 72))
+        p.end()
+
+    def show_loading(self, title: str, subtitle: str = ""):
+        self.lbl_title.setText(title)
+        self.lbl_sub.setText(subtitle)
+        self.ring.set_indeterminate(True)
+        if self.parentWidget() is not None:
+            self.setGeometry(self.parentWidget().rect())
+        self.raise_()
+        self.show()
+
+    def hide_loading(self):
+        self.ring.set_indeterminate(False)
+        self.hide()
 
     def set_status(self, subtitle: str, pct: float | None = None):
         self.lbl_sub.setText(subtitle)

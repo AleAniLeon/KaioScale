@@ -50,8 +50,8 @@ _SVG_PATHS: dict[str, str] = {
         '<path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/>'
     ),
     "settings": (
-        '<circle cx="12" cy="12" r="3"/>'
-        '<path d="M12 3.5v2M12 18.5v2M4.9 6.5l1.5 1.2M17.6 16.3l1.5 1.2M3.5 12h2M18.5 12h2M4.9 17.5l1.5-1.2M17.6 7.7l1.5-1.2"/>'
+        '<path d="M12 2.8l7.6 4.4v9.6L12 21.2l-7.6-4.4V7.2z"/>'
+        '<circle cx="12" cy="12" r="2.8"/>'
     ),
     "sun": (
         '<circle cx="12" cy="12" r="4"/>'

@@ -251,9 +251,8 @@ class AnimatedTabHost(QWidget):
         ov.setGraphicsEffect(op_old)
 
         new_w = self._stack.currentWidget()
-        op_new = QGraphicsOpacityEffect(new_w)
-        op_new.setOpacity(0.0)
-        new_w.setGraphicsEffect(op_new)
+        # BUG A1 FIX: Never apply QGraphicsOpacityEffect to a page hosting a QOpenGLWidget!
+        has_gl_child = any(c.__class__.__name__ == "_OpenGLPropCanvas" for c in new_w.findChildren(QWidget))
 
         a_old_op = QPropertyAnimation(op_old, b"opacity")
         a_old_op.setDuration(dur)
@@ -267,20 +266,25 @@ class AnimatedTabHost(QWidget):
         a_old_pos.setEndValue(QPoint(-24 * direction, 0))
         a_old_pos.setEasingCurve(QEasingCurve.OutCubic)
 
-        a_new_op = QPropertyAnimation(op_new, b"opacity")
-        a_new_op.setDuration(dur)
-        a_new_op.setStartValue(0.0)
-        a_new_op.setEndValue(1.0)
-        a_new_op.setEasingCurve(QEasingCurve.OutCubic)
-
         grp = QParallelAnimationGroup(self)
         grp.addAnimation(a_old_op)
         grp.addAnimation(a_old_pos)
-        grp.addAnimation(a_new_op)
+
+        if not has_gl_child:
+            op_new = QGraphicsOpacityEffect(new_w)
+            op_new.setOpacity(0.0)
+            new_w.setGraphicsEffect(op_new)
+            a_new_op = QPropertyAnimation(op_new, b"opacity")
+            a_new_op.setDuration(dur)
+            a_new_op.setStartValue(0.0)
+            a_new_op.setEndValue(1.0)
+            a_new_op.setEasingCurve(QEasingCurve.OutCubic)
+            grp.addAnimation(a_new_op)
 
         def _done():
             self._cleanup_overlay()
-            new_w.setGraphicsEffect(None)
+            if not has_gl_child:
+                new_w.setGraphicsEffect(None)
 
         grp.finished.connect(_done)
         self._trans_grp = grp

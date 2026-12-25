@@ -39,7 +39,6 @@ from src.ui.widgets.prop_3d_viewer import Propeller3DWidget
 class TabPropeller(QWidget):
     load_file_requested = Signal(str)
     load_example_requested = Signal(str)
-    generate_optimized_requested = Signal()
     run_quick_sim_requested = Signal()
     add_to_comparison_requested = Signal()
 
@@ -91,15 +90,7 @@ class TabPropeller(QWidget):
         self.btn_browse = AppleButton("Sfoglia STEP / STL…")
         self.btn_browse.setObjectName("PrimaryBtn")
         self.btn_browse.clicked.connect(self._browse_file)
-
-        self.btn_opt_gen = AppleButton("Genera Variante Ottimizzata")
-        self.btn_opt_gen.setToolTip(
-            "Genera o aggiorna la variante CLEAVER canonica (<nome>_OPT) tarata su 13.950–14.100 RPM "
-            "partendo sempre dalla geometria originale (nessun accumulo su click ripetuti)."
-        )
-        self.btn_opt_gen.clicked.connect(self.generate_optimized_requested.emit)
         btn_row.addWidget(self.btn_browse)
-        btn_row.addWidget(self.btn_opt_gen)
         lc.addLayout(btn_row)
 
         ex_lbl = QLabel("Eliche di riferimento UIM F125 (CFD Reale validata)")
@@ -200,7 +191,9 @@ class TabPropeller(QWidget):
         splitter.addWidget(left_scroll)
 
         # RIGHT PANEL: GPU Shaded 3D Viewport + Waterline Controls
-        right_card = GlassCard()
+        # IMPORTANT: Do NOT attach QGraphicsDropShadowEffect to an ancestor of QOpenGLWidget (Qt6 FBO bug!)
+        right_card = QFrame()
+        right_card.setObjectName("Card")
         right = QVBoxLayout(right_card)
         right.setContentsMargins(16, 16, 16, 14)
         right.setSpacing(12)
@@ -252,7 +245,6 @@ class TabPropeller(QWidget):
     def _refresh_icons(self):
         pal = get_theme_manager().palette
         self.btn_browse.setIcon(svg_icon("folder", pal.text_on_accent, 15))
-        self.btn_opt_gen.setIcon(svg_icon("sparkle", pal.accent, 15))
         self.btn_go_sim.setIcon(svg_icon("play", "#FFFFFF", 14))
         self.btn_add_cmp.setIcon(svg_icon("plus", pal.text_primary, 14))
         self.btn_reset_cam.setIcon(svg_icon("refresh", pal.text_secondary, 14))
@@ -260,7 +252,6 @@ class TabPropeller(QWidget):
     def set_loading_skeleton(self, loading: bool):
         self.skeleton_load.setVisible(loading)
         self.btn_browse.setEnabled(not loading)
-        self.btn_opt_gen.setEnabled(not loading)
 
     def _toggle_sections_table(self, checked: bool):
         self.tbl_sections.setVisible(checked)

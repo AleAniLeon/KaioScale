@@ -87,6 +87,13 @@ def _attach_crosshair(pw: pg.PlotWidget, x_unit: str, y_unit: str, curves_ref: l
                     lines.append(f"{lbl}: {yv:.1f} {y_unit}")
                     y_anchor = yv
             tip.setText("\n".join(lines))
+            # BUG A3 FIX: Dynamically flip anchor so tooltip NEVER clips off right or top edges!
+            (xmin, xmax), (ymin, ymax) = vb.viewRange()
+            x_frac = (cx - xmin) / max(1e-6, xmax - xmin)
+            y_frac = (y_anchor - ymin) / max(1e-6, ymax - ymin)
+            ax = 1.0 if x_frac > 0.56 else 0.0
+            ay = 0.0 if y_frac > 0.72 else 1.0
+            tip.setAnchor((ax, ay))
             tip.setPos(cx, y_anchor)
             tip.setVisible(True)
         else:

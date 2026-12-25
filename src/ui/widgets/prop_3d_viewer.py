@@ -1,13 +1,16 @@
 """
 High-Craft GPU OpenGL (with Automatic Software Fallback) 3D Propeller Viewport.
-Features:
-  - Satin metallic shaded triangle mesh (smooth vertex/face lighting, MSAA antialiasing)
-  - Semi-transparent water plane synced with waterline immersion (mm)
-  - 60 fps inertia orbit rotation after drag release
-  - Double-click animated camera reset (OutCubic)
-  - Gentle intro showcase rotation when a new STEP/STL loads (Reduce Motion aware)
-  - Blade sector hover highlight (Pala 1 / 2 / 3)
-  - Direct STEP/STL Drag & Drop and live Dark/Light theme adaptation
+Bug A1 Architecture Fix:
+  - ZERO QPainter(self) inside paintGL() -> eliminates Qt6 OpenGL2 shader state pollution!
+  - Dedicated WA_TransparentForMouseEvents HUD overlay widget for crisp 2D badges & axis triad.
+  - Smooth per-vertex normals for satin metallic blades, semi-transparent glass water plane.
+  - Complete camera controls:
+      * Left drag: Orbit with 60fps inertia
+      * Right or Middle drag: Screen-aligned Pan
+      * Mouse wheel / Touchpad pinch: Cursor-centered Zoom
+      * Double-click: Animated camera reset (OutCubic)
+      * Native touchpad Pan / Zoom / Rotate gesture support
+  - Safe context re-init on resize/tab switch (camera & mesh never reset unexpectedly).
 """
 from __future__ import annotations
 
@@ -17,15 +20,33 @@ import os
 import sys
 import numpy as np
 
-from PySide6.QtCore import Qt, Signal, QPointF, QRectF, QTimer, QEasingCurve, QVariantAnimation
-from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF, QBrush, QFont, QLinearGradient, QSurfaceFormat
-from PySide6.QtWidgets import QWidget, QVBoxLayout
+from PySide6.QtCore import (
+    Qt,
+    QEvent,
+    Signal,
+    QPointF,
+    QRectF,
+    QTimer,
+    QEasingCurve,
+    QVariantAnimation,
+)
+from PySide6.QtGui import (
+    QColor,
+    QPainter,
+    QPen,
+    QPolygonF,
+    QBrush,
+    QFont,
+    QLinearGradient,
+    QSurfaceFormat,
+)
+from PySide6.QtWidgets import QWidget
 
 from src.ui.design_tokens import get_theme_manager, make_tabular_font, parse_color
 
 
 class _NativeWinGL:
-    """Zero-dependency Windows opengl32.dll ctypes wrapper (avoids PyOpenGL/Nuitka plugin bugs)."""
+    """Zero-dependency Windows opengl32.dll ctypes wrapper (clean isolated OpenGL 1.1 state)."""
 
     GL_DEPTH_TEST = 0x0B71
     GL_MULTISAMPLE = 0x809D
@@ -58,6 +79,9 @@ class _NativeWinGL:
     GL_BLEND = 0x0BE2
     GL_SRC_ALPHA = 0x0302
     GL_ONE_MINUS_SRC_ALPHA = 0x0303
+    GL_CULL_FACE = 0x0B44
+    GL_SCISSOR_TEST = 0x0C11
+    GL_TEXTURE_2D = 0x0DE1
 
     def __init__(self):
         lib = ctypes.windll.opengl32
@@ -78,6 +102,7 @@ class _NativeWinGL:
         lib.glMatrixMode.argtypes = [c_u]
         lib.glLoadIdentity.argtypes = []
         lib.glOrtho.argtypes = [c_d, c_d, c_d, c_d, c_d, c_d]
+        lib.glTranslatef.argtypes = [c_f, c_f, c_f]
         lib.glRotatef.argtypes = [c_f, c_f, c_f, c_f]
         lib.glEnableClientState.argtypes = [c_u]
         lib.glDisableClientState.argtypes = [c_u]
@@ -110,7 +135,8 @@ class _NativeWinGL:
     def glMatrixMode(self, mode): self._lib.glMatrixMode(mode)
     def glLoadIdentity(self): self._lib.glLoadIdentity()
     def glOrtho(self, l, r, b, t, n, f): self._lib.glOrtho(l, r, b, t, n, f)
-    def glRotatef(self, ang, x, y, z): self._lib.glRotatef(ang, x, y, z)
+    def glTranslatef(self, x, y, z): self._lib.glTranslatef(float(x), float(y), float(z))
+    def glRotatef(self, ang, x, y, z): self._lib.glRotatef(float(ang), float(x), float(y), float(z))
     def glEnableClientState(self, arr): self._lib.glEnableClientState(arr)
     def glDisableClientState(self, arr): self._lib.glDisableClientState(arr)
     def glVertexPointer(self, size, typ, stride, arr):
@@ -122,11 +148,11 @@ class _NativeWinGL:
     def glDrawArrays(self, mode, first, count): self._lib.glDrawArrays(mode, first, count)
     def glBlendFunc(self, s, d): self._lib.glBlendFunc(s, d)
     def glDepthMask(self, flag): self._lib.glDepthMask(1 if flag else 0)
-    def glColor4f(self, r, g, b, a): self._lib.glColor4f(r, g, b, a)
-    def glLineWidth(self, w): self._lib.glLineWidth(w)
+    def glColor4f(self, r, g, b, a): self._lib.glColor4f(float(r), float(g), float(b), float(a))
+    def glLineWidth(self, w): self._lib.glLineWidth(float(w))
     def glBegin(self, mode): self._lib.glBegin(mode)
     def glEnd(self): self._lib.glEnd()
-    def glVertex3f(self, x, y, z): self._lib.glVertex3f(x, y, z)
+    def glVertex3f(self, x, y, z): self._lib.glVertex3f(float(x), float(y), float(z))
 
 
 try:
@@ -144,11 +170,7 @@ except Exception:
 
 
 def _cluster_decimate_tris(tris: np.ndarray, target_max: int = 2400) -> np.ndarray:
-    """
-    Smooth watertight vertex-clustering decimation (pure NumPy, ~8ms).
-    Replaces each spatial cell with the mean centroid of original vertices so curved
-    cleaver blades remain silky smooth with zero holes or voxel stair-stepping.
-    """
+    """Smooth watertight vertex-clustering decimation (pure NumPy, ~8ms)."""
     t = np.asarray(tris, dtype=np.float32)
     if len(t) <= target_max:
         return t
@@ -180,8 +202,29 @@ def _cluster_decimate_tris(tris: np.ndarray, target_max: int = 2400) -> np.ndarr
     return t[:target_max]
 
 
+def _compute_smooth_vertex_normals(t: np.ndarray) -> np.ndarray:
+    """Compute area-weighted smooth per-vertex normals for silky machined-metal shading."""
+    v0, v1, v2 = t[:, 0], t[:, 1], t[:, 2]
+    face_n = np.cross(v1 - v0, v2 - v0)  # length = 2 * area
+    pts = t.reshape(-1, 3)
+    fn_rep = np.repeat(face_n, 3, axis=0)
+    # Weld vertices within 0.05 mm to share smooth normals across curved blade surfaces
+    q = np.ascontiguousarray(np.round(pts * 20.0).astype(np.int32))
+    dt = np.dtype((np.void, q.dtype.itemsize * 3))
+    _, inv = np.unique(q.view(dt), return_inverse=True)
+    inv = inv.ravel()
+    n_u = int(inv.max()) + 1
+    acc = np.column_stack([
+        np.bincount(inv, weights=fn_rep[:, 0], minlength=n_u),
+        np.bincount(inv, weights=fn_rep[:, 1], minlength=n_u),
+        np.bincount(inv, weights=fn_rep[:, 2], minlength=n_u),
+    ]).astype(np.float32)
+    norm_u = acc / np.maximum(np.linalg.norm(acc, axis=1, keepdims=True), 1e-6)
+    return np.ascontiguousarray(norm_u[inv], dtype=np.float32)
+
+
 def _compute_blade_ids(centers: np.ndarray, n_blades: int = 3) -> np.ndarray:
-    """Assign blade sector index 0..n_blades-1 (and -1 for hub region r < 16 mm)."""
+    """Assign blade sector index 0..n_blades-1 (and -1 for hub region r < 16.5 mm)."""
     r = np.hypot(centers[:, 0], centers[:, 1])
     ang = (np.arctan2(centers[:, 1], centers[:, 0]) + 2.0 * np.pi) % (2.0 * np.pi)
     sector = np.floor(ang / (2.0 * np.pi / max(1, n_blades))).astype(np.int32)
@@ -189,16 +232,87 @@ def _compute_blade_ids(centers: np.ndarray, n_blades: int = 3) -> np.ndarray:
     return sector
 
 
-class _SoftwarePropCanvas(QWidget):
-    """Smooth 60fps shaded mesh renderer (fallback when OpenGL unavailable / headless tests)."""
+class _PropHudOverlay(QWidget):
+    """
+    Lightweight transparent 2D HUD overlay sitting ABOVE the 3D canvas.
+    WA_TransparentForMouseEvents=True ensures ZERO mouse interception AND ZERO OpenGL state pollution!
+    """
 
-    file_dropped = Signal(str)
-
-    def __init__(self, parent=None):
+    def __init__(self, canvas_getter, parent=None):
         super().__init__(parent)
-        self.setAcceptDrops(True)
-        self.setMouseTracking(True)
-        self._init_camera_state()
+        self._canvas_getter = canvas_getter
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_NoSystemBackground, True)
+
+    def paintEvent(self, event):
+        c = self._canvas_getter()
+        if c is None:
+            return
+        pal = get_theme_manager().palette
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        w, h = self.width(), self.height()
+
+        if c._tris is None or len(c._tris) == 0:
+            p.setPen(QColor(pal.text_muted))
+            p.setFont(make_tabular_font(12, QFont.Medium))
+            p.drawText(self.rect(), Qt.AlignCenter, c._hint_text)
+            p.end()
+            return
+
+        # Top-left model badge pill
+        if c._prop_label:
+            fm = p.fontMetrics()
+            f_title = make_tabular_font(11, QFont.DemiBold)
+            p.setFont(f_title)
+            tw = p.fontMetrics().horizontalAdvance(c._prop_label) + 26
+            badge = QRectF(14, 14, tw, 30)
+            p.setPen(QPen(parse_color(pal.border_card), 1.0))
+            p.setBrush(parse_color(pal.bg_toast))
+            p.drawRoundedRect(badge, 15, 15)
+            p.setPen(QColor(pal.text_primary))
+            p.drawText(badge, Qt.AlignCenter, c._prop_label)
+
+        # Top-right hover blade badge
+        if c._hovered_blade >= 0:
+            pill = QRectF(w - 114, 14, 100, 28)
+            p.setPen(QPen(QColor(pal.accent), 1.2))
+            p.setBrush(parse_color(pal.bg_toast))
+            p.drawRoundedRect(pill, 14, 14)
+            p.setPen(QColor(pal.accent))
+            p.setFont(make_tabular_font(9, QFont.DemiBold))
+            p.drawText(pill, Qt.AlignCenter, f"Pala {c._hovered_blade + 1} / 3")
+
+        # Bottom controls hint
+        p.setPen(QColor(pal.text_muted))
+        p.setFont(make_tabular_font(9, QFont.Normal))
+        wl_note = f"  •  Acqua Y = {c._waterline_mm:+.0f} mm" if c._show_waterline else ""
+        p.drawText(
+            16, h - 14,
+            f"SX: Ruota  •  DX/Centrale: Pan  •  Rotella: Zoom  •  Doppio clic: Centra{wl_note}",
+        )
+
+        # Minimal RGB axis triad in bottom-right
+        rot = c._rot_matrix()
+        ox, oy = w - 42, h - 42
+        axes = [
+            (np.array([22.0, 0.0, 0.0], dtype=np.float32), QColor(pal.error), "X"),
+            (np.array([0.0, 22.0, 0.0], dtype=np.float32), QColor(pal.success), "Y"),
+            (np.array([0.0, 0.0, 22.0], dtype=np.float32), QColor(pal.accent), "+Z"),
+        ]
+        for vec, col, txt in axes:
+            vr = vec @ rot.T
+            p.setPen(QPen(col, 2.0, Qt.SolidLine, Qt.RoundCap))
+            ex, ey = ox + float(vr[0]), oy - float(vr[1])
+            p.drawLine(QPointF(ox, oy), QPointF(ex, ey))
+            p.setFont(make_tabular_font(8, QFont.Bold))
+            p.drawText(QPointF(ex + 3, ey + 3), txt)
+        p.end()
+
+
+class _CameraMixin:
+    """Shared 60fps Orbit/Pan/Cursor-Zoom/Touchpad/Inertia camera controller for GL & Software canvases."""
 
     def _init_camera_state(self):
         self._tris: np.ndarray | None = None
@@ -209,37 +323,59 @@ class _SoftwarePropCanvas(QWidget):
         self._waterline_mm = 0.0
         self._show_waterline = True
         self._prop_label = ""
-        self._hint_text = "Trascina qui un file .stp / .step / .stl\noppure scegli un'elica di riferimento"
+        self._hint_text = "Trascina qui un file .stp / .step / .stl\noppure scegli un'elica dalla barra in basso"
 
         self._yaw_deg = 36.0
         self._pitch_deg = 22.0
         self._zoom = 1.0
+        self._pan_x_mm = 0.0
+        self._pan_y_mm = 0.0
+
         self._vel_yaw = 0.0
         self._vel_pitch = 0.0
-        self._last_pos = None
-        self._dragging = False
+        self._last_pos: QPointF | None = None
+        self._drag_mode: str | None = None  # "orbit" | "pan"
         self._hovered_blade = -1
         self._intro_spin_ticks = 0
+        self._hud_update_cb = None
 
         self._inertia_timer = QTimer(self)
-        self._inertia_timer.setInterval(16)  # ~60 fps
+        self._inertia_timer.setInterval(16)
         self._inertia_timer.timeout.connect(self._tick_motion)
 
         self._reset_anim = QVariantAnimation(self)
         self._reset_anim.setEasingCurve(QEasingCurve.OutCubic)
         self._reset_anim.valueChanged.connect(self._on_reset_tick)
-        self._reset_start = (36.0, 22.0, 1.0)
+        self._reset_start = (36.0, 22.0, 1.0, 0.0, 0.0)
 
-        get_theme_manager().theme_changed.connect(lambda _p: self.update())
+        self._fade_alpha = 1.0
+        self._fade_anim = QVariantAnimation(self)
+        self._fade_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._fade_anim.valueChanged.connect(self._on_fade_tick)
+
+        get_theme_manager().theme_changed.connect(lambda _p: self._request_redraw())
+
+    def _request_redraw(self):
+        self.update()
+        if self._hud_update_cb:
+            self._hud_update_cb()
+
+    def _on_fade_tick(self, v):
+        self._fade_alpha = float(v)
+        self._request_redraw()
+
+    def camera_state(self) -> dict:
+        return {
+            "yaw": round(float(self._yaw_deg), 3),
+            "pitch": round(float(self._pitch_deg), 3),
+            "zoom": round(float(self._zoom), 4),
+            "pan_x": round(float(self._pan_x_mm), 3),
+            "pan_y": round(float(self._pan_y_mm), 3),
+        }
 
     def set_hint_text(self, text: str):
         self._hint_text = text
-        self.update()
-
-    def set_waterline(self, wl_mm: float, show: bool = True):
-        self._waterline_mm = float(wl_mm)
-        self._show_waterline = bool(show)
-        self.update()
+        self._request_redraw()
 
     def reset_view(self, animated: bool = True):
         self._vel_yaw = 0.0
@@ -248,9 +384,10 @@ class _SoftwarePropCanvas(QWidget):
         dur = get_theme_manager().duration(360) if animated else 0
         if dur <= 0:
             self._yaw_deg, self._pitch_deg, self._zoom = 36.0, 22.0, 1.0
-            self.update()
+            self._pan_x_mm, self._pan_y_mm = 0.0, 0.0
+            self._request_redraw()
             return
-        self._reset_start = (self._yaw_deg, self._pitch_deg, self._zoom)
+        self._reset_start = (self._yaw_deg, self._pitch_deg, self._zoom, self._pan_x_mm, self._pan_y_mm)
         self._reset_anim.stop()
         self._reset_anim.setDuration(dur)
         self._reset_anim.setStartValue(0.0)
@@ -259,47 +396,34 @@ class _SoftwarePropCanvas(QWidget):
 
     def _on_reset_tick(self, v):
         t = float(v)
-        sy, sp, sz = self._reset_start
-        # Shortest angular path for yaw
+        sy, sp, sz, spx, spy = self._reset_start
         dy = ((36.0 - sy + 180.0) % 360.0) - 180.0
         self._yaw_deg = (sy + dy * t) % 360.0
         self._pitch_deg = sp + (22.0 - sp) * t
         self._zoom = sz + (1.0 - sz) * t
-        self.update()
+        self._pan_x_mm = spx * (1.0 - t)
+        self._pan_y_mm = spy * (1.0 - t)
+        self._request_redraw()
 
-    def set_mesh(self, tris_mm: np.ndarray | None, label: str = ""):
-        self._prop_label = label
-        self._hovered_blade = -1
-        if tris_mm is None or len(tris_mm) == 0:
-            self._tris = None
-            self._centers = None
-            self._normals = None
-            self._blade_ids = None
-            self.update()
-            return
-
-        t = _cluster_decimate_tris(tris_mm, target_max=2200)
-        self._tris = t
-        self._centers = t.mean(axis=1)
-        v0, v1, v2 = t[:, 0], t[:, 1], t[:, 2]
-        nrm = np.cross(v1 - v0, v2 - v0)
-        nl = np.linalg.norm(nrm, axis=1, keepdims=True)
-        self._normals = nrm / np.maximum(nl, 1e-6)
-        self._blade_ids = _compute_blade_ids(self._centers, 3)
-        self._scale_r = max(45.0, float(np.max(np.linalg.norm(t.reshape((-1, 3)), axis=1))))
-
-        # Gentle 1.5s intro showcase spin on fresh load (respects Reduce Motion)
-        if get_theme_manager().duration(100) > 0:
-            self._intro_spin_ticks = 90
+    def _start_intro_motion(self):
+        tm = get_theme_manager()
+        if tm.duration(100) > 0:
+            self._intro_spin_ticks = 72
             if not self._inertia_timer.isActive():
                 self._inertia_timer.start()
-        self.update()
+            self._fade_anim.stop()
+            self._fade_anim.setDuration(tm.duration(280))
+            self._fade_anim.setStartValue(0.25)
+            self._fade_anim.setEndValue(1.0)
+            self._fade_anim.start()
+        else:
+            self._fade_alpha = 1.0
 
     def _tick_motion(self):
         moved = False
-        if not self._dragging:
+        if self._drag_mode is None:
             if self._intro_spin_ticks > 0:
-                self._yaw_deg = (self._yaw_deg + 0.42) % 360.0
+                self._yaw_deg = (self._yaw_deg + 0.36) % 360.0
                 self._intro_spin_ticks -= 1
                 moved = True
             elif abs(self._vel_yaw) > 0.03 or abs(self._vel_pitch) > 0.03:
@@ -313,7 +437,7 @@ class _SoftwarePropCanvas(QWidget):
                 self._vel_pitch = 0.0
                 self._inertia_timer.stop()
         if moved:
-            self.update()
+            self._request_redraw()
 
     def _rot_matrix(self) -> np.ndarray:
         cy = math.cos(math.radians(self._yaw_deg))
@@ -323,6 +447,11 @@ class _SoftwarePropCanvas(QWidget):
         ry = np.array([[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]], dtype=np.float32)
         rx = np.array([[1.0, 0.0, 0.0], [0.0, cp, -sp], [0.0, sp, cp]], dtype=np.float32)
         return rx @ ry
+
+    def _mm_per_pixel(self) -> float:
+        w, h = max(1, self.width()), max(1, self.height())
+        span = (self._scale_r * 1.28) / max(0.25, self._zoom)
+        return (2.0 * span) / float(min(w, h))
 
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls():
@@ -343,103 +472,191 @@ class _SoftwarePropCanvas(QWidget):
     def mouseDoubleClickEvent(self, event):
         if event.button() == Qt.LeftButton:
             self.reset_view(animated=True)
+            event.accept()
 
     def mousePressEvent(self, event):
+        self.setFocus(Qt.MouseFocusReason)
+        self._reset_anim.stop()
+        self._intro_spin_ticks = 0
+        self._vel_yaw = 0.0
+        self._vel_pitch = 0.0
+        self._last_pos = event.position()
         if event.button() == Qt.LeftButton:
-            self._reset_anim.stop()
-            self._intro_spin_ticks = 0
-            self._vel_yaw = 0.0
-            self._vel_pitch = 0.0
-            self._last_pos = event.position()
-            self._dragging = True
-        elif event.button() == Qt.RightButton:
-            self.reset_view(animated=True)
+            self._drag_mode = "orbit"
+            self.setCursor(Qt.ClosedHandCursor)
+            event.accept()
+        elif event.button() in (Qt.RightButton, Qt.MiddleButton):
+            self._drag_mode = "pan"
+            self.setCursor(Qt.SizeAllCursor)
+            event.accept()
+        else:
+            event.ignore()
 
     def mouseMoveEvent(self, event):
-        if self._dragging and self._last_pos is not None:
-            dx = event.position().x() - self._last_pos.x()
-            dy = event.position().y() - self._last_pos.y()
+        if self._drag_mode == "orbit" and self._last_pos is not None:
+            dx = float(event.position().x() - self._last_pos.x())
+            dy = float(event.position().y() - self._last_pos.y())
             self._vel_yaw = dx * 0.52
             self._vel_pitch = dy * 0.52
             self._yaw_deg = (self._yaw_deg + self._vel_yaw) % 360.0
             self._pitch_deg = max(-88.0, min(88.0, self._pitch_deg + self._vel_pitch))
             self._last_pos = event.position()
-            self.update()
-        elif self._centers is not None and not self._dragging:
-            # Lightweight screen-space hover blade detection
+            self._request_redraw()
+            event.accept()
+            return
+
+        if self._drag_mode == "pan" and self._last_pos is not None:
+            dx = float(event.position().x() - self._last_pos.x())
+            dy = float(event.position().y() - self._last_pos.y())
+            mpp = self._mm_per_pixel()
+            lim = self._scale_r * 1.8
+            self._pan_x_mm = max(-lim, min(lim, self._pan_x_mm + dx * mpp))
+            self._pan_y_mm = max(-lim, min(lim, self._pan_y_mm - dy * mpp))
+            self._last_pos = event.position()
+            self._request_redraw()
+            event.accept()
+            return
+
+        if self._centers is not None and self._drag_mode is None:
             w, h = max(1, self.width()), max(1, self.height())
-            cx, cy = w * 0.5, h * 0.52
-            scale = (min(w, h) * 0.40 / self._scale_r) * self._zoom
+            mpp = self._mm_per_pixel()
+            cx = w * 0.5 + self._pan_x_mm / mpp
+            cy = h * 0.5 - self._pan_y_mm / mpp
+            scale = 1.0 / mpp
             rot = self._rot_matrix()
-            c_rot = self._centers[::6] @ rot.T
-            b_ids = self._blade_ids[::6]
+            step = max(1, len(self._centers) // 1800)
+            c_rot = self._centers[::step] @ rot.T
+            b_ids = self._blade_ids[::step]
             px = cx + c_rot[:, 0] * scale
             py = cy - c_rot[:, 1] * scale
-            d2 = (px - event.position().x()) ** 2 + (py - event.position().y()) ** 2
+            d2 = (px - float(event.position().x())) ** 2 + (py - float(event.position().y())) ** 2
             idx = int(np.argmin(d2))
             new_b = int(b_ids[idx]) if d2[idx] < 480.0 else -1
             if new_b != self._hovered_blade:
                 self._hovered_blade = new_b
-                self.update()
+                if hasattr(self, "_dirty_colors"):
+                    self._dirty_colors = True
+                self._request_redraw()
 
     def mouseReleaseEvent(self, event):
+        was_orbit = (self._drag_mode == "orbit")
         self._last_pos = None
-        self._dragging = False
-        if get_theme_manager().duration(100) > 0 and (abs(self._vel_yaw) > 0.15 or abs(self._vel_pitch) > 0.15):
-            if not self._inertia_timer.isActive():
-                self._inertia_timer.start()
-        self.update()
+        self._drag_mode = None
+        self.setCursor(Qt.OpenHandCursor)
+        if was_orbit and get_theme_manager().duration(100) > 0:
+            if abs(self._vel_yaw) > 0.15 or abs(self._vel_pitch) > 0.15:
+                if not self._inertia_timer.isActive():
+                    self._inertia_timer.start()
+        self._request_redraw()
+        event.accept()
 
     def leaveEvent(self, event):
         if self._hovered_blade != -1:
             self._hovered_blade = -1
-            self.update()
+            if hasattr(self, "_dirty_colors"):
+                self._dirty_colors = True
+            self._request_redraw()
         super().leaveEvent(event)
 
+    def _apply_zoom_at(self, factor: float, pos: QPointF):
+        old_zoom = self._zoom
+        new_zoom = max(0.38, min(4.2, old_zoom * factor))
+        if abs(new_zoom - old_zoom) < 1e-6:
+            return
+        # Zoom smoothly toward cursor position so point under mouse stays anchored!
+        w, h = max(1, self.width()), max(1, self.height())
+        dx_px = float(pos.x()) - w * 0.5
+        dy_px = -(float(pos.y()) - h * 0.5)
+        mpp_old = (2.0 * (self._scale_r * 1.28) / old_zoom) / float(min(w, h))
+        mpp_new = (2.0 * (self._scale_r * 1.28) / new_zoom) / float(min(w, h))
+        wx_before = dx_px * mpp_old - self._pan_x_mm
+        wy_before = dy_px * mpp_old - self._pan_y_mm
+        self._zoom = new_zoom
+        lim = self._scale_r * 1.8
+        self._pan_x_mm = max(-lim, min(lim, dx_px * mpp_new - wx_before))
+        self._pan_y_mm = max(-lim, min(lim, dy_px * mpp_new - wy_before))
+        self._request_redraw()
+
     def wheelEvent(self, event):
-        delta = event.angleDelta().y()
-        factor = 1.11 if delta > 0 else (1.0 / 1.11)
-        self._zoom = max(0.4, min(3.6, self._zoom * factor))
-        self.update()
+        self._reset_anim.stop()
+        self._intro_spin_ticks = 0
+        pd = event.pixelDelta()
+        ad = event.angleDelta()
+        if not pd.isNull() and abs(pd.y()) > 0:
+            factor = 1.0 + max(-0.25, min(0.25, pd.y() * 0.004))
+        else:
+            dy = ad.y() if ad.y() != 0 else ad.x()
+            if dy == 0:
+                event.accept()
+                return
+            factor = 1.12 ** (dy / 120.0)
+        self._apply_zoom_at(factor, event.position())
+        event.accept()
 
-    def _draw_hud_overlay(self, p: QPainter, w: int, h: int, rot: np.ndarray):
-        pal = get_theme_manager().palette
-        # Top-left model badge
-        if self._prop_label:
-            p.setPen(QColor(pal.text_primary))
-            p.setFont(make_tabular_font(11, QFont.DemiBold))
-            p.drawText(16, 28, self._prop_label)
+    def event(self, ev):
+        if ev.type() == QEvent.NativeGesture:
+            gt = ev.gestureType()
+            if gt == Qt.ZoomNativeGesture:
+                self._apply_zoom_at(1.0 + float(ev.value()), ev.position())
+                ev.accept()
+                return True
+            if gt == Qt.RotateNativeGesture:
+                self._yaw_deg = (self._yaw_deg + float(ev.value())) % 360.0
+                self._request_redraw()
+                ev.accept()
+                return True
+            if gt == Qt.PanNativeGesture:
+                d = ev.delta()
+                mpp = self._mm_per_pixel()
+                lim = self._scale_r * 1.8
+                self._pan_x_mm = max(-lim, min(lim, self._pan_x_mm + d.x() * mpp))
+                self._pan_y_mm = max(-lim, min(lim, self._pan_y_mm - d.y() * mpp))
+                self._request_redraw()
+                ev.accept()
+                return True
+        return super().event(ev)
 
-        # Hover blade badge
-        if self._hovered_blade >= 0:
-            pill = QRectF(w - 112, 12, 96, 26)
-            p.setPen(QPen(QColor(pal.accent), 1.0))
-            p.setBrush(parse_color(pal.bg_toast))
-            p.drawRoundedRect(pill, 13, 13)
-            p.setPen(QColor(pal.accent))
-            p.setFont(make_tabular_font(9, QFont.DemiBold))
-            p.drawText(pill, Qt.AlignCenter, f"Pala {self._hovered_blade + 1} / 3")
 
-        # Bottom hint
-        p.setPen(QColor(pal.text_muted))
-        p.setFont(make_tabular_font(8, QFont.Normal))
-        wl_note = f"  •  Acqua Y = {self._waterline_mm:+.0f} mm" if self._show_waterline else ""
-        p.drawText(16, h - 14, f"Trascina: Ruota  •  Rotella: Zoom  •  Doppio clic: Centra{wl_note}")
+class _SoftwarePropCanvas(_CameraMixin, QWidget):
+    """Smooth 60fps shaded mesh renderer (fallback when OpenGL unavailable / headless tests)."""
 
-        # Minimal axis triad in bottom-right
-        ox, oy = w - 42, h - 42
-        axes = [
-            (np.array([22.0, 0.0, 0.0], dtype=np.float32), QColor(pal.error), "X"),
-            (np.array([0.0, 22.0, 0.0], dtype=np.float32), QColor(pal.success), "Y"),
-            (np.array([0.0, 0.0, 22.0], dtype=np.float32), QColor(pal.accent), "+Z"),
-        ]
-        for vec, col, txt in axes:
-            vr = vec @ rot.T
-            p.setPen(QPen(col, 2.0, Qt.SolidLine, Qt.RoundCap))
-            ex, ey = ox + float(vr[0]), oy - float(vr[1])
-            p.drawLine(QPointF(ox, oy), QPointF(ex, ey))
-            p.setFont(make_tabular_font(8, QFont.Bold))
-            p.drawText(QPointF(ex + 3, ey + 3), txt)
+    file_dropped = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAcceptDrops(True)
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setCursor(Qt.OpenHandCursor)
+        self._init_camera_state()
+
+    def set_waterline(self, wl_mm: float, show: bool = True):
+        self._waterline_mm = float(wl_mm)
+        self._show_waterline = bool(show)
+        self._request_redraw()
+
+    def set_mesh(self, tris_mm: np.ndarray | None, label: str = ""):
+        self._prop_label = label
+        self._hovered_blade = -1
+        if tris_mm is None or len(tris_mm) == 0:
+            self._tris = None
+            self._centers = None
+            self._normals = None
+            self._blade_ids = None
+            self._request_redraw()
+            return
+
+        t = _cluster_decimate_tris(tris_mm, target_max=2200)
+        self._tris = t
+        self._centers = t.mean(axis=1)
+        v0, v1, v2 = t[:, 0], t[:, 1], t[:, 2]
+        nrm = np.cross(v1 - v0, v2 - v0)
+        nl = np.linalg.norm(nrm, axis=1, keepdims=True)
+        self._normals = nrm / np.maximum(nl, 1e-6)
+        self._blade_ids = _compute_blade_ids(self._centers, 3)
+        self._scale_r = max(45.0, float(np.max(np.linalg.norm(t.reshape((-1, 3)), axis=1))))
+        self._start_intro_motion()
+        self._request_redraw()
 
     def paintEvent(self, event):
         pal = get_theme_manager().palette
@@ -448,28 +665,26 @@ class _SoftwarePropCanvas(QWidget):
         w, h = self.width(), self.height()
 
         grad = QLinearGradient(0, 0, 0, h)
-        grad.setColorAt(0.0, QColor(pal.viewport_bg_top))
-        grad.setColorAt(1.0, QColor(pal.viewport_bg_bottom))
-        p.setPen(QPen(QColor(pal.border_subtle), 1))
+        grad.setColorAt(0.0, parse_color(pal.viewport_bg_top))
+        grad.setColorAt(1.0, parse_color(pal.viewport_bg_bottom))
+        p.setPen(Qt.NoPen)
         p.setBrush(QBrush(grad))
-        p.drawRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), 16.0, 16.0)
+        p.drawRoundedRect(QRectF(0.0, 0.0, float(w), float(h)), 22.0, 22.0)
 
         if self._tris is None or len(self._tris) == 0:
-            p.setPen(QColor(pal.text_muted))
-            p.setFont(make_tabular_font(11))
-            p.drawText(self.rect(), Qt.AlignCenter, self._hint_text)
             p.end()
             return
 
         rot = self._rot_matrix()
-        cx, cy = w * 0.5, h * 0.52
-        scale = (min(w, h) * 0.40 / self._scale_r) * self._zoom
+        mpp = self._mm_per_pixel()
+        scale = 1.0 / mpp
+        cx = w * 0.5 + self._pan_x_mm * scale
+        cy = h * 0.5 - self._pan_y_mm * scale
 
-        step = 2 if (self._dragging and len(self._tris) > 3000) else 1
-        tris_d = self._tris[::step]
-        nrm_d = self._normals[::step]
-        ctr_d = self._centers[::step]
-        bid_d = self._blade_ids[::step]
+        tris_d = self._tris
+        nrm_d = self._normals
+        ctr_d = self._centers
+        bid_d = self._blade_ids
 
         verts_rot = tris_d @ rot.T
         nrm_rot = nrm_d @ rot.T
@@ -482,7 +697,7 @@ class _SoftwarePropCanvas(QWidget):
         ndotl1 = np.abs(nrm_rot @ light1)
         ndotl2 = np.maximum(0.0, np.abs(nrm_rot @ light2))
         spec = np.power(np.maximum(0.0, np.abs(nrm_rot[:, 2])), 14.0)
-        lum = np.clip(0.20 + 0.60 * ndotl1 + 0.20 * ndotl2 + 0.28 * spec, 0.14, 1.0)
+        lum = np.clip(0.24 + 0.56 * ndotl1 + 0.20 * ndotl2 + 0.28 * spec, 0.18, 1.0)
 
         depths = verts_rot[:, :, 2].mean(axis=1)
         order = np.argsort(depths)
@@ -500,35 +715,38 @@ class _SoftwarePropCanvas(QWidget):
                 dtype=np.float32,
             ) @ rot.T
             poly_wl = QPolygonF([QPointF(cx + pt[0] * scale, cy - pt[1] * scale) for pt in plane])
-            p.setPen(QPen(QColor(pal.accent), 1.2, Qt.DashLine))
-            p.setBrush(QBrush(QColor(10, 132, 255, 28)))
+            p.setPen(QPen(QColor(86, 174, 232, 165), 1.3))
+            p.setBrush(QBrush(QColor(110, 194, 240, 42)))
             p.drawPolygon(poly_wl)
 
+        p.setOpacity(self._fade_alpha)
         p.setPen(Qt.NoPen)
         wl_y = self._waterline_mm
         hb = self._hovered_blade
         for i in range(len(order)):
             ll = float(lum_ord[i])
             if hb >= 0 and int(b_ord[i]) == hb:
-                r_c, g_c, b_c = int(42 + 125 * ll), int(148 + 100 * ll), int(235 + 20 * ll)
+                r_c, g_c, b_c = int(215 + 38 * ll), int(130 + 75 * ll), int(35 + 45 * ll)
             elif self._show_waterline and y_ord[i] <= wl_y:
-                r_c, g_c, b_c = int(52 + 118 * ll), int(122 + 115 * ll), int(162 + 88 * ll)
+                r_c, g_c, b_c = int(68 + 115 * ll), int(138 + 98 * ll), int(178 + 72 * ll)
             else:
-                r_c, g_c, b_c = int(95 + 148 * ll), int(102 + 144 * ll), int(114 + 136 * ll)
+                r_c, g_c, b_c = int(115 + 128 * ll), int(122 + 122 * ll), int(134 + 116 * ll)
             p.setBrush(QColor(min(255, r_c), min(255, g_c), min(255, b_c)))
             p.drawPolygon([
                 QPointF(float(sx[i, 0]), float(sy[i, 0])),
                 QPointF(float(sx[i, 1]), float(sy[i, 1])),
                 QPointF(float(sx[i, 2]), float(sy[i, 2])),
             ])
-
-        self._draw_hud_overlay(p, w, h, rot)
         p.end()
 
 
 if _HAS_GL and QOpenGLWidget is not None:
-    class _OpenGLPropCanvas(QOpenGLWidget):
-        """Hardware-accelerated GPU OpenGL 3D propeller viewport (60+ fps, MSAA, satin metallic shader)."""
+    class _OpenGLPropCanvas(_CameraMixin, QOpenGLWidget):
+        """
+        Hardware-accelerated GPU OpenGL 3D propeller viewport.
+        PURE OpenGL in paintGL() (ZERO QPainter!) -> rock-solid 60+ fps mouse orbit/pan/zoom,
+        zero shader pollution, zero flicker on resize or tab switch!
+        """
 
         file_dropped = Signal(str)
 
@@ -537,70 +755,51 @@ if _HAS_GL and QOpenGLWidget is not None:
             fmt = QSurfaceFormat()
             fmt.setSamples(4)
             fmt.setDepthBufferSize(24)
+            fmt.setProfile(QSurfaceFormat.CompatibilityProfile)
             self.setFormat(fmt)
             self.setAcceptDrops(True)
             self.setMouseTracking(True)
+            self.setFocusPolicy(Qt.StrongFocus)
+            self.setCursor(Qt.OpenHandCursor)
             self._v_flat: np.ndarray | None = None
             self._n_flat: np.ndarray | None = None
             self._c_flat: np.ndarray | None = None
             self._dirty_colors = True
-            _SoftwarePropCanvas._init_camera_state(self)
-
-        # Reuse all interaction / inertia / animation methods cleanly from _SoftwarePropCanvas
-        set_hint_text = _SoftwarePropCanvas.set_hint_text
-        reset_view = _SoftwarePropCanvas.reset_view
-        _on_reset_tick = _SoftwarePropCanvas._on_reset_tick
-        _tick_motion = _SoftwarePropCanvas._tick_motion
-        _rot_matrix = _SoftwarePropCanvas._rot_matrix
-        dragEnterEvent = _SoftwarePropCanvas.dragEnterEvent
-        dropEvent = _SoftwarePropCanvas.dropEvent
-        mouseDoubleClickEvent = _SoftwarePropCanvas.mouseDoubleClickEvent
-        mousePressEvent = _SoftwarePropCanvas.mousePressEvent
-        mouseMoveEvent = _SoftwarePropCanvas.mouseMoveEvent
-        mouseReleaseEvent = _SoftwarePropCanvas.mouseReleaseEvent
-        leaveEvent = _SoftwarePropCanvas.leaveEvent
-        wheelEvent = _SoftwarePropCanvas.wheelEvent
-        _draw_hud_overlay = _SoftwarePropCanvas._draw_hud_overlay
+            self._init_camera_state()
 
         def set_waterline(self, wl_mm: float, show: bool = True):
             self._waterline_mm = float(wl_mm)
             self._show_waterline = bool(show)
             self._dirty_colors = True
-            self.update()
+            self._request_redraw()
 
         def set_mesh(self, tris_mm: np.ndarray | None, label: str = ""):
             self._prop_label = label
             self._hovered_blade = -1
             if tris_mm is None or len(tris_mm) == 0:
                 self._tris = None
+                self._centers = None
+                self._normals = None
+                self._blade_ids = None
                 self._v_flat = None
                 self._n_flat = None
                 self._c_flat = None
-                self.update()
+                self._request_redraw()
                 return
 
-            # GPU OpenGL renders the full watertight high-res CAD mesh smoothly at 60+ fps!
             t = np.asarray(tris_mm, dtype=np.float32)
             if len(t) > 220000:
                 t = _cluster_decimate_tris(t, target_max=120000)
             self._tris = t
             self._centers = t.mean(axis=1)
-            v0, v1, v2 = t[:, 0], t[:, 1], t[:, 2]
-            nrm = np.cross(v1 - v0, v2 - v0)
-            nl = np.linalg.norm(nrm, axis=1, keepdims=True)
-            self._normals = (nrm / np.maximum(nl, 1e-6)).astype(np.float32)
             self._blade_ids = _compute_blade_ids(self._centers, 3)
             self._scale_r = max(45.0, float(np.max(np.linalg.norm(t.reshape((-1, 3)), axis=1))))
 
             self._v_flat = np.ascontiguousarray(t.reshape(-1, 3), dtype=np.float32)
-            self._n_flat = np.ascontiguousarray(np.repeat(self._normals, 3, axis=0), dtype=np.float32)
+            self._n_flat = _compute_smooth_vertex_normals(t)
             self._dirty_colors = True
-
-            if get_theme_manager().duration(100) > 0:
-                self._intro_spin_ticks = 90
-                if not self._inertia_timer.isActive():
-                    self._inertia_timer.start()
-            self.update()
+            self._start_intro_motion()
+            self._request_redraw()
 
         def _rebuild_vertex_colors(self):
             if self._centers is None or self._blade_ids is None:
@@ -608,18 +807,22 @@ if _HAS_GL and QOpenGLWidget is not None:
             n = len(self._centers)
             cols = np.empty((n, 3), dtype=np.float32)
             # Satin machined stainless/titanium for emerged portion
-            cols[:] = (0.78, 0.81, 0.86)
+            cols[:] = (0.80, 0.83, 0.88)
             if self._show_waterline:
                 sub = self._centers[:, 1] <= self._waterline_mm
-                cols[sub] = (0.34, 0.68, 0.88)
+                cols[sub] = (0.36, 0.69, 0.88)
             if self._hovered_blade >= 0:
                 hb = (self._blade_ids == self._hovered_blade)
-                cols[hb] = (0.20, 0.64, 1.0)
+                cols[hb] = (0.96, 0.62, 0.20)
             self._c_flat = np.ascontiguousarray(np.repeat(cols, 3, axis=0), dtype=np.float32)
             self._dirty_colors = False
 
-        def initializeGL(self):
+        def _apply_gl_lighting_state(self):
+            gl.glDisable(gl.GL_CULL_FACE)
+            gl.glDisable(gl.GL_SCISSOR_TEST)
+            gl.glDisable(gl.GL_TEXTURE_2D)
             gl.glEnable(gl.GL_DEPTH_TEST)
+            gl.glDepthMask(True)
             gl.glEnable(gl.GL_MULTISAMPLE)
             gl.glEnable(gl.GL_NORMALIZE)
             gl.glEnable(gl.GL_LIGHTING)
@@ -629,19 +832,28 @@ if _HAS_GL and QOpenGLWidget is not None:
             gl.glLightModeli(gl.GL_LIGHT_MODEL_TWO_SIDE, gl.GL_TRUE)
             gl.glShadeModel(gl.GL_SMOOTH)
 
-            gl.glLightfv(gl.GL_LIGHT0, gl.GL_AMBIENT, [0.24, 0.26, 0.30, 1.0])
+            gl.glLightfv(gl.GL_LIGHT0, gl.GL_AMBIENT, [0.30, 0.32, 0.36, 1.0])
             gl.glLightfv(gl.GL_LIGHT0, gl.GL_DIFFUSE, [0.88, 0.90, 0.94, 1.0])
             gl.glLightfv(gl.GL_LIGHT0, gl.GL_SPECULAR, [0.95, 0.97, 1.0, 1.0])
 
-            gl.glLightfv(gl.GL_LIGHT1, gl.GL_DIFFUSE, [0.28, 0.42, 0.56, 1.0])
-            gl.glLightfv(gl.GL_LIGHT1, gl.GL_SPECULAR, [0.35, 0.50, 0.65, 1.0])
+            gl.glLightfv(gl.GL_LIGHT1, gl.GL_DIFFUSE, [0.34, 0.44, 0.58, 1.0])
+            gl.glLightfv(gl.GL_LIGHT1, gl.GL_SPECULAR, [0.40, 0.52, 0.68, 1.0])
 
-            gl.glMaterialfv(gl.GL_FRONT_AND_BACK, gl.GL_SPECULAR, [0.62, 0.66, 0.72, 1.0])
-            gl.glMaterialf(gl.GL_FRONT_AND_BACK, gl.GL_SHININESS, 56.0)
+            gl.glMaterialfv(gl.GL_FRONT_AND_BACK, gl.GL_SPECULAR, [0.58, 0.62, 0.68, 1.0])
+            gl.glMaterialf(gl.GL_FRONT_AND_BACK, gl.GL_SHININESS, 52.0)
+
+        def initializeGL(self):
+            # Safe on initial setup AND whenever Qt recreates the GL context (never resets camera/mesh!)
+            self._apply_gl_lighting_state()
+
+        def resizeGL(self, w: int, h: int):
+            dpr = self.devicePixelRatioF()
+            gl.glViewport(0, 0, max(1, int(w * dpr)), max(1, int(h * dpr)))
 
         def paintGL(self):
             pal = get_theme_manager().palette
-            bg = QColor(pal.viewport_bg_bottom)
+            bg = parse_color(pal.viewport_bg_bottom)
+            self._apply_gl_lighting_state()
             gl.glClearColor(bg.redF(), bg.greenF(), bg.blueF(), 1.0)
             gl.glClear(gl.GL_COLOR_BUFFER_BIT | gl.GL_DEPTH_BUFFER_BIT)
 
@@ -649,100 +861,97 @@ if _HAS_GL and QOpenGLWidget is not None:
             dpr = self.devicePixelRatioF()
             gl.glViewport(0, 0, int(w * dpr), int(h * dpr))
 
-            if self._v_flat is not None and len(self._v_flat) > 0:
-                if self._dirty_colors or self._c_flat is None:
-                    self._rebuild_vertex_colors()
-                aspect = w / float(h)
-                span = (self._scale_r * 1.28) / self._zoom
+            if self._v_flat is None or len(self._v_flat) == 0:
+                return
 
-                gl.glMatrixMode(gl.GL_PROJECTION)
-                gl.glLoadIdentity()
-                if aspect >= 1.0:
-                    gl.glOrtho(-span * aspect, span * aspect, -span, span, -span * 10.0, span * 10.0)
-                else:
-                    gl.glOrtho(-span, span, -span / aspect, span / aspect, -span * 10.0, span * 10.0)
+            if self._dirty_colors or self._c_flat is None:
+                self._rebuild_vertex_colors()
 
-                gl.glMatrixMode(gl.GL_MODELVIEW)
-                gl.glLoadIdentity()
-                gl.glLightfv(gl.GL_LIGHT0, gl.GL_POSITION, [0.45, 0.70, 0.80, 0.0])
-                gl.glLightfv(gl.GL_LIGHT1, gl.GL_POSITION, [-0.65, -0.35, 0.65, 0.0])
+            aspect = w / float(h)
+            span = (self._scale_r * 1.28) / max(0.25, self._zoom)
 
-                gl.glRotatef(self._pitch_deg, 1.0, 0.0, 0.0)
-                gl.glRotatef(self._yaw_deg, 0.0, 1.0, 0.0)
-
-                gl.glEnable(gl.GL_LIGHTING)
-                gl.glEnableClientState(gl.GL_VERTEX_ARRAY)
-                gl.glEnableClientState(gl.GL_NORMAL_ARRAY)
-                gl.glEnableClientState(gl.GL_COLOR_ARRAY)
-                gl.glVertexPointer(3, gl.GL_FLOAT, 0, self._v_flat)
-                gl.glNormalPointer(gl.GL_FLOAT, 0, self._n_flat)
-                gl.glColorPointer(3, gl.GL_FLOAT, 0, self._c_flat)
-                gl.glDrawArrays(gl.GL_TRIANGLES, 0, len(self._v_flat))
-                gl.glDisableClientState(gl.GL_COLOR_ARRAY)
-                gl.glDisableClientState(gl.GL_NORMAL_ARRAY)
-                gl.glDisableClientState(gl.GL_VERTEX_ARRAY)
-
-                # Semi-transparent water surface plane
-                if self._show_waterline:
-                    gl.glDisable(gl.GL_LIGHTING)
-                    gl.glEnable(gl.GL_BLEND)
-                    gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
-                    gl.glDepthMask(gl.GL_FALSE)
-                    rb = self._scale_r * 1.18
-                    wl = self._waterline_mm
-                    gl.glColor4f(0.04, 0.52, 1.0, 0.14)
-                    gl.glBegin(gl.GL_QUADS)
-                    gl.glVertex3f(-rb, wl, -rb)
-                    gl.glVertex3f(rb, wl, -rb)
-                    gl.glVertex3f(rb, wl, rb)
-                    gl.glVertex3f(-rb, wl, rb)
-                    gl.glEnd()
-                    gl.glColor4f(0.20, 0.84, 0.94, 0.68)
-                    gl.glLineWidth(1.4)
-                    gl.glBegin(gl.GL_LINE_LOOP)
-                    gl.glVertex3f(-rb, wl, -rb)
-                    gl.glVertex3f(rb, wl, -rb)
-                    gl.glVertex3f(rb, wl, rb)
-                    gl.glVertex3f(-rb, wl, rb)
-                    gl.glEnd()
-                    gl.glDepthMask(gl.GL_TRUE)
-                    gl.glDisable(gl.GL_BLEND)
-
-            # Crisp 2D HUD overlay via QPainter over OpenGL
-            p = QPainter(self)
-            p.setRenderHint(QPainter.Antialiasing, True)
-            if self._v_flat is None:
-                p.setPen(QColor(pal.text_muted))
-                p.setFont(make_tabular_font(11))
-                p.drawText(self.rect(), Qt.AlignCenter, self._hint_text)
+            gl.glMatrixMode(gl.GL_PROJECTION)
+            gl.glLoadIdentity()
+            if aspect >= 1.0:
+                gl.glOrtho(-span * aspect, span * aspect, -span, span, -span * 12.0, span * 12.0)
             else:
-                self._draw_hud_overlay(p, w, h, self._rot_matrix())
-            p.end()
+                gl.glOrtho(-span, span, -span / aspect, span / aspect, -span * 12.0, span * 12.0)
 
-        def mouseMoveEvent(self, event):
-            old_b = self._hovered_blade
-            _SoftwarePropCanvas.mouseMoveEvent(self, event)
-            if self._hovered_blade != old_b:
-                self._dirty_colors = True
-                self.update()
+            gl.glMatrixMode(gl.GL_MODELVIEW)
+            gl.glLoadIdentity()
+            gl.glLightfv(gl.GL_LIGHT0, gl.GL_POSITION, [0.45, 0.72, 0.80, 0.0])
+            gl.glLightfv(gl.GL_LIGHT1, gl.GL_POSITION, [-0.65, -0.35, 0.65, 0.0])
+
+            # Apply screen-space pan before orbit rotation
+            gl.glTranslatef(self._pan_x_mm, self._pan_y_mm, 0.0)
+            gl.glRotatef(self._pitch_deg, 1.0, 0.0, 0.0)
+            gl.glRotatef(self._yaw_deg, 0.0, 1.0, 0.0)
+
+            gl.glEnable(gl.GL_LIGHTING)
+            gl.glEnableClientState(gl.GL_VERTEX_ARRAY)
+            gl.glEnableClientState(gl.GL_NORMAL_ARRAY)
+            gl.glEnableClientState(gl.GL_COLOR_ARRAY)
+            gl.glVertexPointer(3, gl.GL_FLOAT, 0, self._v_flat)
+            gl.glNormalPointer(gl.GL_FLOAT, 0, self._n_flat)
+            gl.glColorPointer(3, gl.GL_FLOAT, 0, self._c_flat)
+            gl.glDrawArrays(gl.GL_TRIANGLES, 0, len(self._v_flat))
+            gl.glDisableClientState(gl.GL_COLOR_ARRAY)
+            gl.glDisableClientState(gl.GL_NORMAL_ARRAY)
+            gl.glDisableClientState(gl.GL_VERTEX_ARRAY)
+
+            # Semi-transparent azure glass water plane
+            if self._show_waterline:
+                gl.glDisable(gl.GL_LIGHTING)
+                gl.glEnable(gl.GL_BLEND)
+                gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
+                gl.glDepthMask(False)
+                rb = self._scale_r * 1.18
+                wl = self._waterline_mm
+                gl.glColor4f(0.36, 0.74, 0.95, 0.18)
+                gl.glBegin(gl.GL_QUADS)
+                gl.glVertex3f(-rb, wl, -rb)
+                gl.glVertex3f(rb, wl, -rb)
+                gl.glVertex3f(rb, wl, rb)
+                gl.glVertex3f(-rb, wl, rb)
+                gl.glEnd()
+                gl.glColor4f(0.28, 0.68, 0.92, 0.65)
+                gl.glLineWidth(1.5)
+                gl.glBegin(gl.GL_LINE_LOOP)
+                gl.glVertex3f(-rb, wl, -rb)
+                gl.glVertex3f(rb, wl, -rb)
+                gl.glVertex3f(rb, wl, rb)
+                gl.glVertex3f(-rb, wl, rb)
+                gl.glEnd()
+                gl.glDepthMask(True)
+                gl.glDisable(gl.GL_BLEND)
 
 
 class Propeller3DWidget(QWidget):
-    """Public 3D Propeller Viewport wrapper selecting GPU OpenGL when available or smooth fallback."""
+    """Public 3D Propeller Viewport pairing GPU OpenGL canvas with non-interfering 2D HUD overlay."""
 
     file_dropped = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setMinimumHeight(360)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
         if _HAS_GL and QOpenGLWidget is not None:
             self._canvas = _OpenGLPropCanvas(self)
         else:
             self._canvas = _SoftwarePropCanvas(self)
         self._canvas.file_dropped.connect(self.file_dropped.emit)
-        lay.addWidget(self._canvas)
+        self._hud = _PropHudOverlay(lambda: self._canvas, parent=self)
+        self._canvas._hud_update_cb = self._hud.update
+        self._hud.raise_()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        r = self.rect()
+        self._canvas.setGeometry(r)
+        self._hud.setGeometry(r)
+        self._hud.raise_()
+
+    def camera_state(self) -> dict:
+        return self._canvas.camera_state()
 
     def set_hint_text(self, text: str):
         self._canvas.set_hint_text(text)

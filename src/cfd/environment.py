@@ -14,8 +14,7 @@ import ctypes
 import subprocess
 from pathlib import Path
 
-from src.core.config import get_cfd_work_dir
-from src.geometry.parametric_builder import compute_parametric_blade_sections, _build_direct_watertight_tris, DEFAULT_OPT_PARAMS
+from src.core.config import get_cfd_work_dir, get_examples_dir
 from .case_generator import create_openfoam_v2412_case, parse_openfoam_forces
 
 
@@ -437,9 +436,12 @@ def run_cfd_self_check(n_procs: int = 4, progress_cb=None) -> dict:
         if progress_cb:
             progress_cb(msg)
 
-    emit("1/3 Generazione geometria test e caso OpenFOAM v2412 (mozzo chiuso)...")
-    cfg, secs = compute_parametric_blade_sections(DEFAULT_OPT_PARAMS)
-    tris = _build_direct_watertight_tris(cfg, secs)
+    emit("1/3 Caricamento geometria di riferimento e generazione caso OpenFOAM v2412 (mozzo chiuso)...")
+    from src.geometry.step_loader import load_propeller_file
+    ref_step = get_examples_dir() / "F125_OPT_V2.step"
+    if not ref_step.exists():
+        return {"ok": False, "error": f"File di riferimento per self-check non trovato: {ref_step}"}
+    tris = load_propeller_file(str(ref_step))["aligned_tris_mm"]
     sc_dir = str(get_cfd_work_dir() / "_self_check_mini")
     cores = max(1, min(n_procs, 4))
     create_openfoam_v2412_case(

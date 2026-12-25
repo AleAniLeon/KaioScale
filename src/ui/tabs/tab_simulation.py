@@ -152,6 +152,8 @@ class TabSimulation(QWidget):
         self.tbl_matrix.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
         self.tbl_matrix.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
         self.tbl_matrix.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        self.tbl_matrix.horizontalHeader().setFixedHeight(36)
+        self.tbl_matrix.setMinimumHeight(215)
         style_modern_table(self.tbl_matrix, editable=True, row_height=34)
         ml.addWidget(self.tbl_matrix)
         splitter.addWidget(mat_card)

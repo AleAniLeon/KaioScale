@@ -47,7 +47,8 @@ QStatusBar {{
     color: {t.text_muted};
     border-top: 1px solid {t.border_subtle};
     font-size: {TYPE_CAPTION}px;
-    padding: 4px 12px;
+    min-height: 28px;
+    padding: 4px 16px;
 }}
 
 QFrame#HeaderBar {{
@@ -437,13 +438,13 @@ QScrollArea {{
 
 QScrollBar:vertical {{
     background: transparent;
-    width: 8px;
-    margin: 4px 2px 4px 2px;
+    width: 6px;
+    margin: 4px 1px 4px 1px;
 }}
 
 QScrollBar::handle:vertical {{
     background: {t.border_control};
-    border-radius: 4px;
+    border-radius: 3px;
     min-height: 32px;
 }}
 
@@ -453,13 +454,13 @@ QScrollBar::handle:vertical:hover {{
 
 QScrollBar:horizontal {{
     background: transparent;
-    height: 8px;
-    margin: 2px 4px 2px 4px;
+    height: 6px;
+    margin: 1px 4px 1px 4px;
 }}
 
 QScrollBar::handle:horizontal {{
     background: {t.border_control};
-    border-radius: 4px;
+    border-radius: 3px;
     min-width: 32px;
 }}
 

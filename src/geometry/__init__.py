@@ -1,1 +1,1 @@
-"""STEP/STL import, axis alignment, mandatory hub-bore closing, metrology, and parametric cleaver CAD generation."""
+"""STEP/STL import, axis alignment, mandatory hub-bore closing, and radial blade metrology."""
