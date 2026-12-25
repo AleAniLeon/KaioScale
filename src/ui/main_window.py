@@ -17,15 +17,13 @@ import copy
 import logging
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, QThread, Signal, QUrl, QEasingCurve, QPropertyAnimation
+from PySide6.QtCore import QTimer, QThread, Signal, QUrl, QEasingCurve, QPropertyAnimation
 from PySide6.QtGui import QIcon, QKeySequence, QShortcut, QDesktopServices
 from PySide6.QtWidgets import (
     QMainWindow,
-    QWidget,
     QVBoxLayout,
     QHBoxLayout,
     QLabel,
-    QFrame,
     QFileDialog,
     QMessageBox,
     QStackedWidget,

@@ -18,8 +18,8 @@ if str(ROOT) not in sys.path:
 import numpy as np
 import pytest
 from PySide6.QtCore import Qt, QRectF
-from PySide6.QtGui import QFontMetricsF, QImage, QPainter
-from PySide6.QtWidgets import QApplication, QTableWidget, QPushButton, QLabel
+from PySide6.QtGui import QFontMetricsF, QImage
+from PySide6.QtWidgets import QApplication, QTableWidget
 
 from src.ui.design_tokens import (
     COLOR_THEMES,
@@ -32,7 +32,6 @@ from src.ui.design_tokens import (
     get_theme_manager,
     hairline_width,
     load_app_fonts,
-    optical_baseline_y,
     snap_hairline_rect,
 )
 from src.ui.theme import build_stylesheet
@@ -40,7 +39,6 @@ from src.ui.components import (
     ArcGaugeWidget,
     GlassButton,
     IconBadge,
-    PillSegmentedControl,
     ProgressRing,
     svg_icon,
 )

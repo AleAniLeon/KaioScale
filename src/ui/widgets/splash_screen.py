@@ -4,12 +4,12 @@ New KaioScale SVG squircle logo scales/fades in gently with smooth progress swee
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QTimer, QEasingCurve, QVariantAnimation
-from PySide6.QtGui import QPainter, QColor, QPen, QBrush, QLinearGradient
+from PySide6.QtCore import Qt, QEasingCurve, QVariantAnimation
+from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QLabel, QFrame
 
 from src.core.version import APP_VERSION
-from src.ui.design_tokens import get_theme_manager, parse_color
+from src.ui.design_tokens import get_theme_manager
 from src.ui.logo import render_logo_pixmap
 
 

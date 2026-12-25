@@ -15,7 +15,6 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import numpy as np
 import pytest
 
 from src.core.constants import DEFAULT_SIM_CONFIG, STANDARD_CFD_MATRIX, VALIDATION_TARGETS
@@ -370,7 +369,6 @@ def test_bug_a2_async_reference_prop_loading_and_error_recovery():
     on ALL 3 reference propellers (F125_OPT_V2, USA.stp, B-004-2.stp), plus missing file
     recovery, guaranteeing the loading indicator ALWAYS finishes cleanly (never hangs!).
     """
-    import time
     from PySide6.QtCore import QEventLoop, QTimer
     from PySide6.QtWidgets import QApplication
     from src.ui.main_window import KaioScaleMainWindow

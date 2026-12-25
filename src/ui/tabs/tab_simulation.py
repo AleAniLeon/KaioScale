@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QHBoxLayout,
     QLabel,
-    QFrame,
     QCheckBox,
     QTableWidget,
     QTableWidgetItem,

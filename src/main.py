@@ -18,7 +18,7 @@ else:
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from src.core.config import setup_logging, get_exports_dir, get_examples_dir, get_data_root, get_app_root
+from src.core.config import setup_logging, get_exports_dir, get_data_root, get_app_root
 
 
 def _cleanup_legacy_state():

@@ -12,7 +12,6 @@ Security & Integrity Model:
     for current KaioScale.exe PID exit, applies `KaioScale_Setup.exe` (`/VERYSILENT /TASKS=""`)
     or extracts delta patch files, preserves user settings/cache/presets, and relaunches KaioScale.exe.
 """
-import os
 import sys
 import json
 import base64

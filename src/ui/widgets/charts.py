@@ -17,7 +17,7 @@ import numpy as np
 import pyqtgraph as pg
 
 from PySide6.QtCore import Qt, QTimer, QEasingCurve, QVariantAnimation
-from PySide6.QtGui import QColor, QFont, QLinearGradient, QBrush
+from PySide6.QtGui import QColor, QFont, QBrush
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout
 
 from src.ui.design_tokens import (

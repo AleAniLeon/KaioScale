@@ -8,8 +8,8 @@ Liquid Glass Settings Dialog:
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QRectF, QPointF, Signal
-from PySide6.QtGui import QColor, QPainter, QPen, QBrush, QLinearGradient, QFont
+from PySide6.QtCore import Qt, QRectF, Signal
+from PySide6.QtGui import QPainter, QPen, QBrush, QLinearGradient, QFont
 from PySide6.QtWidgets import (
     QDialog,
     QVBoxLayout,

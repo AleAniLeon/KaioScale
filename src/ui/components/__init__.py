@@ -1,9 +1,8 @@
 """KaioScale v3 Frosted Glass Component Library."""
 from .icons import svg_icon, svg_pixmap
+from src.ui.glass_engine import FrostedGlassCard, GlassInnerContainer
 from .controls import (
     GlassCard,
-    FrostedGlassCard,
-    GlassInnerContainer,
     IconBadge,
     GlassSwitch,
     AppleSwitch,

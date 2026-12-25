@@ -28,7 +28,6 @@ from src.ui.components import (
     IconBadge,
     GlassSwitch,
     GlassButton,
-    GlassSlider,
     PillSegmentedControl,
     ArcGaugeWidget,
     AutoFadeScrollArea,

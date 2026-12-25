@@ -10,7 +10,6 @@ KaioScale Easy Mode — Guided 3-Step Liquid Glass Interface:
 """
 from __future__ import annotations
 
-import copy
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QWidget,
@@ -22,7 +21,6 @@ from PySide6.QtWidgets import (
     QFileDialog,
 )
 
-from src.core.constants import DEFAULT_SIM_CONFIG, STANDARD_CFD_MATRIX
 from src.ui.design_tokens import get_theme_manager, RADIUS_CARD
 from src.ui.components import (
     FrostedGlassCard,
@@ -32,7 +30,6 @@ from src.ui.components import (
     PillSegmentedControl,
     AnimatedKpiTile,
     PillBarChart,
-    ProgressRing,
     AutoFadeScrollArea,
     svg_icon,
 )

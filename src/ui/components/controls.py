@@ -17,7 +17,6 @@ import math
 from PySide6.QtCore import (
     Qt,
     QRectF,
-    QPoint,
     QPointF,
     QSize,
     QTimer,
@@ -35,7 +34,6 @@ from PySide6.QtGui import (
     QBrush,
     QLinearGradient,
     QRadialGradient,
-    QConicalGradient,
     QFont,
     QFontMetricsF,
 )
@@ -56,19 +54,14 @@ from src.ui.design_tokens import (
     get_theme_manager,
     make_tabular_font,
     parse_color,
-    DUR_MICRO_MS,
     DUR_VIEW_MS,
     DUR_STAGGER_MS,
-    TYPE_CAPTION,
-    TYPE_MICRO,
-    TYPE_TITLE,
     RADIUS_CARD,
-    RADIUS_INNER_TILE,
     hairline_width,
     snap_hairline_rect,
     optical_baseline_y,
 )
-from src.ui.glass_engine import FrostedGlassCard, GlassInnerContainer, paint_frosted_surface
+from src.ui.glass_engine import FrostedGlassCard
 from src.ui.components.icons import svg_pixmap, svg_icon
 
 

@@ -14,14 +14,13 @@ from PySide6.QtCore import (
     Qt,
     QRectF,
     QPoint,
-    QPointF,
     Signal,
     QEasingCurve,
     QVariantAnimation,
     QPropertyAnimation,
     QParallelAnimationGroup,
 )
-from PySide6.QtGui import QColor, QPainter, QBrush, QPen, QFont
+from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QWidget,
     QVBoxLayout,
@@ -32,7 +31,7 @@ from PySide6.QtWidgets import (
     QGraphicsOpacityEffect,
 )
 
-from src.ui.design_tokens import get_theme_manager, parse_color, DUR_VIEW_MS
+from src.ui.design_tokens import get_theme_manager, DUR_VIEW_MS
 from src.ui.glass_engine import GlassInnerContainer, paint_frosted_surface
 from src.ui.components.icons import svg_icon
 

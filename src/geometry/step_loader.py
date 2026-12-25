@@ -7,15 +7,12 @@ import os
 import json
 import math
 import hashlib
-import tempfile
 import numpy as np
 
 from src.core.config import get_cache_dir
 from .hub_closer import (
     read_stl_triangles_mm,
     plug_hub_bore_tris,
-    write_binary_stl_mm,
-    export_ascii_stl_m_closed_hub,
 )
 from .metrology import analyze_triangles_mm
 

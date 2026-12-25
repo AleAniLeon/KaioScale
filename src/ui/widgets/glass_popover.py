@@ -143,7 +143,7 @@ class GlassQuickPopover(QFrame):
         self.raise_()
 
     def paintEvent(self, event):
-        from PySide6.QtGui import QPen, QColor
+        from PySide6.QtGui import QPen
         pal = get_theme_manager().palette
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
