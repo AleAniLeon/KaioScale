@@ -278,6 +278,9 @@ class TabComparison(QWidget):
                 f"{vmax_val:.1f}" if vmax_val is not None else "—",
                 f"{t120_val:.2f} s" if t120_val is not None else "—",
             ]
+            from src.ui.design_tokens import parse_color as _pc
+            _ac = _pc(pal.accent)
+            _sc = _pc(pal.success)
             for c, txt in enumerate(vals):
                 fg = None
                 bg = None
@@ -295,19 +298,19 @@ class TabComparison(QWidget):
                         bold = True
                     elif abs(float(fz_a_val) - best_fza) < 0.1 and len(items) > 1:
                         fg = pal.accent
-                        bg = (244, 143, 34, 24)
+                        bg = (_ac.red(), _ac.green(), _ac.blue(), 26)
                         bold = True
                 elif c in (9, 10) and lap_val is not None and abs(float(lap_val) - best_lap) < 0.01 and len(items) > 1:
                     fg = pal.success
-                    bg = (38, 162, 105, 24)
+                    bg = (_sc.red(), _sc.green(), _sc.blue(), 24)
                     bold = True
                 elif c == 11 and vmax_val is not None and abs(float(vmax_val) - best_vmax) < 0.05 and len(items) > 1:
                     fg = pal.success
-                    bg = (38, 162, 105, 24)
+                    bg = (_sc.red(), _sc.green(), _sc.blue(), 24)
                     bold = True
                 elif c == 12 and t120_val is not None and abs(float(t120_val) - best_t120) < 0.01 and len(items) > 1:
                     fg = pal.success
-                    bg = (38, 162, 105, 24)
+                    bg = (_sc.red(), _sc.green(), _sc.blue(), 24)
                     bold = True
 
                 self.tbl_cmp.setItem(r, c, make_table_item(txt, align=align, fg_hex=fg, bg_rgba=bg, bold=bold))

@@ -715,22 +715,29 @@ class _SoftwarePropCanvas(_CameraMixin, QWidget):
                 dtype=np.float32,
             ) @ rot.T
             poly_wl = QPolygonF([QPointF(cx + pt[0] * scale, cy - pt[1] * scale) for pt in plane])
-            p.setPen(QPen(QColor(86, 174, 232, 165), 1.3))
-            p.setBrush(QBrush(QColor(110, 194, 240, 42)))
+            wc = parse_color(pal.cyan)
+            p.setPen(QPen(QColor(wc.red(), wc.green(), wc.blue(), 155), 1.3))
+            p.setBrush(QBrush(QColor(wc.red(), wc.green(), wc.blue(), 38)))
             p.drawPolygon(poly_wl)
 
         p.setOpacity(self._fade_alpha)
         p.setPen(Qt.NoPen)
         wl_y = self._waterline_mm
         hb = self._hovered_blade
+        acc_c = parse_color(pal.accent)
+        wat_c = parse_color(pal.cyan)
         for i in range(len(order)):
             ll = float(lum_ord[i])
             if hb >= 0 and int(b_ord[i]) == hb:
-                r_c, g_c, b_c = int(215 + 38 * ll), int(130 + 75 * ll), int(35 + 45 * ll)
+                r_c = int(acc_c.red() * (0.55 + 0.55 * ll))
+                g_c = int(acc_c.green() * (0.55 + 0.55 * ll))
+                b_c = int(acc_c.blue() * (0.55 + 0.55 * ll))
             elif self._show_waterline and y_ord[i] <= wl_y:
-                r_c, g_c, b_c = int(68 + 115 * ll), int(138 + 98 * ll), int(178 + 72 * ll)
+                r_c = int(42 + wat_c.red() * 0.72 * ll + 36 * ll)
+                g_c = int(52 + wat_c.green() * 0.72 * ll + 44 * ll)
+                b_c = int(58 + wat_c.blue() * 0.72 * ll + 48 * ll)
             else:
-                r_c, g_c, b_c = int(115 + 128 * ll), int(122 + 122 * ll), int(134 + 116 * ll)
+                r_c, g_c, b_c = int(112 + 124 * ll), int(116 + 122 * ll), int(120 + 120 * ll)
             p.setBrush(QColor(min(255, r_c), min(255, g_c), min(255, b_c)))
             p.drawPolygon([
                 QPointF(float(sx[i, 0]), float(sy[i, 0])),
@@ -804,16 +811,19 @@ if _HAS_GL and QOpenGLWidget is not None:
         def _rebuild_vertex_colors(self):
             if self._centers is None or self._blade_ids is None:
                 return
+            pal = get_theme_manager().palette
+            acc = parse_color(pal.accent)
+            wat = parse_color(pal.cyan)
             n = len(self._centers)
             cols = np.empty((n, 3), dtype=np.float32)
             # Satin machined stainless/titanium for emerged portion
-            cols[:] = (0.80, 0.83, 0.88)
+            cols[:] = (0.79, 0.81, 0.83)
             if self._show_waterline:
                 sub = self._centers[:, 1] <= self._waterline_mm
-                cols[sub] = (0.36, 0.69, 0.88)
+                cols[sub] = (0.28 + 0.35 * wat.redF(), 0.36 + 0.38 * wat.greenF(), 0.40 + 0.40 * wat.blueF())
             if self._hovered_blade >= 0:
                 hb = (self._blade_ids == self._hovered_blade)
-                cols[hb] = (0.96, 0.62, 0.20)
+                cols[hb] = (min(1.0, acc.redF() * 1.15), min(1.0, acc.greenF() * 1.15), min(1.0, acc.blueF() * 1.15))
             self._c_flat = np.ascontiguousarray(np.repeat(cols, 3, axis=0), dtype=np.float32)
             self._dirty_colors = False
 

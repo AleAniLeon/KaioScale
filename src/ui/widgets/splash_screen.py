@@ -36,7 +36,8 @@ class _AnimatedEmblem(QWidget):
         self.update()
 
     def paintEvent(self, event):
-        pm = render_logo_pixmap(self._sz, "light")
+        pal = get_theme_manager().palette
+        pm = render_logo_pixmap(self._sz, "dark" if pal.is_dark else "light", palette=pal)
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
         p.setRenderHint(QPainter.SmoothPixmapTransform, True)
@@ -75,7 +76,7 @@ class KaioSplashScreen(QWidget):
         pal = get_theme_manager().palette
         t = QLabel(
             f"<span style='font-size:24px;font-weight:700;color:{pal.text_primary};'>Kaio</span>"
-            f"<span style='font-size:24px;font-weight:600;color:{pal.indigo if not pal.is_dark else pal.accent_end};'>Scale</span>"
+            f"<span style='font-size:24px;font-weight:600;color:{pal.accent};'>Scale</span>"
         )
         t.setAlignment(Qt.AlignCenter)
         cl.addWidget(t)

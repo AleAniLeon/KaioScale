@@ -22,10 +22,13 @@ from PySide6.QtGui import QFontMetricsF, QImage, QPainter
 from PySide6.QtWidgets import QApplication, QTableWidget, QPushButton, QLabel
 
 from src.ui.design_tokens import (
+    COLOR_THEMES,
     RADIUS_CARD,
     RADIUS_CONTAINER,
     RADIUS_INNER_TILE,
+    blend_over,
     concentric_radius,
+    contrast_ratio,
     get_theme_manager,
     hairline_width,
     load_app_fonts,
@@ -89,6 +92,22 @@ def test_concentric_radii_and_device_hairlines():
         for edge in (sr.left(), sr.top(), sr.right(), sr.bottom()):
             frac = (edge * dpr) % 1.0
             assert abs(frac - 0.5) < 1e-3, f"Unsnapped hairline edge {edge} at dpr={dpr} (frac={frac})"
+
+
+def test_wcag_aa_contrast_all_three_themes():
+    """Verify WCAG AA contrast (>= 4.5:1) across Pietra & Salvia, Oceano, and Grafite (Light & Dark)."""
+    assert set(COLOR_THEMES.keys()) == {"stone_sage", "ocean", "graphite"}
+    for tid, (light_p, dark_p) in COLOR_THEMES.items():
+        for pal in (light_p, dark_p):
+            card_eff = blend_over(pal.glass_fill_bottom, pal.bg_canvas)
+            cr_pri = contrast_ratio(pal.text_primary, card_eff)
+            cr_sec = contrast_ratio(pal.text_secondary, card_eff)
+            cr_mut = contrast_ratio(pal.text_muted, card_eff)
+            cr_btn = contrast_ratio(pal.text_on_accent, pal.accent_start)
+            assert cr_pri >= 7.0, f"{tid}/{pal.name} text_primary contrast {cr_pri:.2f} < 7.0"
+            assert cr_sec >= 4.5, f"{tid}/{pal.name} text_secondary contrast {cr_sec:.2f} < 4.5"
+            assert cr_mut >= 4.5, f"{tid}/{pal.name} text_muted contrast {cr_mut:.2f} < 4.5"
+            assert cr_btn >= 4.5, f"{tid}/{pal.name} button text contrast {cr_btn:.2f} < 4.5"
 
 
 def test_optical_centering_within_1px_on_primitives():

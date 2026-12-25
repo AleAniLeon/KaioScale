@@ -378,14 +378,16 @@ class KaioScaleMainWindow(QMainWindow):
         if (tm.palette.is_dark and new_mode == "dark") or (not tm.palette.is_dark and new_mode == "light"):
             return
         tm.set_mode(new_mode)
+        pal = tm.palette
         self.toasts.show_toast(
-            f"Tema {'Scuro Vetro' if new_mode == 'dark' else 'Chiaro Pastello'} attivato",
+            f"Tema {pal.theme_label} ({'Scuro' if pal.is_dark else 'Chiaro'}) attivato",
             kind="info",
             duration_ms=1900,
         )
 
     def _apply_window_theme(self, pal):
         apply_window_backdrop(self, is_dark=pal.is_dark, transient=False)
+        self.setWindowIcon(render_logo_icon("dark" if pal.is_dark else "light", palette=pal))
         self.theme_switch.set_current_index(1 if pal.is_dark else 0, animate=False, emit_signal=False)
         self.btn_quick_run_top.setIcon(svg_icon("play", "#FFFFFF", 14))
         self.btn_env_top.setIcon(svg_icon("cpu", pal.indigo, 15))

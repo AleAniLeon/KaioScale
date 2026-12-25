@@ -352,9 +352,11 @@ class TabPropeller(QWidget):
                 f'{p_ex:.2f}"',
                 f"{float(s.get('t_te_mm', 0.0)):.2f}",
             ]
+            from src.ui.design_tokens import parse_color as _pc
+            _ac = _pc(pal.accent)
             for c, txt in enumerate(vals):
                 fg = pal.accent if is_07 else (pal.text_primary if c in (0, 2) else pal.text_secondary)
-                bg = (244, 143, 34, 28) if is_07 else None
+                bg = (_ac.red(), _ac.green(), _ac.blue(), 26) if is_07 else None
                 self.tbl_sections.setItem(r, c, make_table_item(txt, fg_hex=fg, bg_rgba=bg, bold=is_07 or (c == 0)))
 
         self.viewer_3d.set_mesh(prop_data.get("aligned_tris_mm", prop_data.get("preview_tris_mm")), label=nm)
