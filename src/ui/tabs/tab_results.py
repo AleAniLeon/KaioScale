@@ -74,13 +74,14 @@ class TabResults(QWidget):
         hero_row.setSpacing(10)
         self._kpis: dict[str, AnimatedKpiTile] = {}
         specs = [
-            ("lap", "Tempo Giro (1171 m)", "bolt", "accent"),
-            ("vmax", "Vmax Rettilineo", "gauge", "indigo"),
-            ("launch_lift", "0–120 km/h (Con Lift)", "play", "success"),
-            ("launch_nolift", "0–120 (Lift Fisso)", "water", "warning"),
+            ("lap", "Tempo Giro (1171 m)", "bolt", "accent", "Tempo stimato sul giro completo del circuito gara UIM da 1171 m."),
+            ("vmax", "Vmax Rettilineo", "gauge", "indigo", "Velocità massima raggiunta a fine rettilineo (km/h)."),
+            ("launch_lift", "0–120 km/h (Con Lift)", "play", "success", "Tempo da fermo a 120 km/h sfruttando il pedale lift (-4.5 cm)."),
+            ("launch_nolift", "0–120 (Lift Fisso)", "water", "warning", "Tempo da fermo a 120 km/h mantenendo l'elica fissa a mezza immersione."),
         ]
-        for k, title, ic, role in specs:
+        for k, title, ic, role, tip in specs:
             tile = AnimatedKpiTile(title, icon_name=ic, accent_role=role)
+            tile.setToolTip(tip)
             self._kpis[k] = tile
             hero_row.addWidget(tile, 2)
 
@@ -90,7 +91,9 @@ class TabResults(QWidget):
         gl.setContentsMargins(12, 8, 12, 8)
         gl.setSpacing(8)
         self.gauge_eta = ArcGaugeWidget("η 128", unit="%", min_val=0.0, max_val=50.0, variant="gradient", size=104, stroke=9.0)
+        self.gauge_eta.setToolTip("Rendimento propulsivo VOF a 128 km/h: quota di potenza convertita in spinta utile.")
         self.gauge_rpm = ArcGaugeWidget("Regime", unit="k", min_val=11.0, max_val=15.0, variant="indigo", size=104, stroke=9.0)
+        self.gauge_rpm.setToolTip("Giri motore raggiunti alla velocità massima (finestra ottimale 125cc 2T: 13.950–14.100 rpm).")
         gl.addWidget(self.gauge_eta)
         gl.addWidget(self.gauge_rpm)
         hero_row.addWidget(gauge_card, 3)

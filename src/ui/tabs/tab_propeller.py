@@ -202,18 +202,19 @@ class TabPropeller(QWidget):
         kv_grid.setSpacing(8)
         self._kv_tiles: dict[str, AnimatedKpiTile] = {}
         kv_defs = [
-            ("diam", "Diametro D", "ruler", "accent", 0, 0),
-            ("ear", "EAR Area", "water", "cyan", 0, 1),
-            ("p_chord", "Passo 0.7R", "propeller", "accent", 1, 0),
-            ("p_exit", "Passo Cup", "bolt", "indigo", 1, 1),
-            ("p_entry", "Ingresso 0.7R", "sliders", "indigo", 2, 0),
-            ("rake", "Rake Uscita", "gauge", "warning", 2, 1),
-            ("t_te", "Spessore TE", "cube", "cyan", 3, 0),
-            ("hub_bore", "Mozzo CFD", "shield", "success", 3, 1),
+            ("diam", "Diametro D", "ruler", "accent", 0, 0, "Diametro esterno complessivo dell'elica in millimetri."),
+            ("ear", "EAR Area", "water", "cyan", 0, 1, "Expanded Area Ratio: rapporto tra area delle pale e area del disco spazzato."),
+            ("p_chord", "Passo 0.7R", "propeller", "accent", 1, 0, "Passo geometrico misurato al 70% del raggio: avanzamento teorico per giro in pollici."),
+            ("p_exit", "Passo Cup", "bolt", "indigo", 1, 1, "Passo effettivo sul bordo d'uscita (cup): determina il carico e la spinta in allungo."),
+            ("p_entry", "Ingresso 0.7R", "sliders", "indigo", 2, 0, "Passo sul bordo d'attacco al 70% del raggio: influisce su penetrazione e accelerazione."),
+            ("rake", "Rake Uscita", "gauge", "warning", 2, 1, "Inclinazione longitudinale delle pale: aiuta a sollevare la prua della barca."),
+            ("t_te", "Spessore TE", "cube", "cyan", 3, 0, "Spessore del bordo d'uscita (Trailing Edge): incide su resistenza e robustezza."),
+            ("hub_bore", "Mozzo CFD", "shield", "success", 3, 1, "Foro interno del mozzo (sempre tappato automaticamente per la simulazione CFD)."),
         ]
         inner_r = int(concentric_radius(RADIUS_CARD, 8))
-        for k, label, ic, role, rr, cc in kv_defs:
+        for k, label, ic, role, rr, cc, tip in kv_defs:
             tile = AnimatedKpiTile(label, icon_name=ic, accent_role=role, radius=inner_r)
+            tile.setToolTip(tip)
             tile.layout().setContentsMargins(12, 8, 12, 8)
             tile.layout().setSpacing(2)
             tile.lbl_value.setStyleSheet("font-size: 15px; font-weight: 700;")

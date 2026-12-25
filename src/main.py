@@ -62,7 +62,7 @@ def _run_smoke_test(log) -> int:
     from src.geometry.stl_export import export_aligned_stl
 
     app = QApplication.instance() or QApplication(sys.argv)
-    _init_theme_for_app(app)
+    tm = _init_theme_for_app(app)
 
     win = KaioScaleMainWindow(lang="it", autoload_default=True)
     win._load_all_3_examples_into_comparison()
@@ -120,7 +120,7 @@ def main() -> int:
     app.setApplicationName("KaioScale")
     from src.ui.logo import render_logo_icon
     app.setWindowIcon(render_logo_icon("light"))
-    _init_theme_for_app(app)
+    tm = _init_theme_for_app(app)
 
     # Verify offline license + EULA on startup
     lic = load_license_state()
@@ -144,6 +144,16 @@ def main() -> int:
         app.processEvents()
         splash.close()
     win.show()
+
+    # First-launch Easy vs Pro welcome sheet (only on interactive desktop launch)
+    if os.environ.get("QT_QPA_PLATFORM") != "offscreen" and not tm.welcome_shown:
+        from src.ui.widgets.welcome_dialog import WelcomeModeDialog
+        wdlg = WelcomeModeDialog(parent=win)
+        if wdlg.exec() == WelcomeModeDialog.Accepted:
+            win.set_ui_mode(wdlg.chosen_mode, animate=False)
+        else:
+            tm.mark_welcome_shown()
+
     return app.exec()
 
 

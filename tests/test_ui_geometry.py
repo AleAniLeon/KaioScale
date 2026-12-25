@@ -140,6 +140,69 @@ def test_liquid_glass_sliders_popover_and_quality():
         tm.set_quality(orig[3], persist=False)
 
 
+def test_easy_and_pro_mode_numerical_parity_and_pro_preservation():
+    """
+    Fase 5 verification:
+      - Easy & Pro produce IDENTICAL numbers on identical inputs
+      - Switching to Easy or running Easy scenarios NEVER overwrites Pro custom parameters
+      - Customizing Pro shows 'Parametri personalizzati' banner in Easy
+      - WelcomeModeDialog initializes cleanly
+    """
+    from src.ui.widgets.welcome_dialog import WelcomeModeDialog
+
+    app = QApplication.instance() or QApplication([])
+    tm = get_theme_manager()
+    tm.set_reduce_motion(True)
+    orig_mode = tm.ui_mode
+
+    win = KaioScaleMainWindow(lang="it", autoload_default=True)
+    win.resize(1380, 880)
+    win._load_all_3_examples_into_comparison()
+    win.set_ui_mode("pro", animate=False)
+    app.processEvents()
+
+    # Record Pro reference numbers
+    win._run_fast_physics(switch_tab=False)
+    pro_res = dict(win._last_sim_results)
+
+    # Switch to Easy and run 'race_standard' -> MUST match Pro to exact float equality!
+    win.set_ui_mode("easy", animate=False)
+    assert win.easy_view.custom_banner.isVisible() is False
+    win._run_easy_scenario("race_standard")
+    easy_res = dict(win._last_sim_results)
+
+    assert easy_res["lap"]["lap_time_s"] == pro_res["lap"]["lap_time_s"]
+    assert easy_res["lap"]["vmax_kmh"] == pro_res["lap"]["vmax_kmh"]
+    assert easy_res["pull_lift"]["t_0_120_s"] == pro_res["pull_lift"]["t_0_120_s"]
+    assert easy_res["cfd_points"]["A_highJ"]["Fz_N"] == pro_res["cfd_points"]["A_highJ"]["Fz_N"]
+    assert easy_res["cfd_points"]["A_highJ"]["eta_pct"] == pro_res["cfd_points"]["A_highJ"]["eta_pct"]
+
+    # Customize mass in Pro -> Easy must display custom badge & NEVER overwrite Pro settings!
+    win.set_ui_mode("pro", animate=False)
+    win.tab_params.spn_mass.setValue(215.0)
+    win.tab_params.chk_lift.setChecked(True)
+    app.processEvents()
+    win.set_ui_mode("easy", animate=False)
+    win.show()
+    app.processEvents()
+    assert win.easy_view.custom_banner.isHidden() is False
+    win._run_easy_scenario("straight_fast")
+    assert win.tab_params.spn_mass.value() == 215.0
+    assert win.tab_params.chk_lift.isChecked() is True
+
+    # Clicking 'Mostra dettagli (Pro)' returns to Pro Tab 4 on same prop
+    win._open_pro_details_from_easy()
+    assert win._mode_stack.currentIndex() == 0
+    assert win.tabs.currentIndex() == 3
+
+    wd = WelcomeModeDialog()
+    assert wd.chosen_mode in ("easy", "pro")
+    wd.close()
+
+    tm.set_ui_mode(orig_mode)
+    win.close()
+
+
 def test_optical_centering_within_1px_on_primitives():
     app = QApplication.instance() or QApplication([])
     load_app_fonts()
