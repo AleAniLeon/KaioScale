@@ -72,6 +72,7 @@ from .widgets.env_wizard import EnvironmentWizardDialog
 from .widgets.license_dialog import LicenseDialog
 from .widgets.update_dialog import UpdateDialog
 from .widgets.settings_dialog import SettingsDialog
+from .widgets.glass_popover import GlassQuickPopover
 
 log = logging.getLogger("kaioscale")
 
@@ -286,9 +287,15 @@ class KaioScaleMainWindow(QMainWindow):
         self.btn_upd_top.setToolTip("Controlla aggiornamenti OTA firmati su GitHub Releases.")
         self.btn_upd_top.clicked.connect(lambda: self._check_updates(silent=False))
 
+        self.btn_glass_top = GlassButton("")
+        self.btn_glass_top.setFixedSize(36, 36)
+        self.btn_glass_top.setToolTip("Controllo rapido Liquid Glass (Trasparenza, Sfocatura, Effetti)")
+        self._glass_popover: GlassQuickPopover | None = None
+        self.btn_glass_top.clicked.connect(self._toggle_glass_popover)
+
         self.btn_settings_top = GlassButton("")
         self.btn_settings_top.setFixedSize(36, 36)
-        self.btn_settings_top.setToolTip("Impostazioni, Riduci movimento e Informazioni (Ctrl+,)")
+        self.btn_settings_top.setToolTip("Impostazioni, Temi Colore e Riduci movimento (Ctrl+,)")
         self.btn_settings_top.clicked.connect(self._open_settings_dialog)
 
         self.btn_lic_top = GlassButton("Licenza")
@@ -298,6 +305,7 @@ class KaioScaleMainWindow(QMainWindow):
         hl.addWidget(self.btn_quick_run_top)
         hl.addWidget(self.btn_env_top)
         hl.addWidget(self.theme_switch)
+        hl.addWidget(self.btn_glass_top)
         hl.addWidget(self.btn_upd_top)
         hl.addWidget(self.btn_settings_top)
         hl.addWidget(self.btn_lic_top)
@@ -391,12 +399,15 @@ class KaioScaleMainWindow(QMainWindow):
         self.theme_switch.set_current_index(1 if pal.is_dark else 0, animate=False, emit_signal=False)
         self.btn_quick_run_top.setIcon(svg_icon("play", "#FFFFFF", 14))
         self.btn_env_top.setIcon(svg_icon("cpu", pal.indigo, 15))
+        self.btn_glass_top.setIcon(svg_icon("water", pal.accent, 16))
         self.btn_settings_top.setIcon(svg_icon("settings", pal.text_primary, 16))
-        self.btn_settings_top.setStyleSheet(
+        round_style = (
             f"QPushButton {{ background-color: {pal.bg_control}; border: 1px solid {pal.border_card}; "
             f"border-radius: 18px; padding: 0px; }}"
             f"QPushButton:hover {{ background-color: {pal.bg_control_hover}; }}"
         )
+        self.btn_glass_top.setStyleSheet(round_style)
+        self.btn_settings_top.setStyleSheet(round_style)
         if self._prop_data is not None and self._last_sim_results is not None:
             self.tab_res.display_results(self._prop_data, self._last_sim_results)
         if self._comparison_items:
@@ -902,6 +913,14 @@ class KaioScaleMainWindow(QMainWindow):
         dlg = EnvironmentWizardDialog(self, lang=self.lang)
         dlg.exec()
         self._refresh_env_badge()
+
+    def _toggle_glass_popover(self):
+        if self._glass_popover is None:
+            self._glass_popover = GlassQuickPopover(self)
+        if self._glass_popover.isVisible():
+            self._glass_popover.hide()
+        else:
+            self._glass_popover.popup_below(self.btn_glass_top)
 
     def _open_settings_dialog(self):
         dlg = SettingsDialog(self)

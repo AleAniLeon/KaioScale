@@ -233,10 +233,18 @@ class TabResults(QWidget):
         self.gauge_rpm.set_value(rpm_v / 1000.0, "{:.2f}", "k", subtext="RPM Vmax")
 
         diag = sim_results.get("diagnosis_it" if self.lang == "it" else "diagnosis_en", {})
-        b_col = diag.get("badge_color", pal.accent)
+        status_code = str(diag.get("status_code", "—")).upper()
+        status_color_map = {
+            "BILANCIATA": pal.success,
+            "OTTIMALE": pal.success,
+            "SCARICA": pal.warning,
+            "CARICA": pal.warning,
+            "CRITICA": pal.error,
+        }
+        b_col = status_color_map.get(status_code, pal.accent)
         self.diag_card.set_accent_border(b_col)
         self.lbl_diag_head.setText(
-            f"<span style='color:{b_col}'>[{diag.get('status_code', '—')}]</span> {diag.get('headline', '')}"
+            f"<span style='color:{b_col}'>[{status_code}]</span> {diag.get('headline', '')}"
         )
         lines = [f"• {b}" for b in diag.get("bullets", [])] + [
             f"<b style='color:{pal.indigo}'>→ {r}</b>" for r in diag.get("recommendations", [])

@@ -110,6 +110,36 @@ def test_wcag_aa_contrast_all_three_themes():
             assert cr_btn >= 4.5, f"{tid}/{pal.name} button text contrast {cr_btn:.2f} < 4.5"
 
 
+def test_liquid_glass_sliders_popover_and_quality():
+    from src.ui.widgets.glass_popover import GlassQuickPopover
+
+    app = QApplication.instance() or QApplication([])
+    tm = get_theme_manager()
+    tm.set_reduce_motion(True)
+    orig = (tm.transparency, tm.blur_amount, tm.fx_intensity, tm.quality)
+    try:
+        pop = GlassQuickPopover()
+        for val in (0, 50, 100):
+            tm.set_transparency(val, persist=False)
+            assert tm.transparency == val
+            assert pop.sld_trans.value() == val
+        tm.set_blur_amount(80, persist=False)
+        tm.set_fx_intensity(90, persist=False)
+        tm.set_quality("medium", persist=False)
+        assert tm.effective_quality == "medium"
+        tm.reset_glass_defaults()
+        assert tm.transparency == tm.DEFAULT_TRANSPARENCY
+        assert tm.blur_amount == tm.DEFAULT_BLUR
+        assert tm.fx_intensity == tm.DEFAULT_FX_INTENSITY
+        assert tm.quality == tm.DEFAULT_QUALITY
+        pop.close()
+    finally:
+        tm.set_transparency(orig[0], persist=False)
+        tm.set_blur_amount(orig[1], persist=False)
+        tm.set_fx_intensity(orig[2], persist=False)
+        tm.set_quality(orig[3], persist=False)
+
+
 def test_optical_centering_within_1px_on_primitives():
     app = QApplication.instance() or QApplication([])
     load_app_fonts()
