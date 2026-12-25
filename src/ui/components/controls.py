@@ -36,6 +36,7 @@ from PySide6.QtGui import (
     QLinearGradient,
     QConicalGradient,
     QFont,
+    QFontMetricsF,
 )
 from PySide6.QtWidgets import (
     QWidget,
@@ -61,6 +62,10 @@ from src.ui.design_tokens import (
     TYPE_MICRO,
     TYPE_TITLE,
     RADIUS_CARD,
+    RADIUS_INNER_TILE,
+    hairline_width,
+    snap_hairline_rect,
+    optical_baseline_y,
 )
 from src.ui.glass_engine import FrostedGlassCard, GlassInnerContainer, paint_frosted_surface
 from src.ui.components.icons import svg_pixmap, svg_icon
@@ -76,14 +81,14 @@ def apply_soft_shadow(widget: QWidget, blur: int = 24, y_offset: int = 6, alpha:
 
 
 class IconBadge(QWidget):
-    """Floating circular white/glass icon badge matching the smart-home card headers."""
+    """Floating circular white/glass icon badge with exact geometric optical centering."""
 
     def __init__(self, icon_name: str, accent_role: str = "accent", size: int = 36, parent=None):
         super().__init__(parent)
         self._icon_name = icon_name
         self._accent_role = accent_role
-        self.setFixedSize(size + 4, size + 6)
-        self._d = size
+        self.setFixedSize(size + 6, size + 6)
+        self._d = float(size)
         get_theme_manager().theme_changed.connect(lambda _p: self.update())
 
     def set_icon(self, icon_name: str, accent_role: str | None = None):
@@ -97,18 +102,19 @@ class IconBadge(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
         p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        dpr = float(self.devicePixelRatioF())
         cx = self.width() * 0.5
-        cy = self._d * 0.5 + 1.0
+        cy = self.height() * 0.5
         r = self._d * 0.5
         rect = QRectF(cx - r, cy - r, self._d, self._d)
 
-        # Soft elevation shadow
+        # Soft elevation shadow (stays completely inside reserved 3px border -> zero clipping)
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(40, 48, 84, 24 if not pal.is_dark else 75))
-        p.drawEllipse(rect.translated(0, 3.0))
+        p.setBrush(QColor(40, 48, 84, 22 if not pal.is_dark else 70))
+        p.drawEllipse(rect.translated(0.0, 2.0))
 
-        # Crisp white (light) / elevated slate (dark) badge disk
-        p.setPen(QPen(parse_color(pal.glass_border), 1.0))
+        # Crisp device-pixel hairline badge disk
+        p.setPen(QPen(parse_color(pal.glass_border), hairline_width(dpr)))
         p.setBrush(QColor("#FFFFFF") if not pal.is_dark else QColor("#2B304A"))
         p.drawEllipse(rect)
 
@@ -122,7 +128,7 @@ class IconBadge(QWidget):
             "primary": pal.text_primary,
         }
         col = col_map.get(self._accent_role, pal.accent)
-        ic_sz = int(self._d * 0.52)
+        ic_sz = max(12, int(round(self._d * 0.52)))
         pm = svg_pixmap(self._icon_name, col, ic_sz)
         lw = pm.width() / pm.devicePixelRatio()
         lh = pm.height() / pm.devicePixelRatio()
@@ -230,7 +236,14 @@ class GlassSwitch(QCheckBox):
         if self.text():
             p.setPen(parse_color(pal.text_primary if self.isEnabled() else pal.text_disabled))
             p.setFont(self.font())
-            p.drawText(QRectF(tw + 11.0, 0.0, self.width() - tw - 12.0, self.height()), Qt.AlignVCenter | Qt.AlignLeft, self.text())
+            fm = QFontMetricsF(self.font())
+            txt_rect = QRectF(tw + 11.0, 0.0, max(10.0, self.width() - tw - 12.0), float(self.height()))
+            raw = self.text()
+            elided = fm.elidedText(raw, Qt.ElideRight, txt_rect.width())
+            if elided != raw and not self.toolTip():
+                self.setToolTip(raw)
+            by = optical_baseline_y(txt_rect, fm, elided)
+            p.drawText(QPointF(txt_rect.left(), by), elided)
         p.end()
 
 
@@ -291,8 +304,8 @@ class GlassButton(QPushButton):
         self._lift_anim.start()
 
     def enterEvent(self, event):
-        if self.isEnabled():
-            self._animate_lift(-1.8)
+        if self.isEnabled() and not get_theme_manager().reduce_motion:
+            self._animate_lift(-1.5)
         super().enterEvent(event)
 
     def leaveEvent(self, event):
@@ -323,7 +336,10 @@ class GlassButton(QPushButton):
             p.scale(self._scale, self._scale)
             p.translate(-cx, -cy)
 
-        rect = QRectF(1.0, 2.0, w - 2.0, h - 4.0)
+        dpr = float(self.devicePixelRatioF())
+        hl_w = hairline_width(dpr)
+        rect = QRectF(1.0, 2.5, w - 2.0, h - 5.0)
+        hl_rect = snap_hairline_rect(rect, dpr)
         rad = rect.height() * 0.5
         hovered = self.underMouse() and self.isEnabled()
         pressed = self.isDown() and self.isEnabled()
@@ -335,72 +351,85 @@ class GlassButton(QPushButton):
                 p.drawRoundedRect(rect, rad, rad)
                 fg = parse_color(pal.text_disabled)
             else:
-                # Warm soft glow shadow under gradient pill
+                sh_col = parse_color(pal.accent)
+                sh_col.setAlpha(62 if hovered else 38)
                 p.setPen(Qt.NoPen)
-                sh_a = 68 if hovered else 42
-                p.setBrush(QColor(243, 130, 30, sh_a))
-                p.drawRoundedRect(rect.translated(0, 3.0 if hovered else 2.0), rad, rad)
+                p.setBrush(sh_col)
+                p.drawRoundedRect(rect.translated(0, 2.0 if hovered else 1.5), rad, rad)
                 grad = QLinearGradient(rect.left(), 0, rect.right(), 0)
                 c0 = parse_color(pal.accent_pressed if pressed else (pal.accent_hover if hovered else pal.accent_start))
                 c1 = parse_color(pal.accent_end)
                 grad.setColorAt(0.0, c0)
                 grad.setColorAt(1.0, c1)
-                p.setPen(QPen(QColor(255, 255, 255, 75), 1.0))
+                p.setPen(QPen(QColor(255, 255, 255, 78), hl_w))
                 p.setBrush(QBrush(grad))
-                p.drawRoundedRect(rect, rad, rad)
-                fg = QColor("#FFFFFF")
+                p.drawRoundedRect(hl_rect, rad, rad)
+                fg = parse_color(pal.text_on_accent)
         elif obj == "IndigoBtn":
+            sh_col = parse_color(pal.indigo)
+            sh_col.setAlpha(54 if hovered else 32)
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(91, 84, 232, 58 if hovered else 36))
-            p.drawRoundedRect(rect.translated(0, 2.5), rad, rad)
+            p.setBrush(sh_col)
+            p.drawRoundedRect(rect.translated(0, 2.0), rad, rad)
             grad = QLinearGradient(rect.left(), 0, rect.right(), 0)
             grad.setColorAt(0.0, parse_color(pal.indigo))
             grad.setColorAt(1.0, parse_color(pal.indigo_end))
-            p.setPen(QPen(QColor(255, 255, 255, 65), 1.0))
+            p.setPen(QPen(QColor(255, 255, 255, 65), hl_w))
             p.setBrush(QBrush(grad))
-            p.drawRoundedRect(rect, rad, rad)
-            fg = QColor("#FFFFFF")
+            p.drawRoundedRect(hl_rect, rad, rad)
+            fg = parse_color(pal.text_on_accent)
         elif obj == "DangerBtn":
             bg = parse_color(pal.error if hovered else pal.error_soft)
-            p.setPen(QPen(parse_color(pal.error), 1.0))
+            p.setPen(QPen(parse_color(pal.error), hl_w))
             p.setBrush(bg)
-            p.drawRoundedRect(rect, rad, rad)
+            p.drawRoundedRect(hl_rect, rad, rad)
             fg = QColor("#FFFFFF") if hovered else parse_color(pal.error)
         elif obj == "GhostBtn":
             if hovered:
-                p.setPen(QPen(parse_color(pal.glass_border), 1.0))
+                p.setPen(QPen(parse_color(pal.glass_border), hl_w))
                 p.setBrush(parse_color(pal.bg_control))
-                p.drawRoundedRect(rect, rad, rad)
+                p.drawRoundedRect(hl_rect, rad, rad)
             fg = parse_color(pal.text_primary if hovered else pal.text_secondary)
         else:
-            # Frosted white/dark glass pill button
             if self.isEnabled():
                 p.setPen(Qt.NoPen)
-                p.setBrush(QColor(40, 48, 84, (24 if hovered else 14) if not pal.is_dark else 58))
-                p.drawRoundedRect(rect.translated(0, 2.0), rad, rad)
+                p.setBrush(QColor(40, 48, 84, (22 if hovered else 12) if not pal.is_dark else 52))
+                p.drawRoundedRect(rect.translated(0, 1.5), rad, rad)
             bg = parse_color(pal.bg_control_hover if hovered else (pal.bg_control if self.isEnabled() else pal.bg_control_disabled))
             bcol = parse_color(pal.border_focus if self.hasFocus() else pal.glass_border)
-            p.setPen(QPen(bcol, 1.1))
+            p.setPen(QPen(bcol, max(1.5, hl_w * 2.0) if self.hasFocus() else hl_w))
             p.setBrush(bg)
-            p.drawRoundedRect(rect, rad, rad)
+            p.drawRoundedRect(hl_rect, rad, rad)
             fg = parse_color(pal.text_primary if self.isEnabled() else pal.text_disabled)
 
-        # Draw centered icon + label
+        # Draw optically centered unified [icon + gap + text] group with automatic ellipsis + tooltip
         p.setFont(self.font())
         p.setPen(fg)
-        txt = self.text().replace("&&", "&")
+        fm = QFontMetricsF(self.font())
+        raw_txt = self.text().replace("&&", "&")
         has_icon = not self.icon().isNull()
-        ic_sz = 15
-        gap = 7 if (has_icon and txt) else 0
-        tw = p.fontMetrics().horizontalAdvance(txt) if txt else 0
-        total_w = (ic_sz if has_icon else 0) + gap + tw
+        ic_sz = 15.0 if raw_txt else min(18.0, rect.height() * 0.50)
+        gap = 7.0 if (has_icon and raw_txt) else 0.0
+        h_pad = 12.0 if raw_txt else 4.0
+        avail_txt_w = max(8.0, rect.width() - 2.0 * h_pad - (ic_sz + gap if has_icon else 0.0))
+        elided_txt = fm.elidedText(raw_txt, Qt.ElideRight, avail_txt_w) if raw_txt else ""
+        if elided_txt != raw_txt and raw_txt and not self.toolTip():
+            self.setToolTip(raw_txt)
+
+        tbr = fm.tightBoundingRect(elided_txt) if elided_txt else QRectF()
+        tw = tbr.width() if (elided_txt and tbr.width() > 0.0) else (fm.horizontalAdvance(elided_txt) if elided_txt else 0.0)
+        total_w = (ic_sz if has_icon else 0.0) + gap + tw
         x0 = rect.center().x() - total_w * 0.5
         if has_icon:
-            pm = self.icon().pixmap(ic_sz, ic_sz)
-            p.drawPixmap(int(x0), int(rect.center().y() - ic_sz * 0.5), ic_sz, ic_sz, pm)
+            pm = self.icon().pixmap(QSize(int(round(ic_sz)), int(round(ic_sz))), dpr)
+            lw = pm.width() / max(1.0, pm.devicePixelRatio())
+            lh = pm.height() / max(1.0, pm.devicePixelRatio())
+            p.drawPixmap(QPointF(x0 + (ic_sz - lw) * 0.5, rect.center().y() - lh * 0.5), pm)
             x0 += ic_sz + gap
-        if txt:
-            p.drawText(QRectF(x0, rect.top(), tw + 4.0, rect.height()), Qt.AlignVCenter | Qt.AlignLeft, txt)
+        if elided_txt:
+            by = optical_baseline_y(rect, fm, elided_txt)
+            x_draw = x0 - (tbr.left() if tbr.width() > 0.0 else 0.0)
+            p.drawText(QPointF(x_draw, by), elided_txt)
         p.end()
 
 
@@ -460,6 +489,7 @@ class PillSegmentedControl(QWidget):
         idx = len(self._buttons)
         btn = QPushButton(label)
         btn.setFlat(True)
+        btn.setFixedHeight(max(24, self.height() - 8))
         btn.setCursor(Qt.PointingHandCursor)
         btn.setFocusPolicy(Qt.StrongFocus)
         btn.clicked.connect(lambda _c=False, i=idx: self.set_current_index(i))
@@ -528,8 +558,8 @@ class PillSegmentedControl(QWidget):
                 fg = pal.text_secondary
                 ic_col = pal.text_muted
             btn.setStyleSheet(
-                f"QPushButton {{ background: transparent; border: none; border-radius: 16px; "
-                f"padding: 4px 14px; font-weight: {700 if active else 600}; font-size: 12px; color: {fg}; }}"
+                f"QPushButton {{ background: transparent; border: none; border-radius: {(self.height() - 8) // 2}px; "
+                f"padding: 0px 14px; font-weight: {700 if active else 600}; font-size: 12px; color: {fg}; }}"
                 f"QPushButton:hover {{ color: {fg if active else pal.text_primary}; }}"
             )
             ic = self._icon_names[i]
@@ -651,17 +681,47 @@ class ArcGaugeWidget(QWidget):
             span = int(-360.0 * frac * 16.0)
             p.drawArc(rect, 90 * 16, span)
 
-        # Center bold tabular readout + subtle caption
+        # Center bold tabular readout + subtle caption optically centered as one unified block!
         val_txt = f"{self._fmt.format(self._val)}{self._unit}"
-        p.setPen(parse_color(pal.text_primary))
         fs = 16 if self.width() >= 120 else 12
-        p.setFont(make_tabular_font(fs, QFont.Bold))
-        p.drawText(rect.adjusted(4, -10, -4, -4), Qt.AlignCenter, val_txt)
+        f_val = make_tabular_font(fs, QFont.Bold)
+        fm_val = QFontMetricsF(f_val)
+        tb_val = fm_val.tightBoundingRect(val_txt)
+
+        cx = rect.center().x()
+        cy = rect.center().y()
 
         if self._subtext:
+            f_sub = make_tabular_font(8 if self.width() >= 120 else 7, QFont.DemiBold)
+            fm_sub = QFontMetricsF(f_sub)
+            max_sub_w = max(24.0, rect.width() - self._stroke * 1.4 - 10.0)
+            sub_el = fm_sub.elidedText(self._subtext, Qt.ElideRight, max_sub_w)
+            tb_sub = fm_sub.tightBoundingRect(sub_el)
+            gap = 5.0 if self.width() >= 110 else 3.5
+            total_h = tb_val.height() + gap + tb_sub.height()
+            top_y = cy - total_h * 0.5
+
+            val_baseline = top_y - tb_val.top()
+            sub_baseline = top_y + tb_val.height() + gap - tb_sub.top()
+
+            p.setPen(parse_color(pal.text_primary))
+            p.setFont(f_val)
+            vw = tb_val.width() if tb_val.width() > 0.0 else fm_val.horizontalAdvance(val_txt)
+            vx = cx - vw * 0.5 - (tb_val.left() if tb_val.width() > 0.0 else 0.0)
+            p.drawText(QPointF(vx, val_baseline), val_txt)
+
             p.setPen(parse_color(pal.text_muted))
-            p.setFont(make_tabular_font(8 if self.width() >= 120 else 7, QFont.DemiBold))
-            p.drawText(rect.adjusted(8, 22, -8, 0), Qt.AlignCenter, self._subtext)
+            p.setFont(f_sub)
+            sw = tb_sub.width() if tb_sub.width() > 0.0 else fm_sub.horizontalAdvance(sub_el)
+            sx = cx - sw * 0.5 - (tb_sub.left() if tb_sub.width() > 0.0 else 0.0)
+            p.drawText(QPointF(sx, sub_baseline), sub_el)
+        else:
+            p.setPen(parse_color(pal.text_primary))
+            p.setFont(f_val)
+            vw = tb_val.width() if tb_val.width() > 0.0 else fm_val.horizontalAdvance(val_txt)
+            vx = cx - vw * 0.5 - (tb_val.left() if tb_val.width() > 0.0 else 0.0)
+            by = optical_baseline_y(rect, fm_val, val_txt)
+            p.drawText(QPointF(vx, by), val_txt)
         p.end()
 
 
@@ -910,21 +970,31 @@ class AutoFadeScrollArea(QScrollArea):
 
 
 class AnimatedKpiTile(FrostedGlassCard):
-    """Frosted Bento KPI tile with optional IconBadge, large tabular count-up value & morphing."""
+    """Frosted Bento KPI tile with concentric radius, uniform 8-pt padding, and optical count-up."""
 
-    def __init__(self, label: str, icon_name: str = "", accent_role: str = "accent", parent=None):
-        super().__init__(accent=False, radius=24, elevated=True, parent=parent)
+    def __init__(
+        self,
+        label: str,
+        icon_name: str = "",
+        accent_role: str = "accent",
+        radius: int = RADIUS_CARD,
+        parent=None,
+    ):
+        super().__init__(accent=False, radius=radius, elevated=True, parent=parent)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(16, 14, 16, 14)
         lay.setSpacing(6)
 
         hdr = QHBoxLayout()
         hdr.setSpacing(8)
+        hdr.setAlignment(Qt.AlignVCenter)
         if icon_name:
             self._badge = IconBadge(icon_name, accent_role=accent_role, size=28)
-            hdr.addWidget(self._badge)
+            hdr.addWidget(self._badge, 0, Qt.AlignVCenter)
         self.lbl_title = QLabel(label)
         self.lbl_title.setObjectName("KpiLabel")
+        self.lbl_title.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.lbl_title.setToolTip(label)
         hdr.addWidget(self.lbl_title, 1)
         lay.addLayout(hdr)
 
@@ -1109,8 +1179,15 @@ class ProgressRing(QWidget):
             p.drawArc(rect, 90 * 16, span)
             p.setPen(parse_color(pal.text_primary))
             fs = 15 if self.width() >= 96 else 10
-            p.setFont(make_tabular_font(fs, QFont.Bold))
-            p.drawText(rect, Qt.AlignCenter, f"{int(round(self._value))}%")
+            f_pct = make_tabular_font(fs, QFont.Bold)
+            p.setFont(f_pct)
+            fm = QFontMetricsF(f_pct)
+            txt = f"{int(round(self._value))}%"
+            tbr = fm.tightBoundingRect(txt)
+            tw = tbr.width() if tbr.width() > 0.0 else fm.horizontalAdvance(txt)
+            tx = rect.center().x() - tw * 0.5 - (tbr.left() if tbr.width() > 0.0 else 0.0)
+            by = optical_baseline_y(rect, fm, txt)
+            p.drawText(QPointF(tx, by), txt)
         p.end()
 
 

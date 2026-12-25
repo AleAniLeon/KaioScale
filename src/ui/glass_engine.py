@@ -35,6 +35,8 @@ from src.ui.design_tokens import (
     RADIUS_CARD,
     RADIUS_CONTAINER,
     DRIFT_CYCLE_S,
+    hairline_width,
+    snap_hairline_rect,
 )
 
 
@@ -194,15 +196,15 @@ def paint_frosted_surface(
     p.save()
     p.setRenderHint(QPainter.Antialiasing, True)
 
-    # 1. Dual-layer soft shadow painted directly (zero FBO/OpenGL overhead)
+    # 1. Dual-layer soft shadow painted directly inside reserved margins (zero clipping!)
     if draw_shadow:
         sh_out = parse_color(pal.glass_shadow_outer)
         sh_in = parse_color(pal.glass_shadow_inner)
-        for dy, spread, col in ((10.0, 4.0, sh_out), (4.0, 1.5, sh_in)):
+        for dy, spread, col in ((4.5, 2.5, sh_out), (2.0, 1.0, sh_in)):
             p.setPen(Qt.NoPen)
             p.setBrush(col)
-            sr = rect.adjusted(-spread * 0.5, dy - spread * 0.3, spread * 0.5, dy + spread * 0.5)
-            p.drawRoundedRect(sr, radius + 2.0, radius + 2.0)
+            sr = rect.adjusted(-spread, dy - spread * 0.3, spread, dy + spread * 0.4)
+            p.drawRoundedRect(sr, radius + 1.5, radius + 1.5)
 
     clip_path = QPainterPath()
     clip_path.addRoundedRect(rect, radius, radius)
@@ -231,35 +233,38 @@ def paint_frosted_surface(
         c_shell = parse_color(pal.bg_shell_fill)
         p.fillRect(rect, c_shell)
 
-    # 4. Subtle top inner specular light (glass rim catchlight)
+    # 4. Subtle top inner specular light (uniform glass rim catchlight)
     inner_col = parse_color(pal.glass_inner_light)
-    top_hl = QLinearGradient(rect.left(), rect.top(), rect.left(), rect.top() + 26.0)
-    top_hl.setColorAt(0.0, QColor(inner_col.red(), inner_col.green(), inner_col.blue(), int(inner_col.alpha() * 0.42)))
+    top_hl = QLinearGradient(rect.left(), rect.top(), rect.left(), rect.top() + 24.0)
+    top_hl.setColorAt(0.0, QColor(inner_col.red(), inner_col.green(), inner_col.blue(), int(inner_col.alpha() * 0.38)))
     top_hl.setColorAt(1.0, QColor(inner_col.red(), inner_col.green(), inner_col.blue(), 0))
-    p.fillRect(QRectF(rect.left(), rect.top(), rect.width(), 26.0), QBrush(top_hl))
+    p.fillRect(QRectF(rect.left(), rect.top(), rect.width(), 24.0), QBrush(top_hl))
     p.restore()
 
-    # 5. Crisp 1px frosted rim border (+ cursor-tracking sheen when hovered)
+    # 5. True 1-physical-pixel device-aligned frosted rim border (zero jaggies at 125%/150% DPI!)
+    dpr = float(widget.devicePixelRatioF()) if hasattr(widget, "devicePixelRatioF") else 1.0
+    hl_rect = snap_hairline_rect(rect, dpr)
+    hl_w = hairline_width(dpr)
     bcol = border_override or parse_color(pal.glass_border)
     p.setBrush(Qt.NoBrush)
-    p.setPen(QPen(bcol, 1.15))
-    p.drawRoundedRect(rect.adjusted(0.6, 0.6, -0.6, -0.6), radius, radius)
+    p.setPen(QPen(bcol, hl_w))
+    p.drawRoundedRect(hl_rect, radius, radius)
 
     if hover_pos is not None:
         sheen = QRadialGradient(hover_pos, 140.0)
         sc = QColor(255, 255, 255, 190 if not pal.is_dark else 95)
         sheen.setColorAt(0.0, sc)
         sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
-        p.setPen(QPen(QBrush(sheen), 1.6))
-        p.drawRoundedRect(rect.adjusted(0.6, 0.6, -0.6, -0.6), radius, radius)
+        p.setPen(QPen(QBrush(sheen), max(1.25, hl_w * 1.5)))
+        p.drawRoundedRect(hl_rect, radius, radius)
 
     p.restore()
 
 
 class FrostedGlassCard(QFrame):
     """
-    Signature Frosted Glass Bento Card (radius 28px, 1px white border, top specular light,
-    two-layer diffused shadow painted directly — 100% OpenGL-safe, 60 fps!).
+    Signature Frosted Glass Bento Card (concentric radius, device-aligned 1px hairline border,
+    uniform top specular highlight, non-clipped dual-layer shadow — 100% OpenGL-safe, 60 fps!).
     """
 
     def __init__(
@@ -281,6 +286,9 @@ class FrostedGlassCard(QFrame):
         self.setMouseTracking(True)
         self.setObjectName("CardAccent" if accent else "Card")
 
+    def card_radius(self) -> float:
+        return self._radius
+
     def set_accent_border(self, color_hex: str | None):
         self._accent_border_hex = color_hex
         self.update()
@@ -298,8 +306,11 @@ class FrostedGlassCard(QFrame):
     def paintEvent(self, event):
         pal = get_theme_manager().palette
         p = QPainter(self)
-        margin = 6.0 if self._elevated else 1.0
-        r = QRectF(self.rect()).adjusted(margin, margin * 0.5, -margin, -margin * 1.4)
+        # Reserve symmetric horizontal margin & generous bottom margin so soft shadow NEVER clips!
+        if self._elevated:
+            r = QRectF(self.rect()).adjusted(5.0, 3.0, -5.0, -8.0)
+        else:
+            r = QRectF(self.rect()).adjusted(1.0, 1.0, -1.0, -1.0)
         border = None
         if self._accent_border_hex:
             c = parse_color(self._accent_border_hex)

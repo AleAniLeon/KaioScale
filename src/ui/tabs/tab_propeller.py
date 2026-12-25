@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QSplitter,
 )
 
-from src.ui.design_tokens import get_theme_manager
+from src.ui.design_tokens import get_theme_manager, RADIUS_CARD, concentric_radius
 from src.ui.theme import style_modern_table, make_table_item
 from src.ui.components import (
     FrostedGlassCard,
@@ -66,10 +66,10 @@ class TabPropeller(QWidget):
         # LEFT (HERO): Large Frosted Glass 3D Viewport Card
         # (Zero QGraphicsEffect on FrostedGlassCard -> 100% OpenGL-safe!)
         # =====================================================================
-        hero_card = FrostedGlassCard(radius=30, elevated=True)
+        hero_card = FrostedGlassCard(radius=RADIUS_CARD, elevated=True)
         hl = QVBoxLayout(hero_card)
-        hl.setContentsMargins(20, 18, 20, 16)
-        hl.setSpacing(10)
+        hl.setContentsMargins(16, 16, 16, 16)
+        hl.setSpacing(8)
 
         hero_hdr = QHBoxLayout()
         hero_hdr.setSpacing(10)
@@ -128,10 +128,10 @@ class TabPropeller(QWidget):
         right.setContentsMargins(2, 0, 8, 4)
 
         # Card 1: Load & Quick Actions
-        load_card = FrostedGlassCard(radius=28, elevated=True)
+        load_card = FrostedGlassCard(radius=RADIUS_CARD, elevated=True)
         lc = QVBoxLayout(load_card)
-        lc.setContentsMargins(18, 15, 18, 15)
-        lc.setSpacing(10)
+        lc.setContentsMargins(16, 16, 16, 16)
+        lc.setSpacing(8)
 
         l_hdr = QHBoxLayout()
         l_hdr.setSpacing(10)
@@ -183,11 +183,11 @@ class TabPropeller(QWidget):
         lc.addLayout(ex_row)
         right.addWidget(load_card)
 
-        # Card 2: Geometry Mini-Cards Bento Grid (with icons & count-up)
-        geo_wrap = FrostedGlassCard(radius=28, elevated=True)
+        # Card 2: Geometry Mini-Cards Bento Grid (concentric inner radius = 24 - 8 = 16)
+        geo_wrap = FrostedGlassCard(radius=RADIUS_CARD, elevated=True)
         gl = QVBoxLayout(geo_wrap)
-        gl.setContentsMargins(18, 14, 18, 16)
-        gl.setSpacing(10)
+        gl.setContentsMargins(16, 16, 16, 16)
+        gl.setSpacing(8)
 
         g_hdr = QHBoxLayout()
         g_hdr.setSpacing(10)
@@ -211,19 +211,21 @@ class TabPropeller(QWidget):
             ("t_te", "Spessore TE", "cube", "cyan", 3, 0),
             ("hub_bore", "Mozzo CFD", "shield", "success", 3, 1),
         ]
+        inner_r = int(concentric_radius(RADIUS_CARD, 8))
         for k, label, ic, role, rr, cc in kv_defs:
-            tile = AnimatedKpiTile(label, icon_name=ic, accent_role=role)
-            tile.layout().setContentsMargins(12, 10, 12, 10)
-            tile.lbl_value.setStyleSheet("font-size: 16px; font-weight: 700;")
+            tile = AnimatedKpiTile(label, icon_name=ic, accent_role=role, radius=inner_r)
+            tile.layout().setContentsMargins(12, 8, 12, 8)
+            tile.layout().setSpacing(2)
+            tile.lbl_value.setStyleSheet("font-size: 15px; font-weight: 700;")
             self._kv_tiles[k] = tile
             kv_grid.addWidget(tile, rr, cc)
         gl.addLayout(kv_grid)
         right.addWidget(geo_wrap)
 
         # Card 3: Expandable Radial Pitch & Chord Table
-        sec_card = FrostedGlassCard(radius=26, elevated=True)
+        sec_card = FrostedGlassCard(radius=RADIUS_CARD, elevated=True)
         sl = QVBoxLayout(sec_card)
-        sl.setContentsMargins(18, 12, 18, 14)
+        sl.setContentsMargins(16, 12, 16, 16)
         sl.setSpacing(8)
 
         shdr = QHBoxLayout()

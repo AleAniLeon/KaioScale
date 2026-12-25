@@ -84,8 +84,8 @@ class TabResults(QWidget):
             self._kpis[k] = tile
             hero_row.addWidget(tile, 2)
 
-        # Dual ArcGauge Glass Card (exact match to Smart-Home ring gauges!)
-        gauge_card = FrostedGlassCard(radius=26, elevated=True)
+        # Dual ArcGauge Glass Card (concentric radius 24px matching sibling KPI tiles!)
+        gauge_card = FrostedGlassCard(radius=24, elevated=True)
         gl = QHBoxLayout(gauge_card)
         gl.setContentsMargins(12, 8, 12, 8)
         gl.setSpacing(8)
@@ -97,11 +97,11 @@ class TabResults(QWidget):
         root.addLayout(hero_row)
 
         # Spacious Frosted Diagnosis Card
-        self.diag_card = FrostedGlassCard(accent=True, radius=26, elevated=True)
+        self.diag_card = FrostedGlassCard(accent=True, radius=24, elevated=True)
         dl = QHBoxLayout(self.diag_card)
-        dl.setContentsMargins(18, 12, 18, 12)
-        dl.setSpacing(14)
-        dl.addWidget(IconBadge("sparkle", accent_role="accent", size=38), 0, Qt.AlignTop)
+        dl.setContentsMargins(16, 12, 16, 12)
+        dl.setSpacing(12)
+        dl.addWidget(IconBadge("sparkle", accent_role="accent", size=36), 0, Qt.AlignTop)
         dt = QVBoxLayout()
         dt.setSpacing(4)
         self.lbl_diag_head = QLabel("Diagnosi Automatica Ingegneristica")
@@ -115,9 +115,9 @@ class TabResults(QWidget):
         root.addWidget(self.diag_card)
 
         # Charts & Table inside Frosted Bento Card
-        chart_card = FrostedGlassCard(radius=28, elevated=True)
+        chart_card = FrostedGlassCard(radius=24, elevated=True)
         cl = QVBoxLayout(chart_card)
-        cl.setContentsMargins(16, 12, 16, 12)
+        cl.setContentsMargins(16, 12, 16, 16)
         self.subtabs = QTabWidget()
         self.subtabs.setObjectName("SubTabs")
         cl.addWidget(self.subtabs, 1)
@@ -132,12 +132,28 @@ class TabResults(QWidget):
         twl = QVBoxLayout(tbl_wrap)
         twl.setContentsMargins(4, 4, 4, 4)
         self.tbl_cfd = QTableWidget(0, 12)
-        self.tbl_cfd.setHorizontalHeaderLabels([
-            "Punto", "Origine", "V (km/h)", "RPM Elica", "Deriva", "Imm. Y", "J",
-            "Spinta Fz (N)", "Coppia Q (Nm)", "Potenza (CV)", "η VOF (%)", "Vibrazioni Qpp"
-        ])
+        cfd_headers = [
+            ("Punto", "Identificativo punto operativo CFD"),
+            ("Origine", "CFD Reale OpenFOAM o Stima geometrica"),
+            ("V", "Velocità barca (km/h)"),
+            ("RPM", "Regime elica (rpm)"),
+            ("Deriva", "Angolo di deriva in curva (°)"),
+            ("Imm. Y", "Quota linea acqua Y rispetto asse mozzo (mm)"),
+            ("J", "Rapporto di avanzamento adimensionale"),
+            ("Fz (N)", "Spinta assiale netta (N)"),
+            ("Q (Nm)", "Coppia assorbita all'albero elica (Nm)"),
+            ("CV", "Potenza assorbita all'albero (CV)"),
+            ("η (%)", "Rendimento propulsivo VOF (%)"),
+            ("Qpp", "Oscillazione coppia picco-picco (vibrazioni)"),
+        ]
+        self.tbl_cfd.setHorizontalHeaderLabels([h[0] for h in cfd_headers])
+        for ci, (_, tip) in enumerate(cfd_headers):
+            it_h = self.tbl_cfd.horizontalHeaderItem(ci)
+            if it_h:
+                it_h.setToolTip(tip)
         self.tbl_cfd.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.tbl_cfd.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        self.tbl_cfd.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
         style_modern_table(self.tbl_cfd, editable=False, row_height=36)
         twl.addWidget(self.tbl_cfd)
         self.subtabs.addTab(tbl_wrap, "Tabella Completa Punti CFD A–E")

@@ -37,18 +37,61 @@ TYPE_CAPTION = 12
 TYPE_MICRO = 11
 
 # ---------------------------------------------------------------------------
-# 8-pt Spatial Grid & Generous Glass Radii
+# 8-pt Spatial Grid & Concentric Glass Radii
 # ---------------------------------------------------------------------------
 SPACE_1 = 8
 SPACE_2 = 16
 SPACE_3 = 24
 SPACE_4 = 32
 
-RADIUS_CONTROL = 16
-RADIUS_CARD = 28
+RADIUS_CONTROL = 12
+RADIUS_INNER_TILE = 16
+RADIUS_CARD = 24
 RADIUS_CONTAINER = 36
-RADIUS_MODAL = 32
+RADIUS_MODAL = 28
 RADIUS_PILL = 999
+
+
+def concentric_radius(outer_radius: float, padding: float, min_radius: float = 8.0) -> float:
+    """Exact Apple-style concentric corner rule: r_inner = max(min_radius, r_outer - padding)."""
+    return max(float(min_radius), float(outer_radius) - float(padding))
+
+
+def hairline_width(dpr: float = 1.0) -> float:
+    """True 1 physical device pixel stroke width (eliminates jaggies at 125% / 150% DPI)."""
+    return 1.0 / max(1.0, float(dpr))
+
+
+def snap_device_px(coord: float, dpr: float = 1.0) -> float:
+    """Snap a logical coordinate onto the center of a physical pixel for crisp 1px lines."""
+    d = max(1.0, float(dpr))
+    return (int(coord * d) + 0.5) / d
+
+
+def snap_hairline_rect(rect, dpr: float = 1.0):
+    """Return a QRectF whose 4 edges land squarely on physical pixel centers."""
+    from PySide6.QtCore import QRectF
+    d = max(1.0, float(dpr))
+    left = (int(round(rect.left() * d)) + 0.5) / d
+    top = (int(round(rect.top() * d)) + 0.5) / d
+    right = (int(round(rect.right() * d)) - 0.5) / d
+    bottom = (int(round(rect.bottom() * d)) - 0.5) / d
+    if right <= left:
+        right = left + 1.0 / d
+    if bottom <= top:
+        bottom = top + 1.0 / d
+    return QRectF(left, top, right - left, bottom - top)
+
+
+def optical_baseline_y(rect, fm, text: str) -> float:
+    """
+    Compute the exact Y baseline so the visual ink bounding box (tightBoundingRect)
+    of `text` sits dead-center vertically inside `rect` (<= 0.5 px error across all DPIs).
+    """
+    tbr = fm.tightBoundingRect(text or "Ag")
+    if tbr.height() <= 0.0:
+        return rect.center().y() + (fm.ascent() - fm.descent()) * 0.5
+    return rect.center().y() - (tbr.top() + tbr.bottom()) * 0.5
 
 # ---------------------------------------------------------------------------
 # Motion & 60 FPS Easing Tokens (ms)

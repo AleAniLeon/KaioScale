@@ -58,9 +58,9 @@ class TabExport(QWidget):
         grid.setSpacing(16)
 
         # Card 1: Aligned STL
-        c1 = FrostedGlassCard(radius=28, elevated=True)
+        c1 = FrostedGlassCard(radius=24, elevated=True)
         l1 = QVBoxLayout(c1)
-        l1.setContentsMargins(24, 22, 24, 22)
+        l1.setContentsMargins(24, 24, 24, 24)
         l1.setSpacing(12)
         l1.addLayout(self._make_card_header("cube", "accent", "STL Originale Allineata (+Z, LH)", "STL"))
         d1 = QLabel(
@@ -80,9 +80,9 @@ class TabExport(QWidget):
         grid.addWidget(c1, 0, 0)
 
         # Card 2: PDF Technical Report
-        c2 = FrostedGlassCard(radius=28, elevated=True)
+        c2 = FrostedGlassCard(radius=24, elevated=True)
         l2 = QVBoxLayout(c2)
-        l2.setContentsMargins(24, 22, 24, 22)
+        l2.setContentsMargins(24, 24, 24, 24)
         l2.setSpacing(12)
         l2.addLayout(self._make_card_header("file_pdf", "indigo", "Report Tecnico PDF Completo (A4)", "Report PDF"))
         d2 = QLabel(
@@ -100,9 +100,9 @@ class TabExport(QWidget):
         grid.addWidget(c2, 0, 1)
 
         # Card 3: CSV (Excel)
-        c3 = FrostedGlassCard(radius=28, elevated=True)
+        c3 = FrostedGlassCard(radius=24, elevated=True)
         l3 = QVBoxLayout(c3)
-        l3.setContentsMargins(24, 22, 24, 22)
+        l3.setContentsMargins(24, 24, 24, 24)
         l3.setSpacing(12)
         l3.addLayout(self._make_card_header("chart", "success", "Tabella Dati CSV (Excel)", "CSV"))
         d3 = QLabel(
@@ -118,9 +118,9 @@ class TabExport(QWidget):
         grid.addWidget(c3, 1, 0)
 
         # Card 4: JSON Archive
-        c4 = FrostedGlassCard(radius=28, elevated=True)
+        c4 = FrostedGlassCard(radius=24, elevated=True)
         l4 = QVBoxLayout(c4)
-        l4.setContentsMargins(24, 22, 24, 22)
+        l4.setContentsMargins(24, 24, 24, 24)
         l4.setSpacing(12)
         l4.addLayout(self._make_card_header("compare", "cyan", "Archivio Completo JSON", "JSON"))
         d4 = QLabel(

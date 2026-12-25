@@ -113,7 +113,7 @@ class FloatingPillSidebar(QWidget):
         self._current = idx
         self.refresh_theme()
         b = self._buttons[idx]
-        ty = float(b.y())
+        ty = float(b.geometry().center().y())
         dur = get_theme_manager().duration(280) if (animate and changed) else 0
         if dur <= 0 or b.height() <= 0:
             self._circle_y = ty
@@ -131,7 +131,7 @@ class FloatingPillSidebar(QWidget):
         if 0 <= self._current < len(self._buttons):
             b = self._buttons[self._current]
             if b.height() > 0:
-                self._circle_y = float(b.y())
+                self._circle_y = float(b.geometry().center().y())
                 self.update()
 
     def resizeEvent(self, event):
@@ -159,14 +159,14 @@ class FloatingPillSidebar(QWidget):
             transparent_glass=False,
         )
 
-        # Sliding elevated pure-white circle behind active icon!
+        # Sliding elevated pure-white circle centered mathematically on active button!
         if self._buttons:
             cx = self.width() * 0.5
-            r = 22.5
-            circle = QRectF(cx - r, self._circle_y + 0.5, r * 2.0, r * 2.0)
+            r = 22.0
+            circle = QRectF(cx - r, self._circle_y - r, r * 2.0, r * 2.0)
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(40, 48, 84, 34 if not pal.is_dark else 90))
-            p.drawEllipse(circle.translated(0, 3.0))
+            p.setBrush(QColor(40, 48, 84, 30 if not pal.is_dark else 84))
+            p.drawEllipse(circle.translated(0, 2.5))
             p.setBrush(QColor("#FFFFFF"))
             p.drawEllipse(circle)
         p.end()
@@ -251,6 +251,7 @@ class BottomPropellerPillBar(QWidget):
         for idx, (label, key) in enumerate(self._items):
             b = QPushButton(label)
             b.setFlat(True)
+            b.setFixedHeight(38)
             b.setCursor(Qt.PointingHandCursor)
             b.setFocusPolicy(Qt.StrongFocus)
             b.clicked.connect(lambda _c=False, i=idx, k=key: self._on_btn_clicked(i, k))
@@ -320,8 +321,8 @@ class BottomPropellerPillBar(QWidget):
             active = (i == self._current)
             fg = "#1E1F28" if active else pal.text_secondary
             btn.setStyleSheet(
-                f"QPushButton {{ background: transparent; border: none; border-radius: 18px; "
-                f"padding: 6px 20px; font-weight: {700 if active else 600}; font-size: 13px; color: {fg}; }}"
+                f"QPushButton {{ background: transparent; border: none; border-radius: 19px; "
+                f"padding: 0px 20px; font-weight: {700 if active else 600}; font-size: 13px; color: {fg}; }}"
                 f"QPushButton:hover {{ color: {fg if active else pal.text_primary}; }}"
             )
         bg_add = "#FFFFFF" if not pal.is_dark else "#2B304A"
@@ -396,10 +397,10 @@ class AnimatedTabHost(QWidget):
         side_col.addStretch()
         mid.addLayout(side_col)
 
-        # Large frosted inner container (36px radius) housing the bento pages
+        # Large frosted inner container (36px radius, 12px pad -> 24px concentric bento cards!)
         self._inner_bay = GlassInnerContainer()
         bay_l = QVBoxLayout(self._inner_bay)
-        bay_l.setContentsMargins(18, 16, 18, 16)
+        bay_l.setContentsMargins(12, 12, 12, 12)
         bay_l.setSpacing(0)
         bay_l.addWidget(self._stack, 1)
         mid.addWidget(self._inner_bay, 1)

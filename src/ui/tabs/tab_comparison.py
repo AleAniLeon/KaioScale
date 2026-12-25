@@ -34,7 +34,7 @@ class _PropCompareCard(FrostedGlassCard):
     """Individual Frosted Bento Card for one propeller in the side-by-side comparison row."""
 
     def __init__(self, item: dict, best_lap: float, is_leader: bool, parent=None):
-        super().__init__(accent=is_leader, radius=26, elevated=True, parent=parent)
+        super().__init__(accent=is_leader, radius=24, elevated=True, parent=parent)
         pal = get_theme_manager().palette
         sim = item.get("sim", {})
         lap = sim.get("lap", {})
@@ -136,9 +136,9 @@ class TabComparison(QWidget):
         self._prop_cards_row.setSpacing(10)
         bento_top.addLayout(self._prop_cards_row, 7)
 
-        bar_card = FrostedGlassCard(radius=26, elevated=True)
+        bar_card = FrostedGlassCard(radius=24, elevated=True)
         bl = QVBoxLayout(bar_card)
-        bl.setContentsMargins(14, 10, 14, 8)
+        bl.setContentsMargins(16, 12, 16, 8)
         bl.setSpacing(4)
         bh = QHBoxLayout()
         bh.addWidget(IconBadge("bolt", accent_role="accent", size=26))
@@ -154,26 +154,44 @@ class TabComparison(QWidget):
         root.addLayout(bento_top)
 
         # Morphing Comparison Curves Card
-        chart_card = FrostedGlassCard(radius=28, elevated=True)
+        chart_card = FrostedGlassCard(radius=24, elevated=True)
         cl = QVBoxLayout(chart_card)
-        cl.setContentsMargins(14, 12, 14, 12)
+        cl.setContentsMargins(16, 12, 16, 12)
         self.cmp_chart = DarkChartWidget(width=10.5, height=3.8)
         cl.addWidget(self.cmp_chart, 1)
         root.addWidget(chart_card)
 
-        # Clean Gridless Summary Table Card
-        tbl_card = FrostedGlassCard(radius=28, elevated=True)
+        # Clean Gridless Summary Table Card (concise non-clipping headers + full tooltips)
+        tbl_card = FrostedGlassCard(radius=24, elevated=True)
         tl = QVBoxLayout(tbl_card)
-        tl.setContentsMargins(16, 12, 16, 14)
+        tl.setContentsMargins(16, 12, 16, 16)
         self.tbl_cmp = QTableWidget(0, 13)
-        self.tbl_cmp.setHorizontalHeaderLabels([
-            "Elica", "Origine", "D (mm)", "EAR", "Passo 0.7R", "Fz 128 km/h",
-            "η 128", "Fz Curva D", "Fz Lift E", "Tempo Giro", "Δ Giro", "Vmax (km/h)", "0–120 Lift"
-        ])
+        cmp_headers = [
+            ("Elica", "Nome elica confrontata"),
+            ("Origine", "CFD Reale OpenFOAM, Misto o Stima"),
+            ("D (mm)", "Diametro esterno elica (mm)"),
+            ("EAR", "Rapporto area espansa pale"),
+            ("Passo", "Passo geometrico corda a 0.7R (pollici)"),
+            ("Fz 128", "Spinta assiale al Punto A — 128 km/h (N)"),
+            ("η 128", "Rendimento VOF al Punto A — 128 km/h (%)"),
+            ("Fz D", "Spinta in curva SX +12° — Punto D (N)"),
+            ("Fz E", "Spinta partenza con lift 45 mm — Punto E (N)"),
+            ("Giro", "Tempo giro completo circuito UIM 1171 m (s)"),
+            ("Δ Giro", "Distacco dal tempo migliore (s)"),
+            ("Vmax", "Velocità massima a fine rettilineo (km/h)"),
+            ("0–120", "Tempo accelerazione 0–120 km/h con lift (s)"),
+        ]
+        self.tbl_cmp.setHorizontalHeaderLabels([h[0] for h in cmp_headers])
+        for ci, (_, tip) in enumerate(cmp_headers):
+            it_h = self.tbl_cmp.horizontalHeaderItem(ci)
+            if it_h:
+                it_h.setToolTip(tip)
         self.tbl_cmp.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.tbl_cmp.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        self.tbl_cmp.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.tbl_cmp.horizontalHeader().setMinimumSectionSize(56)
         style_modern_table(self.tbl_cmp, editable=False, row_height=38)
-        self.tbl_cmp.setMinimumHeight(175)
+        self.tbl_cmp.setMinimumHeight(185)
         tl.addWidget(self.tbl_cmp)
         root.addWidget(tbl_card)
 
@@ -196,8 +214,11 @@ class TabComparison(QWidget):
         pal = get_theme_manager().palette
         while self._prop_cards_row.count():
             it = self._prop_cards_row.takeAt(0)
-            if it.widget():
-                it.widget().deleteLater()
+            w = it.widget()
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
 
         self.tbl_cmp.setRowCount(len(items))
         if not items:
