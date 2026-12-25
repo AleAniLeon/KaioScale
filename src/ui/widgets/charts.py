@@ -192,6 +192,22 @@ class DarkChartWidget(QWidget):
                 item.setData(xs, ys)
             return
 
+        # Subtle glowing comet head tracking the leading edge of each drawing curve!
+        pal = get_theme_manager().palette
+        comet_items = []
+        if get_theme_manager().effective_quality != "low":
+            for item, _xs, _ys in curve_data_pairs:
+                vb = item.getViewBox()
+                if vb is not None:
+                    c_dot = pg.ScatterPlotItem(
+                        pxMode=True,
+                        size=11,
+                        brush=pg.mkBrush("#FFFFFF"),
+                        pen=pg.mkPen(pal.accent, width=2.6),
+                    )
+                    vb.addItem(c_dot, ignoreBounds=True)
+                    comet_items.append((vb, c_dot))
+
         anim = QVariantAnimation(self)
         anim.setDuration(dur)
         anim.setStartValue(0.02)
@@ -200,11 +216,21 @@ class DarkChartWidget(QWidget):
 
         def _step(val):
             frac = float(val)
-            for item, xs, ys in curve_data_pairs:
+            for idx, (item, xs, ys) in enumerate(curve_data_pairs):
                 n = max(2, int(round(len(xs) * frac)))
                 item.setData(xs[:n], ys[:n])
+                if idx < len(comet_items):
+                    comet_items[idx][1].setData([xs[n - 1]], [ys[n - 1]])
+
+        def _done():
+            for vb, c_dot in comet_items:
+                try:
+                    vb.removeItem(c_dot)
+                except Exception:
+                    pass
 
         anim.valueChanged.connect(_step)
+        anim.finished.connect(_done)
         self._anims.append(anim)
         anim.start()
 

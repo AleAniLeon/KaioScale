@@ -52,6 +52,7 @@ class FloatingPillSidebar(QWidget):
         self._icon_names: list[str] = []
         self._current = 0
         self._circle_y = 8.0
+        self._morph_t = 0.0
 
         self.setFixedWidth(64)
         self._lay = QVBoxLayout(self)
@@ -63,10 +64,22 @@ class FloatingPillSidebar(QWidget):
         self._anim_y.setEasingCurve(QEasingCurve.OutBack)
         self._anim_y.valueChanged.connect(self._on_y)
 
+        self._anim_m = QVariantAnimation(self)
+        self._anim_m.setEasingCurve(QEasingCurve.InOutSine)
+        self._anim_m.valueChanged.connect(self._on_m)
+
+        self._grp = QParallelAnimationGroup(self)
+        self._grp.addAnimation(self._anim_y)
+        self._grp.addAnimation(self._anim_m)
+
         get_theme_manager().theme_changed.connect(lambda _p: self.refresh_theme())
 
     def _on_y(self, v):
         self._circle_y = float(v)
+        self.update()
+
+    def _on_m(self, v):
+        self._morph_t = float(v)
         self.update()
 
     def add_item(self, label: str, icon_name: str = "") -> int:
@@ -117,13 +130,17 @@ class FloatingPillSidebar(QWidget):
         dur = get_theme_manager().duration(280) if (animate and changed) else 0
         if dur <= 0 or b.height() <= 0:
             self._circle_y = ty
+            self._morph_t = 0.0
             self.update()
         else:
-            self._anim_y.stop()
+            self._grp.stop()
             self._anim_y.setDuration(dur)
             self._anim_y.setStartValue(self._circle_y)
             self._anim_y.setEndValue(ty)
-            self._anim_y.start()
+            self._anim_m.setDuration(dur)
+            self._anim_m.setStartValue(0.0)
+            self._anim_m.setEndValue(1.0)
+            self._grp.start()
         if changed:
             self.currentChanged.emit(idx)
 
@@ -159,16 +176,19 @@ class FloatingPillSidebar(QWidget):
             transparent_glass=False,
         )
 
-        # Sliding elevated pure-white circle centered mathematically on active button!
+        # Sliding liquid droplet white circle (vertical squash & stretch during motion!)
         if self._buttons:
+            import math as _m
+            stretch = _m.sin(_m.pi * self._morph_t)
             cx = self.width() * 0.5
-            r = 22.0
-            circle = QRectF(cx - r, self._circle_y - r, r * 2.0, r * 2.0)
+            rx = 22.0 * (1.0 - 0.13 * stretch)
+            ry = 22.0 * (1.0 + 0.24 * stretch)
+            circle = QRectF(cx - rx, self._circle_y - ry, rx * 2.0, ry * 2.0)
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(40, 48, 84, 30 if not pal.is_dark else 84))
-            p.drawEllipse(circle.translated(0, 2.5))
+            p.drawRoundedRect(circle.translated(0, 2.5), rx, rx)
             p.setBrush(QColor("#FFFFFF"))
-            p.drawEllipse(circle)
+            p.drawRoundedRect(circle, rx, rx)
         p.end()
 
 
@@ -455,6 +475,15 @@ class AnimatedTabHost(QWidget):
             return
 
         old_pm = self._stack.currentWidget().grab()
+        # Subtle blur-out effect on outgoing frame via fast smooth downscale->upscale (<1.5ms!)
+        if get_theme_manager().effective_quality != "low" and old_pm.width() > 64:
+            tiny = old_pm.scaled(
+                max(32, old_pm.width() // 6),
+                max(32, old_pm.height() // 6),
+                Qt.IgnoreAspectRatio,
+                Qt.SmoothTransformation,
+            )
+            old_pm = tiny.scaled(old_pm.size(), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
         self._cleanup_overlay()
         self._stack.setCurrentIndex(next_idx)
         direction = 1 if next_idx > old_idx else -1

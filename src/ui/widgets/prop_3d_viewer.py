@@ -338,6 +338,8 @@ class _CameraMixin:
         self._hovered_blade = -1
         self._intro_spin_ticks = 0
         self._hud_update_cb = None
+        self._light_mx = 0.0  # mouse-reactive ambient light shift (-1..+1)
+        self._light_my = 0.0
 
         self._inertia_timer = QTimer(self)
         self._inertia_timer.setInterval(16)
@@ -519,6 +521,9 @@ class _CameraMixin:
 
         if self._centers is not None and self._drag_mode is None:
             w, h = max(1, self.width()), max(1, self.height())
+            if not get_theme_manager().reduce_motion and get_theme_manager().effective_quality != "low":
+                self._light_mx = max(-1.0, min(1.0, (float(event.position().x()) / w - 0.5) * 2.0))
+                self._light_my = max(-1.0, min(1.0, (float(event.position().y()) / h - 0.5) * 2.0))
             mpp = self._mm_per_pixel()
             cx = w * 0.5 + self._pan_x_mm / mpp
             cy = h * 0.5 - self._pan_y_mm / mpp
@@ -889,8 +894,10 @@ if _HAS_GL and QOpenGLWidget is not None:
 
             gl.glMatrixMode(gl.GL_MODELVIEW)
             gl.glLoadIdentity()
-            gl.glLightfv(gl.GL_LIGHT0, gl.GL_POSITION, [0.45, 0.72, 0.80, 0.0])
-            gl.glLightfv(gl.GL_LIGHT1, gl.GL_POSITION, [-0.65, -0.35, 0.65, 0.0])
+            lx = 0.45 + 0.35 * self._light_mx
+            ly = 0.72 - 0.25 * self._light_my
+            gl.glLightfv(gl.GL_LIGHT0, gl.GL_POSITION, [lx, ly, 0.82, 0.0])
+            gl.glLightfv(gl.GL_LIGHT1, gl.GL_POSITION, [-0.65 - 0.20 * self._light_mx, -0.35, 0.65, 0.0])
 
             # Apply screen-space pan before orbit rotation
             gl.glTranslatef(self._pan_x_mm, self._pan_y_mm, 0.0)

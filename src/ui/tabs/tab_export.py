@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.ui.design_tokens import get_theme_manager
-from src.ui.components import FrostedGlassCard, IconBadge, GlassButton, GlassSwitch, svg_icon
+from src.ui.components import FrostedGlassCard, IconBadge, GlassButton, GlassSwitch, CompletionCheckmark, svg_icon
 
 
 class TabExport(QWidget):
@@ -28,6 +28,7 @@ class TabExport(QWidget):
         super().__init__(parent)
         self.lang = lang
         self._status_badges: dict[str, QLabel] = {}
+        self._status_checks: dict[str, CompletionCheckmark] = {}
         self._build_ui()
         get_theme_manager().theme_changed.connect(lambda _p: self._refresh_icons())
 
@@ -42,6 +43,10 @@ class TabExport(QWidget):
         st = QLabel("")
         st.hide()
         self._status_badges[key] = st
+        chk = CompletionCheckmark(size=22)
+        chk.hide()
+        self._status_checks[key] = chk
+        row.addWidget(chk)
         row.addWidget(st)
         return row
 
@@ -140,11 +145,14 @@ class TabExport(QWidget):
         self._refresh_icons()
 
     def mark_exported(self, kind: str, filename: str):
-        """Show crisp animated completion pill badge on the card after export finishes."""
+        """Show animated drawing checkmark + particle burst & pill badge after export finishes."""
         pal = get_theme_manager().palette
+        chk = self._status_checks.get(kind)
+        if chk is not None:
+            chk.trigger()
         st = self._status_badges.get(kind)
         if st is not None:
-            st.setText(f"✓ {filename}")
+            st.setText(filename)
             st.setStyleSheet(
                 f"background-color: {pal.success_soft}; color: {pal.success}; "
                 f"border: 1px solid {pal.success}; border-radius: 12px; padding: 4px 10px; "

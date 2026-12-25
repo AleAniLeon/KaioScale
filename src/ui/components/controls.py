@@ -34,6 +34,7 @@ from PySide6.QtGui import (
     QPen,
     QBrush,
     QLinearGradient,
+    QRadialGradient,
     QConicalGradient,
     QFont,
     QFontMetricsF,
@@ -252,24 +253,33 @@ AppleSwitch = GlassSwitch
 
 class GlassButton(QPushButton):
     """
-    Pill Glass Button with:
-      - 2px smooth hover elevation lift
-      - 0.97 subtle press scale
-      - Cursor-following border sheen on hover
+    Gel Pill Glass Button with:
+      - Smooth hover elevation lift + cursor-tracking rim glow
+      - Gel press compression (0.96) + soft spring bounce release (OutBack)
+      - Radial light-wave ripple emanating from exact click point
     """
 
     def __init__(self, text: str = "", parent=None):
         super().__init__(text, parent)
         self.setCursor(Qt.PointingHandCursor)
+        self.setMouseTracking(True)
         self._scale = 1.0
         self._lift = 0.0
+        self._hover_pos: QPointF | None = None
+        self._ripple_pos: QPointF | None = None
+        self._ripple_t = 0.0
+
         self._anim = QVariantAnimation(self)
-        self._anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._anim.setEasingCurve(QEasingCurve.OutBack)
         self._anim.valueChanged.connect(self._on_scale)
 
         self._lift_anim = QVariantAnimation(self)
         self._lift_anim.setEasingCurve(QEasingCurve.OutCubic)
         self._lift_anim.valueChanged.connect(self._on_lift)
+
+        self._ripple_anim = QVariantAnimation(self)
+        self._ripple_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._ripple_anim.valueChanged.connect(self._on_ripple)
 
     def _on_scale(self, v):
         self._scale = float(v)
@@ -279,13 +289,18 @@ class GlassButton(QPushButton):
         self._lift = float(v)
         self.update()
 
-    def _animate_scale(self, target: float):
-        dur = get_theme_manager().duration(115)
+    def _on_ripple(self, v):
+        self._ripple_t = float(v)
+        self.update()
+
+    def _animate_scale(self, target: float, spring: bool = False):
+        dur = get_theme_manager().duration(180 if spring else 105)
         if dur <= 0:
             self._scale = target
             self.update()
             return
         self._anim.stop()
+        self._anim.setEasingCurve(QEasingCurve.OutBack if spring else QEasingCurve.OutCubic)
         self._anim.setDuration(dur)
         self._anim.setStartValue(self._scale)
         self._anim.setEndValue(target)
@@ -308,17 +323,32 @@ class GlassButton(QPushButton):
             self._animate_lift(-1.5)
         super().enterEvent(event)
 
+    def mouseMoveEvent(self, event):
+        self._hover_pos = event.position()
+        if not get_theme_manager().reduce_motion:
+            self.update()
+        super().mouseMoveEvent(event)
+
     def leaveEvent(self, event):
+        self._hover_pos = None
         self._animate_lift(0.0)
         super().leaveEvent(event)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton and self.isEnabled():
-            self._animate_scale(0.97)
+            self._animate_scale(0.96, spring=False)
+            dur = get_theme_manager().duration(420)
+            if dur > 0 and get_theme_manager().effective_quality != "low":
+                self._ripple_pos = event.position()
+                self._ripple_anim.stop()
+                self._ripple_anim.setDuration(dur)
+                self._ripple_anim.setStartValue(0.0)
+                self._ripple_anim.setEndValue(1.0)
+                self._ripple_anim.start()
         super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event):
-        self._animate_scale(1.0)
+        self._animate_scale(1.0, spring=True)
         super().mouseReleaseEvent(event)
 
     def paintEvent(self, event):
@@ -402,6 +432,32 @@ class GlassButton(QPushButton):
             p.drawRoundedRect(hl_rect, rad, rad)
             fg = parse_color(pal.text_primary if self.isEnabled() else pal.text_disabled)
 
+        # Gel light ripple wave from click point + cursor border glow (clipped inside pill)
+        if (self._ripple_pos is not None and 0.0 < self._ripple_t < 0.99) or (hovered and self._hover_pos is not None):
+            p.save()
+            clip = QPainterPath()
+            clip.addRoundedRect(rect, rad, rad)
+            p.setClipPath(clip)
+            if self._ripple_pos is not None and 0.0 < self._ripple_t < 0.99:
+                max_r = max(w, h) * 0.95
+                rr = max_r * self._ripple_t
+                ra = int(round(105 * (1.0 - self._ripple_t)))
+                rg = QRadialGradient(self._ripple_pos, max(6.0, rr))
+                rg.setColorAt(0.0, QColor(255, 255, 255, ra))
+                rg.setColorAt(0.7, QColor(255, 255, 255, int(ra * 0.35)))
+                rg.setColorAt(1.0, QColor(255, 255, 255, 0))
+                p.setPen(Qt.NoPen)
+                p.setBrush(QBrush(rg))
+                p.drawEllipse(self._ripple_pos, rr, rr)
+            if hovered and self._hover_pos is not None and not get_theme_manager().reduce_motion:
+                hg = QRadialGradient(self._hover_pos, 72.0)
+                hg.setColorAt(0.0, QColor(255, 255, 255, 70 if obj in ("PrimaryBtn", "SuccessBtn", "IndigoBtn") else 115))
+                hg.setColorAt(1.0, QColor(255, 255, 255, 0))
+                p.setPen(QPen(QBrush(hg), 1.5))
+                p.setBrush(Qt.NoBrush)
+                p.drawRoundedRect(hl_rect, rad, rad)
+            p.restore()
+
         # Draw optically centered unified [icon + gap + text] group with automatic ellipsis + tooltip
         p.setFont(self.font())
         p.setPen(fg)
@@ -453,6 +509,7 @@ class PillSegmentedControl(QWidget):
         self._current = 0
         self._pill_x = 4.0
         self._pill_w = 80.0
+        self._morph_t = 0.0  # 0..1 liquid droplet squash & stretch curve
 
         self.setFixedHeight(height)
         self._lay = QHBoxLayout(self)
@@ -467,9 +524,14 @@ class PillSegmentedControl(QWidget):
         self._aw.setEasingCurve(QEasingCurve.OutCubic)
         self._aw.valueChanged.connect(self._on_w)
 
+        self._am = QVariantAnimation(self)
+        self._am.setEasingCurve(QEasingCurve.InOutSine)
+        self._am.valueChanged.connect(self._on_morph)
+
         self._grp = QParallelAnimationGroup(self)
         self._grp.addAnimation(self._ax)
         self._grp.addAnimation(self._aw)
+        self._grp.addAnimation(self._am)
 
         if items:
             for lbl, ic in items:
@@ -483,6 +545,10 @@ class PillSegmentedControl(QWidget):
 
     def _on_w(self, v):
         self._pill_w = float(v)
+        self.update()
+
+    def _on_morph(self, v):
+        self._morph_t = float(v)
         self.update()
 
     def add_item(self, label: str, icon_name: str = "") -> int:
@@ -515,7 +581,7 @@ class PillSegmentedControl(QWidget):
         tx, tw = float(b.x()), float(b.width())
         dur = get_theme_manager().duration(260) if (animate and changed) else 0
         if dur <= 0 or tw <= 0:
-            self._pill_x, self._pill_w = tx, max(tw, 48.0)
+            self._pill_x, self._pill_w, self._morph_t = tx, max(tw, 48.0), 0.0
             self.update()
         else:
             self._grp.stop()
@@ -525,6 +591,9 @@ class PillSegmentedControl(QWidget):
             self._aw.setDuration(dur)
             self._aw.setStartValue(self._pill_w)
             self._aw.setEndValue(tw)
+            self._am.setDuration(dur)
+            self._am.setStartValue(0.0)
+            self._am.setEndValue(1.0)
             self._grp.start()
         if changed and emit_signal:
             self.currentChanged.emit(idx)
@@ -580,9 +649,17 @@ class PillSegmentedControl(QWidget):
         p.setBrush(parse_color(pal.bg_control))
         p.drawRoundedRect(track, r, r)
 
-        # Sliding elevated active pill
+        # Sliding liquid-droplet active pill (squash & stretch mid-flight!)
         if self._buttons:
-            pill = QRectF(self._pill_x, 4.0, max(24.0, self._pill_w), h - 8.0)
+            stretch = math.sin(math.pi * self._morph_t)
+            extra_w = self._pill_w * 0.14 * stretch
+            squash_y = 2.2 * stretch
+            pill = QRectF(
+                self._pill_x - extra_w * 0.5,
+                4.0 + squash_y,
+                max(24.0, self._pill_w + extra_w),
+                max(14.0, h - 8.0 - 2.0 * squash_y),
+            )
             pr = pill.height() * 0.5
             # Soft shadow
             p.setPen(Qt.NoPen)
@@ -681,6 +758,21 @@ class ArcGaugeWidget(QWidget):
             span = int(-360.0 * frac * 16.0)
             p.drawArc(rect, 90 * 16, span)
 
+            # Luminous liquid head orb along moving arc tip
+            ang_rad = math.radians(90.0 - 360.0 * frac)
+            rx = rect.width() * 0.5
+            ry = rect.height() * 0.5
+            hx = rect.center().x() + rx * math.cos(ang_rad)
+            hy = rect.center().y() - ry * math.sin(ang_rad)
+            head_col = parse_color(pal.indigo_end if self._variant == "indigo" else pal.accent_end)
+            halo = QRadialGradient(QPointF(hx, hy), self._stroke * 1.35)
+            halo.setColorAt(0.0, QColor(255, 255, 255, 210))
+            halo.setColorAt(0.42, QColor(head_col.red(), head_col.green(), head_col.blue(), 130))
+            halo.setColorAt(1.0, QColor(head_col.red(), head_col.green(), head_col.blue(), 0))
+            p.setPen(Qt.NoPen)
+            p.setBrush(QBrush(halo))
+            p.drawEllipse(QPointF(hx, hy), self._stroke * 1.15, self._stroke * 1.15)
+
         # Center bold tabular readout + subtle caption optically centered as one unified block!
         val_txt = f"{self._fmt.format(self._val)}{self._unit}"
         fs = 16 if self.width() >= 120 else 12
@@ -748,7 +840,7 @@ class PillBarChart(QWidget):
         self.setMouseTracking(True)
 
         self._anim = QVariantAnimation(self)
-        self._anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._anim.setEasingCurve(QEasingCurve.OutBack)
         self._anim.valueChanged.connect(self._on_tick)
         get_theme_manager().theme_changed.connect(lambda _p: self.update())
 
@@ -911,12 +1003,19 @@ class GlassSlider(QSlider):
         p.setBrush(QBrush(grad))
         p.drawRoundedRect(QRectF(pad, cy - 3.0, max(4.0, kx - pad), 6.0), 3.0, 3.0)
 
-        # Knob (grows subtly on hover/press)
-        kr = 10.5 if (self._hovered or self._pressed) else 9.0
-        p.setBrush(QColor(40, 48, 84, 38 if not pal.is_dark else 90))
+        # Glass refractive knob (grows smoothly on hover/press with specular lens core)
+        kr = 11.2 if (self._hovered or self._pressed) else 9.0
+        p.setBrush(QColor(40, 48, 84, 34 if not pal.is_dark else 88))
         p.drawEllipse(QPointF(kx, cy + 1.8), kr, kr)
-        p.setPen(QPen(parse_color(pal.accent), 2.0))
-        p.setBrush(QColor("#FFFFFF"))
+        p.setPen(QPen(parse_color(pal.accent), 1.8))
+        if self._hovered or self._pressed:
+            kg = QRadialGradient(QPointF(kx - kr * 0.28, cy - kr * 0.28), kr * 1.35)
+            kg.setColorAt(0.0, QColor(255, 255, 255, 252))
+            kg.setColorAt(0.75, QColor(242, 246, 245, 224))
+            kg.setColorAt(1.0, parse_color(pal.accent_soft))
+            p.setBrush(QBrush(kg))
+        else:
+            p.setBrush(QColor("#FFFFFF"))
         p.drawEllipse(QPointF(kx, cy), kr, kr)
 
         # Floating value pill bubble above knob during hover/drag
@@ -1013,7 +1112,7 @@ class AnimatedKpiTile(FrostedGlassCard):
         self._suffix = ""
         self._prefix = ""
         self._anim = QVariantAnimation(self)
-        self._anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._anim.setEasingCurve(QEasingCurve.OutBack)
         self._anim.valueChanged.connect(self._on_tick)
 
     def _on_tick(self, v):
@@ -1172,6 +1271,18 @@ class ProgressRing(QWidget):
         grad.setColorAt(1.0, parse_color(pal.accent_end))
         p.setPen(QPen(QBrush(grad), self._stroke, Qt.SolidLine, Qt.RoundCap))
         if self._indeterminate:
+            # Subtle pulsing liquid aura around spinning ring
+            pulse = 0.5 + 0.5 * math.sin(math.radians(self._spin_angle * 2.0))
+            ac = parse_color(pal.accent)
+            halo = QRadialGradient(rect.center(), rect.width() * 0.62)
+            halo.setColorAt(0.55, QColor(ac.red(), ac.green(), ac.blue(), 0))
+            halo.setColorAt(0.82, QColor(ac.red(), ac.green(), ac.blue(), int(22 + 34 * pulse)))
+            halo.setColorAt(1.0, QColor(ac.red(), ac.green(), ac.blue(), 0))
+            p.setPen(Qt.NoPen)
+            p.setBrush(QBrush(halo))
+            p.drawEllipse(rect.adjusted(-4, -4, 4, 4))
+
+            p.setPen(QPen(QBrush(grad), self._stroke, Qt.SolidLine, Qt.RoundCap))
             start_ang = int((90.0 - self._spin_angle) * 16)
             p.drawArc(rect, start_ang, -115 * 16)
         else:
@@ -1335,6 +1446,77 @@ class ToastManager(QFrame):
         self._pos_anim.setStartValue(self.pos())
         self._pos_anim.setEndValue(QPointF(self.x(), self.y() - 32).toPoint())
         self._pos_anim.start()
+
+
+class CompletionCheckmark(QWidget):
+    """Animated drawing checkmark with a refined, sober radial burst of 8 light particles."""
+
+    def __init__(self, size: int = 28, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(size + 12, size + 12)
+        self._sz = float(size)
+        self._t = 0.0
+        self._anim = QVariantAnimation(self)
+        self._anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._anim.valueChanged.connect(self._on_t)
+
+    def _on_t(self, v):
+        self._t = float(v)
+        self.update()
+
+    def trigger(self):
+        self.show()
+        dur = get_theme_manager().duration(520)
+        if dur <= 0:
+            self._t = 1.0
+            self.update()
+            return
+        self._anim.stop()
+        self._anim.setDuration(dur)
+        self._anim.setStartValue(0.0)
+        self._anim.setEndValue(1.0)
+        self._anim.start()
+
+    def paintEvent(self, event):
+        pal = get_theme_manager().palette
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        cx, cy = self.width() * 0.5, self.height() * 0.5
+        r = self._sz * 0.42
+        sc = parse_color(pal.success)
+
+        # Sober 8-particle burst expanding & fading cleanly around ring
+        if 0.12 < self._t < 0.96 and get_theme_manager().effective_quality != "low":
+            bt = (self._t - 0.12) / 0.84
+            pa = int(round(170 * (1.0 - bt)))
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(sc.red(), sc.green(), sc.blue(), pa))
+            for k in range(8):
+                ang = k * (math.pi * 0.25)
+                dist = r * (0.95 + 0.65 * bt)
+                pr = max(1.0, 2.2 * (1.0 - bt * 0.6))
+                p.drawEllipse(QPointF(cx + math.cos(ang) * dist, cy + math.sin(ang) * dist), pr, pr)
+
+        # Crisp filled soft-success badge circle
+        p.setPen(QPen(sc, 1.5))
+        p.setBrush(parse_color(pal.success_soft))
+        p.drawEllipse(QPointF(cx, cy), r, r)
+
+        # Progressive two-segment checkmark draw-in
+        draw_t = min(1.0, self._t / 0.65)
+        if draw_t > 0.02:
+            p0 = QPointF(cx - r * 0.42, cy + r * 0.04)
+            p1 = QPointF(cx - r * 0.08, cy + r * 0.36)
+            p2 = QPointF(cx + r * 0.46, cy - r * 0.30)
+            p.setPen(QPen(sc, 2.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            if draw_t <= 0.45:
+                k = draw_t / 0.45
+                p.drawLine(p0, QPointF(p0.x() + (p1.x() - p0.x()) * k, p0.y() + (p1.y() - p0.y()) * k))
+            else:
+                p.drawLine(p0, p1)
+                k = (draw_t - 0.45) / 0.55
+                p.drawLine(p1, QPointF(p1.x() + (p2.x() - p1.x()) * k, p1.y() + (p2.y() - p1.y()) * k))
+        p.end()
 
 
 def stagger_reveal(widgets: list[QWidget], step_ms: int = DUR_STAGGER_MS) -> None:

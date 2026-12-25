@@ -19,6 +19,7 @@ from .controls import (
     ProgressRing,
     LoadingSheet,
     ToastManager,
+    CompletionCheckmark,
     apply_soft_shadow,
     stagger_reveal,
 )
@@ -50,6 +51,7 @@ __all__ = [
     "ProgressRing",
     "LoadingSheet",
     "ToastManager",
+    "CompletionCheckmark",
     "apply_soft_shadow",
     "stagger_reveal",
     "FloatingPillSidebar",
