@@ -3,7 +3,7 @@
 ## 1. Panoramica & Stack
 **KaioScale v2.0** è un'applicazione desktop open-source (licenza MIT) per Windows 10/11 (64 bit) sviluppata in **PySide6 (Qt6 Widgets + pyqtgraph 60 fps + GPU QOpenGLWidget 3D Viewport + OpenCascade OCP)**, pacchettizzabile in eseguibile nativo tramite **Nuitka** (`KaioScale.exe`) e **Inno Setup 6** (`KaioScale_Setup.exe`).
 
-**Scelta stack UI:** PySide6 con design system centralizzato Apple HIG (`src/ui/design_tokens.py`), grafici GPU/GraphicsView `pyqtgraph` e viewport 3D `QOpenGLWidget` (con fallback software automatico) offre frame time < 16.6 ms (60 fps), supporto Windows 11 Mica/Acrylic, Dark/Light automatico e scaling DPI 100–250% senza il peso di Chromium.
+**Scelta stack UI:** PySide6 con design system centralizzato Frosted Glassmorphism (`src/ui/design_tokens.py` + `src/ui/glass_engine.py` con backdrop cache pre-sfocata senza `QGraphicsBlurEffect`), grafici pastello `pyqtgraph` e viewport 3D `QOpenGLWidget` (`opengl32.dll` puro + HUD overlay separato, 140+ fps) offre frame time < 16.6 ms, Windows 11 Mica/Acrylic, temi Chiaro/Scuro vetro e scaling DPI 100–250% senza Chromium.
 
 ---
 

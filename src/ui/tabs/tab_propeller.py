@@ -1,7 +1,7 @@
 """
-Tab 1 - 1. Elica: Apple HIG Propeller Studio, Async STEP/STL Drop,
-Animated Metrology Count-Up, Fixed Radial Pitch/Chord Table, Canonical Optimizer,
-and GPU OpenGL Shaded 3D Viewport.
+Page 1 - Elica: Frosted Glass Bento Layout with Large 3D Hero Viewer on the Left
+and Load Card + Animated Geometry Mini-Cards + Fixed Radial Sections Table on the Right.
+(Part B Removed: Zero references to 'Genera Variante Ottimizzata'.)
 """
 from __future__ import annotations
 
@@ -12,25 +12,24 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QGridLayout,
     QLabel,
-    QPushButton,
-    QFrame,
     QFileDialog,
     QTableWidget,
     QHeaderView,
     QDoubleSpinBox,
-    QSlider,
     QSplitter,
-    QScrollArea,
 )
 
 from src.ui.design_tokens import get_theme_manager
 from src.ui.theme import style_modern_table, make_table_item
 from src.ui.components import (
-    GlassCard,
-    AppleButton,
-    AppleSwitch,
+    FrostedGlassCard,
+    IconBadge,
+    GlassButton,
+    GlassSwitch,
+    GlassSlider,
     AnimatedKpiTile,
     SkeletonBar,
+    AutoFadeScrollArea,
     svg_icon,
 )
 from src.ui.widgets.prop_3d_viewer import Propeller3DWidget
@@ -45,206 +44,221 @@ class TabPropeller(QWidget):
     def __init__(self, parent=None, lang: str = "it"):
         super().__init__(parent)
         self.lang = lang
+        self._last_prop_data: dict | None = None
+        self._last_has_cfd: bool = False
         self._build_ui()
-        get_theme_manager().theme_changed.connect(lambda _p: self._refresh_icons())
+        get_theme_manager().theme_changed.connect(self._on_theme_changed)
+
+    def _on_theme_changed(self, _pal):
+        self._refresh_icons()
+        if self._last_prop_data is not None:
+            self._update_loaded_header(self._last_prop_data, self._last_has_cfd)
 
     def _build_ui(self):
         root = QHBoxLayout(self)
-        root.setSpacing(16)
-        root.setContentsMargins(0, 4, 0, 4)
+        root.setSpacing(14)
+        root.setContentsMargins(0, 0, 0, 0)
 
         splitter = QSplitter(Qt.Horizontal)
         root.addWidget(splitter)
 
-        # LEFT PANEL inside smooth ScrollArea
-        left_scroll = QScrollArea()
-        left_scroll.setWidgetResizable(True)
-        left_scroll.setFrameShape(QFrame.NoFrame)
-        left_w = QWidget()
-        left = QVBoxLayout(left_w)
-        left.setSpacing(16)
-        left.setContentsMargins(2, 2, 10, 8)
+        # =====================================================================
+        # LEFT (HERO): Large Frosted Glass 3D Viewport Card
+        # (Zero QGraphicsEffect on FrostedGlassCard -> 100% OpenGL-safe!)
+        # =====================================================================
+        hero_card = FrostedGlassCard(radius=30, elevated=True)
+        hl = QVBoxLayout(hero_card)
+        hl.setContentsMargins(20, 18, 20, 16)
+        hl.setSpacing(10)
 
-        # Card 1: Load & Reference Chips
-        load_card = GlassCard(accent=False)
-        lc = QVBoxLayout(load_card)
-        lc.setContentsMargins(20, 18, 20, 18)
-        lc.setSpacing(12)
+        hero_hdr = QHBoxLayout()
+        hero_hdr.setSpacing(10)
+        hero_hdr.addWidget(IconBadge("cube", accent_role="indigo", size=34))
+        ht = QLabel("Modello 3D Interattivo")
+        ht.setObjectName("SectionTitle")
+        hero_hdr.addWidget(ht)
+        hero_hdr.addStretch()
 
-        t_lbl = QLabel("Carica Elica (.stp / .step / .stl)")
-        t_lbl.setObjectName("SectionTitle")
-        lc.addWidget(t_lbl)
-
-        self.lbl_loaded = QLabel("Nessuna elica caricata — trascina un file sulla vista 3D o usa Sfoglia.")
-        self.lbl_loaded.setWordWrap(True)
-        self.lbl_loaded.setObjectName("MutedText")
-        lc.addWidget(self.lbl_loaded)
-
-        # Skeleton shimmer bar shown during async STEP loading
-        self.skeleton_load = SkeletonBar(height=18, radius=9)
-        self.skeleton_load.hide()
-        lc.addWidget(self.skeleton_load)
-
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(10)
-        self.btn_browse = AppleButton("Sfoglia STEP / STL…")
-        self.btn_browse.setObjectName("PrimaryBtn")
-        self.btn_browse.clicked.connect(self._browse_file)
-        btn_row.addWidget(self.btn_browse)
-        lc.addLayout(btn_row)
-
-        ex_lbl = QLabel("Eliche di riferimento UIM F125 (CFD Reale validata)")
-        ex_lbl.setObjectName("MutedText")
-        lc.addWidget(ex_lbl)
-
-        ex_row = QHBoxLayout()
-        ex_row.setSpacing(8)
-        for label, fname in (
-            ("F125_OPT_V2", "F125_OPT_V2.step"),
-            ("USA.stp", "USA.stp"),
-            ("B-004-2.stp", "B-004-2.stp"),
-        ):
-            b = AppleButton(label)
-            b.clicked.connect(lambda _chk=False, fn=fname: self.load_example_requested.emit(fn))
-            ex_row.addWidget(b)
-        lc.addLayout(ex_row)
-        left.addWidget(load_card)
-
-        # Card 2: Metrology 0.7R Animated KPI Grid
-        met_card = GlassCard()
-        mc = QVBoxLayout(met_card)
-        mc.setContentsMargins(20, 18, 20, 18)
-        mc.setSpacing(12)
-
-        m_lbl = QLabel("Geometria & Metrologia Rilevata (0.7R)")
-        m_lbl.setObjectName("SectionTitle")
-        mc.addWidget(m_lbl)
-
-        self.grid = QGridLayout()
-        self.grid.setSpacing(10)
-        self._kv_tiles: dict[str, AnimatedKpiTile] = {}
-        self._kv_labels = self._kv_tiles  # backward-compatible attribute
-        fields = [
-            ("diam", "Diametro D"),
-            ("blades", "Pale / Rotazione"),
-            ("ear", "EAR (Area Svil.)"),
-            ("rake", "Rake Bordo Uscita"),
-            ("p_entry", "Passo Ingresso 0.7R"),
-            ("p_chord", "Passo Corda 0.7R"),
-            ("p_exit", "Passo Uscita / Cup"),
-            ("t_te", "Spessore TE (0.7R)"),
-            ("hub_od", "Diam. Mozzo Esterno"),
-            ("hub_bore", "Foro Mozzo (CFD)"),
-        ]
-        for idx, (k, title) in enumerate(fields):
-            tile = AnimatedKpiTile(title)
-            tile.lbl_value.setStyleSheet("font-size: 15px; font-weight: 700;")
-            self._kv_tiles[k] = tile
-            self.grid.addWidget(tile, idx // 2, idx % 2)
-        mc.addLayout(self.grid)
-        left.addWidget(met_card)
-
-        # Card 3: Radial Sections Table (FIXED key mapping: pitch_in / p_front_in / p_aft_in!)
-        sec_card = GlassCard()
-        sc = QVBoxLayout(sec_card)
-        sc.setContentsMargins(20, 16, 20, 16)
-        sc.setSpacing(10)
-
-        sec_hdr = QHBoxLayout()
-        sec_lbl = QLabel("Distribuzione Radiale Passo & Corda (r/R)")
-        sec_lbl.setObjectName("SectionTitle")
-        self.btn_toggle_secs = AppleButton("Nascondi")
-        self.btn_toggle_secs.setObjectName("GhostBtn")
-        self.btn_toggle_secs.setCheckable(True)
-        self.btn_toggle_secs.setChecked(True)
-        self.btn_toggle_secs.clicked.connect(self._toggle_sections_table)
-        sec_hdr.addWidget(sec_lbl)
-        sec_hdr.addStretch()
-        sec_hdr.addWidget(self.btn_toggle_secs)
-        sc.addLayout(sec_hdr)
-
-        self.tbl_sections = QTableWidget(0, 6)
-        self.tbl_sections.setHorizontalHeaderLabels(
-            ["r/R", "Corda (mm)", "Passo Corda", "Ingresso", "Uscita", "TE (mm)"]
-        )
-        self.tbl_sections.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        style_modern_table(self.tbl_sections, editable=False, row_height=34)
-        self.tbl_sections.setMinimumHeight(210)
-        sc.addWidget(self.tbl_sections)
-        left.addWidget(sec_card)
-
-        # Bottom Action Row
-        act_bar = QHBoxLayout()
-        act_bar.setSpacing(10)
-        self.btn_go_sim = AppleButton("Simula Subito →")
-        self.btn_go_sim.setObjectName("SuccessBtn")
-        self.btn_go_sim.clicked.connect(self.run_quick_sim_requested.emit)
-        self.btn_add_cmp = AppleButton("Aggiungi al Confronto")
-        self.btn_add_cmp.setToolTip("Aggiunge l'elica attiva al confronto A/B affiancato.")
-        self.btn_add_cmp.clicked.connect(self.add_to_comparison_requested.emit)
-        act_bar.addWidget(self.btn_go_sim, 2)
-        act_bar.addWidget(self.btn_add_cmp, 1)
-        left.addLayout(act_bar)
-        left.addStretch()
-
-        left_scroll.setWidget(left_w)
-        splitter.addWidget(left_scroll)
-
-        # RIGHT PANEL: GPU Shaded 3D Viewport + Waterline Controls
-        # IMPORTANT: Do NOT attach QGraphicsDropShadowEffect to an ancestor of QOpenGLWidget (Qt6 FBO bug!)
-        right_card = QFrame()
-        right_card.setObjectName("Card")
-        right = QVBoxLayout(right_card)
-        right.setContentsMargins(16, 16, 16, 14)
-        right.setSpacing(12)
-
-        wl_bar = QHBoxLayout()
-        wl_bar.setSpacing(12)
-        self.chk_wl = AppleSwitch("Piano d'acqua")
+        self.chk_wl = GlassSwitch("Piano d'acqua")
         self.chk_wl.setChecked(True)
         self.chk_wl.toggled.connect(self._update_wl)
+        hero_hdr.addWidget(self.chk_wl)
 
-        self.sld_wl = QSlider(Qt.Horizontal)
+        self.sld_wl = GlassSlider(Qt.Horizontal, unit=" mm")
         self.sld_wl.setRange(-30, 60)
         self.sld_wl.setValue(0)
-        self.sld_wl.setToolTip("Trascina per spostare la linea acqua (0 mm = 50%, +45 mm = Lift giù).")
+        self.sld_wl.setFixedWidth(105)
+        self.sld_wl.setToolTip("Altezza linea acqua: 0 mm = 50% rettilineo, +45 mm = Lift giù.")
         self.sld_wl.valueChanged.connect(self._on_slider_wl)
+        hero_hdr.addWidget(self.sld_wl)
 
         self.spn_wl = QDoubleSpinBox()
         self.spn_wl.setRange(-30.0, 60.0)
         self.spn_wl.setValue(0.0)
         self.spn_wl.setSuffix(" mm")
-        self.spn_wl.setFixedWidth(104)
+        self.spn_wl.setFixedWidth(84)
         self.spn_wl.valueChanged.connect(self._on_spin_wl)
+        hero_hdr.addWidget(self.spn_wl)
 
-        self.btn_reset_cam = AppleButton("Centra 3D")
+        self.btn_reset_cam = GlassButton("Centra")
         self.btn_reset_cam.setObjectName("GhostBtn")
-        wl_bar.addWidget(self.chk_wl)
-        wl_bar.addWidget(self.sld_wl, 1)
-        wl_bar.addWidget(self.spn_wl)
-        wl_bar.addWidget(self.btn_reset_cam)
-        right.addLayout(wl_bar)
+        hero_hdr.addWidget(self.btn_reset_cam)
+        hl.addLayout(hero_hdr)
 
         self.viewer_3d = Propeller3DWidget()
         self.viewer_3d.file_dropped.connect(self.load_file_requested.emit)
         self.btn_reset_cam.clicked.connect(self.viewer_3d.reset_view)
-        right.addWidget(self.viewer_3d, 1)
+        hl.addWidget(self.viewer_3d, 1)
 
         note_3d = QLabel(
-            "Allineamento automatico: albero +Z, avanzamento +Z, rotazione LH (ω < 0). "
-            "Il foro del mozzo è sempre tappato prima della mesh CFD OpenFOAM."
+            "Allineamento automatico (+Z avanti, LH ω < 0)  •  Mozzo sempre tappato in CFD (close_hub_bore=True)"
         )
-        note_3d.setWordWrap(True)
         note_3d.setObjectName("MutedText")
-        right.addWidget(note_3d)
+        hl.addWidget(note_3d)
+        splitter.addWidget(hero_card)
 
-        splitter.addWidget(right_card)
-        splitter.setSizes([500, 740])
+        # =====================================================================
+        # RIGHT: Frosted Load Card + Animated Geometry Bento Mini-Cards + Radial Table
+        # =====================================================================
+        right_scroll = AutoFadeScrollArea()
+        right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        right_w = QWidget()
+        right = QVBoxLayout(right_w)
+        right.setSpacing(12)
+        right.setContentsMargins(2, 0, 8, 4)
+
+        # Card 1: Load & Quick Actions
+        load_card = FrostedGlassCard(radius=28, elevated=True)
+        lc = QVBoxLayout(load_card)
+        lc.setContentsMargins(18, 15, 18, 15)
+        lc.setSpacing(10)
+
+        l_hdr = QHBoxLayout()
+        l_hdr.setSpacing(10)
+        l_hdr.addWidget(IconBadge("propeller", accent_role="accent", size=34))
+        t_lbl = QLabel("Elica Attiva & Caricamento")
+        t_lbl.setObjectName("SectionTitle")
+        l_hdr.addWidget(t_lbl)
+        l_hdr.addStretch()
+        lc.addLayout(l_hdr)
+
+        self.lbl_loaded = QLabel("Trascina un file .stp / .step / .stl nel viewer 3D o usa Sfoglia.")
+        self.lbl_loaded.setWordWrap(True)
+        self.lbl_loaded.setObjectName("MutedText")
+        lc.addWidget(self.lbl_loaded)
+
+        self.skeleton_load = SkeletonBar(height=16, radius=8)
+        self.skeleton_load.hide()
+        lc.addWidget(self.skeleton_load)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+        self.btn_browse = GlassButton("Sfoglia File")
+        self.btn_browse.setObjectName("PrimaryBtn")
+        self.btn_browse.clicked.connect(self._browse_file)
+
+        self.btn_go_sim = GlassButton("Simula")
+        self.btn_go_sim.setObjectName("IndigoBtn")
+        self.btn_go_sim.clicked.connect(self.run_quick_sim_requested.emit)
+
+        self.btn_add_cmp = GlassButton("Confronta")
+        self.btn_add_cmp.clicked.connect(self.add_to_comparison_requested.emit)
+
+        btn_row.addWidget(self.btn_browse, 3)
+        btn_row.addWidget(self.btn_go_sim, 2)
+        btn_row.addWidget(self.btn_add_cmp, 2)
+        lc.addLayout(btn_row)
+
+        ex_row = QHBoxLayout()
+        ex_row.setSpacing(6)
+        for label, fname in (
+            ("F125_OPT_V2", "F125_OPT_V2.step"),
+            ("USA", "USA.stp"),
+            ("B-004-2", "B-004-2.stp"),
+        ):
+            b = GlassButton(label)
+            b.setStyleSheet("padding: 6px 10px; font-size: 12px;")
+            b.clicked.connect(lambda _chk=False, fn=fname: self.load_example_requested.emit(fn))
+            ex_row.addWidget(b, 1)
+        lc.addLayout(ex_row)
+        right.addWidget(load_card)
+
+        # Card 2: Geometry Mini-Cards Bento Grid (with icons & count-up)
+        geo_wrap = FrostedGlassCard(radius=28, elevated=True)
+        gl = QVBoxLayout(geo_wrap)
+        gl.setContentsMargins(18, 14, 18, 16)
+        gl.setSpacing(10)
+
+        g_hdr = QHBoxLayout()
+        g_hdr.setSpacing(10)
+        g_hdr.addWidget(IconBadge("ruler", accent_role="cyan", size=34))
+        gt = QLabel("Geometria & Metrologia (0.7R)")
+        gt.setObjectName("SectionTitle")
+        g_hdr.addWidget(gt)
+        g_hdr.addStretch()
+        gl.addLayout(g_hdr)
+
+        kv_grid = QGridLayout()
+        kv_grid.setSpacing(8)
+        self._kv_tiles: dict[str, AnimatedKpiTile] = {}
+        kv_defs = [
+            ("diam", "Diametro D", "ruler", "accent", 0, 0),
+            ("ear", "EAR Area", "water", "cyan", 0, 1),
+            ("p_chord", "Passo 0.7R", "propeller", "accent", 1, 0),
+            ("p_exit", "Passo Cup", "bolt", "indigo", 1, 1),
+            ("p_entry", "Ingresso 0.7R", "sliders", "indigo", 2, 0),
+            ("rake", "Rake Uscita", "gauge", "warning", 2, 1),
+            ("t_te", "Spessore TE", "cube", "cyan", 3, 0),
+            ("hub_bore", "Mozzo CFD", "shield", "success", 3, 1),
+        ]
+        for k, label, ic, role, rr, cc in kv_defs:
+            tile = AnimatedKpiTile(label, icon_name=ic, accent_role=role)
+            tile.layout().setContentsMargins(12, 10, 12, 10)
+            tile.lbl_value.setStyleSheet("font-size: 16px; font-weight: 700;")
+            self._kv_tiles[k] = tile
+            kv_grid.addWidget(tile, rr, cc)
+        gl.addLayout(kv_grid)
+        right.addWidget(geo_wrap)
+
+        # Card 3: Expandable Radial Pitch & Chord Table
+        sec_card = FrostedGlassCard(radius=26, elevated=True)
+        sl = QVBoxLayout(sec_card)
+        sl.setContentsMargins(18, 12, 18, 14)
+        sl.setSpacing(8)
+
+        shdr = QHBoxLayout()
+        s_title = QLabel("Distribuzione Radiale (0.30R – 0.90R)")
+        s_title.setObjectName("SectionTitle")
+        self.btn_toggle_secs = GlassButton("Mostra")
+        self.btn_toggle_secs.setObjectName("GhostBtn")
+        self.btn_toggle_secs.setCheckable(True)
+        self.btn_toggle_secs.setChecked(False)
+        self.btn_toggle_secs.toggled.connect(self._toggle_sections_table)
+        shdr.addWidget(s_title)
+        shdr.addStretch()
+        shdr.addWidget(self.btn_toggle_secs)
+        sl.addLayout(shdr)
+
+        self.tbl_sections = QTableWidget(0, 6)
+        self.tbl_sections.setHorizontalHeaderLabels([
+            "r/R", "Corda (mm)", "Passo Corda", "Ingresso", "Uscita", "TE (mm)"
+        ])
+        self.tbl_sections.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        style_modern_table(self.tbl_sections, editable=False, row_height=34)
+        self.tbl_sections.setMinimumHeight(210)
+        self.tbl_sections.setVisible(False)
+        sl.addWidget(self.tbl_sections)
+        right.addWidget(sec_card)
+        right.addStretch()
+
+        right_scroll.setWidget(right_w)
+        splitter.addWidget(right_scroll)
+        splitter.setSizes([640, 580])
         self._refresh_icons()
 
     def _refresh_icons(self):
         pal = get_theme_manager().palette
-        self.btn_browse.setIcon(svg_icon("folder", pal.text_on_accent, 15))
+        self.btn_browse.setIcon(svg_icon("folder", "#FFFFFF", 15))
         self.btn_go_sim.setIcon(svg_icon("play", "#FFFFFF", 14))
         self.btn_add_cmp.setIcon(svg_icon("plus", pal.text_primary, 14))
         self.btn_reset_cam.setIcon(svg_icon("refresh", pal.text_secondary, 14))
@@ -282,40 +296,45 @@ class TabPropeller(QWidget):
         if fp:
             self.load_file_requested.emit(fp)
 
-    def display_propeller(self, prop_data: dict, has_known_cfd: bool = False):
+    def _update_loaded_header(self, prop_data: dict, has_known_cfd: bool):
         pal = get_theme_manager().palette
-        self.set_loading_skeleton(False)
         m = prop_data.get("metrology", {})
         nm = prop_data.get("name", "-")
         cfd_txt = "CFD Reale in Cache" if has_known_cfd else "Nuova Geometria (Stima / Esegui CFD)"
         col = pal.success if has_known_cfd else pal.warning
         self.lbl_loaded.setText(
             f"<b style='color:{pal.text_primary}; font-size:14px;'>{nm}</b> "
-            f"<span style='color:{pal.text_muted};'>({prop_data.get('ext', '').upper()} • {m.get('ntri', 0):,} triangoli)</span><br>"
-            f"<span style='color:{col}; font-weight:600;'>● {cfd_txt}</span>  "
-            f"<span style='color:{pal.text_muted};'>• Hash {prop_data.get('geom_hash', '')[:10]}</span>"
+            f"<span style='color:{pal.text_muted};'>({prop_data.get('ext', '').upper()} • {m.get('ntri', 0):,} tri • {m.get('n_blades', 3)}p {m.get('rotation', 'LH')})</span><br>"
+            f"<span style='color:{col}; font-weight:700;'>● {cfd_txt}</span>"
         )
 
-        # Animated count-up for numeric metrology KPIs!
+    def display_propeller(self, prop_data: dict, has_known_cfd: bool = False):
+        pal = get_theme_manager().palette
+        self._last_prop_data = prop_data
+        self._last_has_cfd = has_known_cfd
+        self.set_loading_skeleton(False)
+        m = prop_data.get("metrology", {})
+        nm = prop_data.get("name", "-")
+        self._update_loaded_header(prop_data, has_known_cfd)
+
         self._kv_tiles["diam"].set_value_animated(
             float(m.get("D_mm", 0.0)), "{:.2f}", " mm", start_from_zero=True,
             subtext=f"{m.get('D_in', 0):.3f}\"",
         )
-        self._kv_tiles["blades"].setText(f"{m.get('n_blades', 3)} pale {m.get('rotation', 'LH')}")
         self._kv_tiles["ear"].set_value_animated(float(m.get("EAR", 0.0)), "{:.3f}", "", start_from_zero=True)
-        self._kv_tiles["rake"].set_value_animated(float(m.get("te_rake_deg", 0.0)), "{:.2f}", "°", start_from_zero=True)
-        self._kv_tiles["p_entry"].set_value_animated(float(m.get("pitch_entry_07_in", 0.0)), "{:.2f}", '"', start_from_zero=True)
         self._kv_tiles["p_chord"].set_value_animated(
             float(m.get("pitch_chord_07_in", 0.0)), "{:.2f}", '"', start_from_zero=True,
             subtext=f"{m.get('pitch_07_mm', 0):.1f} mm",
         )
         self._kv_tiles["p_exit"].set_value_animated(float(m.get("pitch_exit_07_in", 0.0)), "{:.2f}", '"', start_from_zero=True)
+        self._kv_tiles["p_entry"].set_value_animated(float(m.get("pitch_entry_07_in", 0.0)), "{:.2f}", '"', start_from_zero=True)
+        self._kv_tiles["rake"].set_value_animated(float(m.get("te_rake_deg", 0.0)), "{:.2f}", "°", start_from_zero=True)
         self._kv_tiles["t_te"].set_value_animated(float(m.get("t_te_07_mm", 0.0)), "{:.2f}", " mm", start_from_zero=True)
-        self._kv_tiles["hub_od"].set_value_animated(float(m.get("hub_od_mm", 0.0)), "{:.2f}", " mm", start_from_zero=True)
         bore = float(m.get("hub_bore_mm", 0.0))
-        self._kv_tiles["hub_bore"].setText(f"{bore:.1f} mm → Tappato" if bore > 1.0 else "Pieno / Chiuso")
+        od = float(m.get("hub_od_mm", 0.0))
+        self._kv_tiles["hub_bore"].setText(f"{bore:.1f} mm → Tappato" if bore > 1.0 else "Mozzo Chiuso")
+        self._kv_tiles["hub_bore"].set_subtext(f"Ø Est. {od:.1f} mm")
 
-        # FIXED BUG: metrology.py exports 'pitch_in', 'p_front_in', 'p_aft_in'!
         secs = m.get("sections", [])
         self.tbl_sections.setRowCount(len(secs))
         for r, s in enumerate(secs):
@@ -333,8 +352,7 @@ class TabPropeller(QWidget):
             ]
             for c, txt in enumerate(vals):
                 fg = pal.accent if is_07 else (pal.text_primary if c in (0, 2) else pal.text_secondary)
-                bg = (10, 132, 255, 28) if is_07 else None
-                it = make_table_item(txt, fg_hex=fg, bg_rgba=bg, bold=is_07 or (c == 0))
-                self.tbl_sections.setItem(r, c, it)
+                bg = (244, 143, 34, 28) if is_07 else None
+                self.tbl_sections.setItem(r, c, make_table_item(txt, fg_hex=fg, bg_rgba=bg, bold=is_07 or (c == 0)))
 
         self.viewer_3d.set_mesh(prop_data.get("aligned_tris_mm", prop_data.get("preview_tris_mm")), label=nm)

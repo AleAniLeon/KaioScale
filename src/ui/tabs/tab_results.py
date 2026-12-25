@@ -1,7 +1,6 @@
 """
-Tab 4 - 4. Risultati: Apple HIG KPI Hero Tiles (Animated Count-Up),
-Color-Coded Engineering Diagnosis, and 60fps pyqtgraph Interactive Sub-Tabs
-(Circuit Lap + 0-120 + Animated GPS Track, CFD A-E Summary, Full CFD Table).
+Page 4 - Risultati: Frosted Glass Bento KPIs + Signature Orange->Yellow & Indigo ArcGauges,
+Spacious Diagnosis Card, and 60fps Pastel pyqtgraph Charts (Giro, 0-120, GPS Live, CFD A-E).
 """
 from __future__ import annotations
 
@@ -11,7 +10,6 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QHBoxLayout,
     QLabel,
-    QFrame,
     QTableWidget,
     QHeaderView,
     QTabWidget,
@@ -19,7 +17,14 @@ from PySide6.QtWidgets import (
 
 from src.ui.design_tokens import get_theme_manager
 from src.ui.theme import style_modern_table, make_table_item
-from src.ui.components import GlassCard, AppleButton, AnimatedKpiTile, svg_icon
+from src.ui.components import (
+    FrostedGlassCard,
+    IconBadge,
+    GlassButton,
+    AnimatedKpiTile,
+    ArcGaugeWidget,
+    svg_icon,
+)
 from src.ui.widgets.charts import DarkChartWidget
 
 
@@ -37,7 +42,7 @@ class TabResults(QWidget):
     def _build_ui(self):
         root = QVBoxLayout(self)
         root.setSpacing(12)
-        root.setContentsMargins(0, 4, 0, 4)
+        root.setContentsMargins(0, 0, 0, 0)
 
         # Header Bar
         hdr = QHBoxLayout()
@@ -45,16 +50,15 @@ class TabResults(QWidget):
         self.lbl_source_badge = QLabel("Nessuna simulazione ancora eseguita")
         self.lbl_source_badge.setObjectName("StatusPill")
 
-        self.btn_add_cmp = AppleButton("Aggiungi al Confronto")
+        self.btn_add_cmp = GlassButton("Aggiungi al Confronto")
         self.btn_add_cmp.setEnabled(False)
         self.btn_add_cmp.clicked.connect(self.add_to_comparison_requested.emit)
 
-        self.btn_cmp_refs = AppleButton("Confronta con 3 Riferimenti")
+        self.btn_cmp_refs = GlassButton("Confronta con 3 Riferimenti")
         self.btn_cmp_refs.setEnabled(False)
-        self.btn_cmp_refs.setToolTip("Mantiene questa elica e la confronta subito con F125_OPT_V2, USA.stp e B-004-2.")
         self.btn_cmp_refs.clicked.connect(self.compare_with_refs_requested.emit)
 
-        self.btn_export = AppleButton("Vai a Export →")
+        self.btn_export = GlassButton("Vai a Export →")
         self.btn_export.setObjectName("PrimaryBtn")
         self.btn_export.clicked.connect(self.go_export_requested.emit)
 
@@ -65,46 +69,63 @@ class TabResults(QWidget):
         hdr.addWidget(self.btn_export)
         root.addLayout(hdr)
 
-        # 6 Animated KPI Tiles
-        kpi_row = QHBoxLayout()
-        kpi_row.setSpacing(10)
+        # Bento Hero Row: 4 Frosted KPI Tiles + 2 Signature ArcGauges (η VOF + Regime)
+        hero_row = QHBoxLayout()
+        hero_row.setSpacing(10)
         self._kpis: dict[str, AnimatedKpiTile] = {}
         specs = [
-            ("lap", "Tempo Giro (1171.2 m)"),
-            ("buoys", "Tempo Boa 1 / Boa 2"),
-            ("vmax", "Vmax & Regime Motore"),
-            ("launch_lift", "0–120 km/h (Con Lift)"),
-            ("launch_nolift", "0–120 km/h (Lift Fisso)"),
-            ("splits", "0–100 / 65–120 (Lift)"),
+            ("lap", "Tempo Giro (1171 m)", "bolt", "accent"),
+            ("vmax", "Vmax Rettilineo", "gauge", "indigo"),
+            ("launch_lift", "0–120 km/h (Con Lift)", "play", "success"),
+            ("launch_nolift", "0–120 (Lift Fisso)", "water", "warning"),
         ]
-        for k, title in specs:
-            tile = AnimatedKpiTile(title)
+        for k, title, ic, role in specs:
+            tile = AnimatedKpiTile(title, icon_name=ic, accent_role=role)
             self._kpis[k] = tile
-            kpi_row.addWidget(tile, 1)
-        root.addLayout(kpi_row)
+            hero_row.addWidget(tile, 2)
 
-        # Diagnosis Card
-        self.diag_card = GlassCard(accent=True)
-        dl = QVBoxLayout(self.diag_card)
+        # Dual ArcGauge Glass Card (exact match to Smart-Home ring gauges!)
+        gauge_card = FrostedGlassCard(radius=26, elevated=True)
+        gl = QHBoxLayout(gauge_card)
+        gl.setContentsMargins(12, 8, 12, 8)
+        gl.setSpacing(8)
+        self.gauge_eta = ArcGaugeWidget("η 128", unit="%", min_val=0.0, max_val=50.0, variant="gradient", size=104, stroke=9.0)
+        self.gauge_rpm = ArcGaugeWidget("Regime", unit="k", min_val=11.0, max_val=15.0, variant="indigo", size=104, stroke=9.0)
+        gl.addWidget(self.gauge_eta)
+        gl.addWidget(self.gauge_rpm)
+        hero_row.addWidget(gauge_card, 3)
+        root.addLayout(hero_row)
+
+        # Spacious Frosted Diagnosis Card
+        self.diag_card = FrostedGlassCard(accent=True, radius=26, elevated=True)
+        dl = QHBoxLayout(self.diag_card)
         dl.setContentsMargins(18, 12, 18, 12)
-        dl.setSpacing(4)
+        dl.setSpacing(14)
+        dl.addWidget(IconBadge("sparkle", accent_role="accent", size=38), 0, Qt.AlignTop)
+        dt = QVBoxLayout()
+        dt.setSpacing(4)
         self.lbl_diag_head = QLabel("Diagnosi Automatica Ingegneristica")
         self.lbl_diag_head.setObjectName("SectionTitle")
         self.lbl_diag_body = QLabel("—")
         self.lbl_diag_body.setWordWrap(True)
-        dl.addWidget(self.lbl_diag_head)
-        dl.addWidget(self.lbl_diag_body)
+        self.lbl_diag_body.setStyleSheet("line-height: 1.35;")
+        dt.addWidget(self.lbl_diag_head)
+        dt.addWidget(self.lbl_diag_body)
+        dl.addLayout(dt, 1)
         root.addWidget(self.diag_card)
 
-        # Clean Pill Sub-Tabs
+        # Charts & Table inside Frosted Bento Card
+        chart_card = FrostedGlassCard(radius=28, elevated=True)
+        cl = QVBoxLayout(chart_card)
+        cl.setContentsMargins(16, 12, 16, 12)
         self.subtabs = QTabWidget()
         self.subtabs.setObjectName("SubTabs")
-        root.addWidget(self.subtabs, 1)
+        cl.addWidget(self.subtabs, 1)
 
-        self.chart_lap = DarkChartWidget(width=10.5, height=4.4)
+        self.chart_lap = DarkChartWidget(width=10.5, height=4.2)
         self.subtabs.addTab(self.chart_lap, "Giro, 0–120 km/h && GPS Live")
 
-        self.chart_cfd = DarkChartWidget(width=10.5, height=4.4)
+        self.chart_cfd = DarkChartWidget(width=10.5, height=4.2)
         self.subtabs.addTab(self.chart_cfd, "Grafici CFD Punti A–E")
 
         tbl_wrap = QWidget()
@@ -120,13 +141,15 @@ class TabResults(QWidget):
         style_modern_table(self.tbl_cfd, editable=False, row_height=36)
         twl.addWidget(self.tbl_cfd)
         self.subtabs.addTab(tbl_wrap, "Tabella Completa Punti CFD A–E")
+
+        root.addWidget(chart_card, 1)
         self._refresh_icons()
 
     def _refresh_icons(self):
         pal = get_theme_manager().palette
         self.btn_add_cmp.setIcon(svg_icon("plus", pal.text_primary, 14))
-        self.btn_cmp_refs.setIcon(svg_icon("compare", pal.accent, 14))
-        self.btn_export.setIcon(svg_icon("export", pal.text_on_accent, 14))
+        self.btn_cmp_refs.setIcon(svg_icon("compare", pal.indigo, 14))
+        self.btn_export.setIcon(svg_icon("export", "#FFFFFF", 14))
 
     def display_results(self, prop_data: dict, sim_results: dict):
         pal = get_theme_manager().palette
@@ -135,19 +158,19 @@ class TabResults(QWidget):
             self.lbl_source_badge.setText(f"● {prop_data.get('name')} — CFD REALE OpenFOAM v2412 (Mozzo Chiuso)")
             self.lbl_source_badge.setStyleSheet(
                 f"background-color: {pal.success_soft}; color: {pal.success}; border: 1px solid {pal.success}; "
-                "padding: 6px 14px; border-radius: 14px; font-weight: 700;"
+                "padding: 6px 14px; border-radius: 16px; font-weight: 700;"
             )
         elif src == "mixed":
-            self.lbl_source_badge.setText(f"◐ {prop_data.get('name')} — Dati Misti (OpenFOAM Reale + Stima)")
+            self.lbl_source_badge.setText(f"◐ {prop_data.get('name')} — Dati Misti (OpenFOAM + Stima)")
             self.lbl_source_badge.setStyleSheet(
-                f"background-color: {pal.accent_soft}; color: {pal.accent}; border: 1px solid {pal.accent}; "
-                "padding: 6px 14px; border-radius: 14px; font-weight: 700;"
+                f"background-color: {pal.indigo_soft}; color: {pal.indigo}; border: 1px solid {pal.indigo}; "
+                "padding: 6px 14px; border-radius: 16px; font-weight: 700;"
             )
         else:
             self.lbl_source_badge.setText(f"▲ {prop_data.get('name')} — STIMA GEOMETRICA (Modello Calibrato)")
             self.lbl_source_badge.setStyleSheet(
                 f"background-color: {pal.warning_soft}; color: {pal.warning}; border: 1px solid {pal.warning}; "
-                "padding: 6px 14px; border-radius: 14px; font-weight: 700;"
+                "padding: 6px 14px; border-radius: 16px; font-weight: 700;"
             )
 
         self.btn_add_cmp.setEnabled(True)
@@ -156,23 +179,23 @@ class TabResults(QWidget):
         lap = sim_results.get("lap", {})
         pl = sim_results.get("pull_lift", {})
         pnl = sim_results.get("pull_nolift", {})
+        cfd = sim_results.get("cfd_points", {})
 
         self._kpis["lap"].set_value_animated(
             float(lap.get("lap_time_s", 0.0)), "{:.2f}", " s",
-            subtext=f"Media {lap.get('avg_speed_kmh', 0):.1f} km/h",
+            subtext=f"Boa {lap.get('buoy1_time_s', 0):.2f} / {lap.get('buoy2_time_s', 0):.2f} s",
         )
-        self._kpis["buoys"].setText(f"{lap.get('buoy1_time_s', 0):.2f} / {lap.get('buoy2_time_s', 0):.2f} s")
-        self._kpis["buoys"].set_subtext(f"Rettilinei {lap.get('straight_time_s', 0):.2f} s")
+        rpm_v = float(pl.get("rpm_eng_vmax", 0.0))
         self._kpis["vmax"].set_value_animated(
             float(lap.get("vmax_kmh", 0.0)), "{:.1f}", " km/h",
-            subtext=f"@ {pl.get('rpm_eng_vmax', 0):.0f} rpm",
+            subtext=f"@ {rpm_v:.0f} rpm  •  Media {lap.get('avg_speed_kmh', 0):.1f}",
         )
         t_l = pl.get("t_0_120_s")
         s_l = pl.get("s_0_120_m")
         if t_l is not None:
             self._kpis["launch_lift"].set_value_animated(
                 float(t_l), "{:.2f}", " s",
-                subtext=f"in {s_l:.0f} m" if s_l else "",
+                subtext=f"{s_l:.0f} m • 0–100 {pl.get('t_0_100_s') or '—'} s" if s_l else "",
             )
         else:
             self._kpis["launch_lift"].setText("—")
@@ -187,21 +210,23 @@ class TabResults(QWidget):
         else:
             self._kpis["launch_nolift"].setText("> 35 s")
 
-        self._kpis["splits"].setText(f"{pl.get('t_0_100_s') or '—'} / {pl.get('t_65_120_s') or '—'} s")
-        self._kpis["splits"].set_subtext("0–100 s  •  65–120 s")
+        # Animate dual ring gauges (η @ 128 km/h & Engine RPM)
+        pt_a = cfd.get("A_highJ", {})
+        eta_a = max(0.0, float(pt_a.get("eta_pct", 0.0)))
+        self.gauge_eta.set_value(eta_a, "{:.1f}", "%", subtext="η @ 128")
+        self.gauge_rpm.set_value(rpm_v / 1000.0, "{:.2f}", "k", subtext="RPM Vmax")
 
         diag = sim_results.get("diagnosis_it" if self.lang == "it" else "diagnosis_en", {})
         b_col = diag.get("badge_color", pal.accent)
-        self.diag_card.setStyleSheet(f"QFrame#CardAccent {{ border-color: {b_col}; }}")
+        self.diag_card.set_accent_border(b_col)
         self.lbl_diag_head.setText(
             f"<span style='color:{b_col}'>[{diag.get('status_code', '—')}]</span> {diag.get('headline', '')}"
         )
         lines = [f"• {b}" for b in diag.get("bullets", [])] + [
-            f"<b style='color:{pal.accent}'>→ {r}</b>" for r in diag.get("recommendations", [])
+            f"<b style='color:{pal.indigo}'>→ {r}</b>" for r in diag.get("recommendations", [])
         ]
         self.lbl_diag_body.setText("<br>".join(lines))
 
-        cfd = sim_results.get("cfd_points", {})
         self.tbl_cfd.setRowCount(len(cfd))
         for r, (pid, pv) in enumerate(cfd.items()):
             is_real = pv.get("source") == "cfd_real"
@@ -209,18 +234,10 @@ class TabResults(QWidget):
             fz_v = float(pv.get("Fz_N", 0.0))
             eta_v = float(pv.get("eta_pct", 0.0))
             row_vals = [
-                pid,
-                tag,
-                f"{pv.get('v_kmh', 0):.0f}",
-                f"{pv.get('rpm_prop', 0):.0f}",
-                f"{pv.get('yaw_deg', 0):.0f}°",
-                f"{pv.get('waterline_y', 0) * 1000:.0f} mm",
-                f"{pv.get('J', 0):.3f}",
-                f"{fz_v:+.1f}",
-                f"{pv.get('Q_Nm', 0):.2f}",
-                f"{pv.get('P_CV', 0):.1f}",
-                f"{eta_v:.1f}%",
-                f"{pv.get('Q_pp_Nm', 0):.1f} Nm",
+                pid, tag, f"{pv.get('v_kmh', 0):.0f}", f"{pv.get('rpm_prop', 0):.0f}",
+                f"{pv.get('yaw_deg', 0):.0f}°", f"{pv.get('waterline_y', 0) * 1000:.0f} mm",
+                f"{pv.get('J', 0):.3f}", f"{fz_v:+.1f}", f"{pv.get('Q_Nm', 0):.2f}",
+                f"{pv.get('P_CV', 0):.1f}", f"{eta_v:.1f}%", f"{pv.get('Q_pp_Nm', 0):.1f} Nm",
             ]
             for c, val in enumerate(row_vals):
                 fg = None

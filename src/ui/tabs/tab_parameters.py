@@ -1,22 +1,21 @@
 """
-Tab 2 - 2. Parametri: Apple HIG Clean 8-pt Grid Parameters with iOS-Style Switches,
-Contextual Controls, Live Peak Shaft Power Indicator, and JSON Preset Persistence.
+Page 2 - Parametri: Frosted Glass Bento Cards with Live ArcGauge Power Preview,
+Indigo/White Spring Switches, Floating-Bubble Sliders, Gradient Mode Segmented Control,
+and JSON Preset Persistence.
 """
 from __future__ import annotations
 
 import copy
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QWidget,
     QVBoxLayout,
     QHBoxLayout,
     QGridLayout,
     QLabel,
-    QFrame,
     QDoubleSpinBox,
     QSpinBox,
     QComboBox,
-    QScrollArea,
     QFileDialog,
     QMessageBox,
     QLineEdit,
@@ -24,8 +23,16 @@ from PySide6.QtWidgets import (
 
 from src.core.constants import DEFAULT_SIM_CONFIG
 from src.core.config import detect_default_mpi_cores, save_preset_json, load_preset_json
-from src.ui.design_tokens import get_theme_manager
-from src.ui.components import GlassCard, AppleSwitch, AppleButton
+from src.ui.components import (
+    FrostedGlassCard,
+    IconBadge,
+    GlassSwitch,
+    GlassButton,
+    GlassSlider,
+    PillSegmentedControl,
+    ArcGaugeWidget,
+    AutoFadeScrollArea,
+)
 
 
 class TabParameters(QWidget):
@@ -41,216 +48,248 @@ class TabParameters(QWidget):
 
     def _build_ui(self):
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 4, 0, 4)
+        outer.setContentsMargins(0, 0, 0, 0)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
+        scroll = AutoFadeScrollArea()
         content = QWidget()
         lay = QVBoxLayout(content)
-        lay.setSpacing(16)
-        lay.setContentsMargins(2, 2, 10, 8)
+        lay.setSpacing(14)
+        lay.setContentsMargins(2, 2, 8, 6)
 
         grid = QGridLayout()
-        grid.setSpacing(16)
+        grid.setSpacing(14)
 
-        # Card 1: Hull & Drivetrain
-        c1 = GlassCard()
-        g1 = QGridLayout(c1)
-        g1.setContentsMargins(20, 18, 20, 18)
-        g1.setVerticalSpacing(12)
-        g1.setHorizontalSpacing(14)
-        t1 = QLabel("Scafo, Trasmissione & Motore 125cc 2T")
+        # Card 1: Hull & Engine + Live ArcGauge CV Preview
+        c1 = FrostedGlassCard(radius=28, elevated=True)
+        c1_l = QVBoxLayout(c1)
+        c1_l.setContentsMargins(22, 18, 22, 18)
+        c1_l.setSpacing(12)
+
+        h1 = QHBoxLayout()
+        h1.setSpacing(10)
+        h1.addWidget(IconBadge("gauge", accent_role="accent", size=34))
+        t1 = QLabel("Scafo & Motore 125cc 2T")
         t1.setObjectName("SectionTitle")
-        g1.addWidget(t1, 0, 0, 1, 2)
+        h1.addWidget(t1)
+        h1.addStretch()
+        c1_l.addLayout(h1)
+
+        body1 = QHBoxLayout()
+        body1.setSpacing(16)
+        g1 = QGridLayout()
+        g1.setVerticalSpacing(10)
+        g1.setHorizontalSpacing(12)
 
         self.spn_mass = QDoubleSpinBox()
         self.spn_mass.setRange(120.0, 320.0)
         self.spn_mass.setSuffix(" kg")
-        self.spn_mass.setToolTip("Peso complessivo barca attrezzata + pilota (default UIM F125 = 190 kg).")
+        self.spn_mass.setToolTip("Peso complessivo barca + pilota (default UIM F125 = 190 kg).")
 
         self.spn_gear = QDoubleSpinBox()
         self.spn_gear.setDecimals(4)
         self.spn_gear.setRange(1.0, 2.5)
         self.spn_gear.setSingleStep(0.01)
-        self.spn_gear.setToolTip("Rapporto riduzione ingranaggi piede (default 14000/9000 = 1.5556:1).")
+        self.spn_gear.setToolTip("Rapporto riduzione piede (default 14000/9000 = 1.5556:1).")
 
         self.spn_pwr_scale = QDoubleSpinBox()
         self.spn_pwr_scale.setDecimals(3)
         self.spn_pwr_scale.setRange(0.70, 1.40)
         self.spn_pwr_scale.setSingleStep(0.02)
-        self.spn_pwr_scale.setToolTip("Moltiplicatore curva coppia/potenza albero (1.060 ≈ 59.9 CV).")
 
         self.spn_rpm_lim = QSpinBox()
         self.spn_rpm_lim.setRange(12500, 16500)
         self.spn_rpm_lim.setSingleStep(100)
         self.spn_rpm_lim.setSuffix(" rpm")
-        self.spn_rpm_lim.setToolTip("Soglia limitatore/anticipo (calo naturale 2T sopra ~14.350 rpm).")
 
         self.ed_eng_curve = QLineEdit()
-        self.ed_eng_curve.setPlaceholderText("Vuoto = curva 125cc 2T calibrata (~60 CV @ 13.8k–14.1k rpm)")
-        self.ed_eng_curve.setToolTip("Opzionale: coppie rpm:Nm (es. 10000:26,13800:30.1,14300:28.1).")
+        self.ed_eng_curve.setPlaceholderText("Curva 125cc 2T calibrata (~60 CV @ 14k)")
 
         for r, (lbl, w) in enumerate([
             ("Peso Barca + Pilota", self.spn_mass),
-            ("Rapporto Piede (14:9)", self.spn_gear),
-            ("Scala Potenza Motore", self.spn_pwr_scale),
-            ("Limitatore Motore", self.spn_rpm_lim),
-            ("Curva Coppia Custom", self.ed_eng_curve),
-        ], start=1):
-            g1.addWidget(QLabel(lbl), r, 0)
+            ("Rapporto Piede", self.spn_gear),
+            ("Scala Potenza", self.spn_pwr_scale),
+            ("Limitatore RPM", self.spn_rpm_lim),
+            ("Curva Custom", self.ed_eng_curve),
+        ]):
+            lb = QLabel(lbl)
+            lb.setObjectName("MutedText")
+            g1.addWidget(lb, r, 0)
             g1.addWidget(w, r, 1)
 
-        self.lbl_eng_peak = QLabel("Picco stimato all'albero: ~59.9 CV")
-        self.lbl_eng_peak.setObjectName("StatusPill")
-        g1.addWidget(self.lbl_eng_peak, 6, 0, 1, 2)
+        body1.addLayout(g1, 1)
+
+        # Live ArcGauge matching reference Thermostat/Lighting rings!
+        gauge_col = QVBoxLayout()
+        gauge_col.setAlignment(Qt.AlignCenter)
+        self.gauge_cv = ArcGaugeWidget("Potenza", unit=" CV", min_val=35.0, max_val=80.0, variant="gradient", size=124, stroke=10.5)
+        self.lbl_derived = QLabel("9000 rpm @ 14k")
+        self.lbl_derived.setObjectName("MutedText")
+        self.lbl_derived.setAlignment(Qt.AlignCenter)
+        gauge_col.addWidget(self.gauge_cv, 0, Qt.AlignCenter)
+        gauge_col.addWidget(self.lbl_derived)
+        body1.addLayout(gauge_col)
+        c1_l.addLayout(body1)
         grid.addWidget(c1, 0, 0)
 
-        # Card 2: Lift Pedal, Trim & Water State
-        c2 = GlassCard()
+        # Card 2: Hydraulic Lift & Water Surface
+        c2 = FrostedGlassCard(radius=28, elevated=True)
         g2 = QGridLayout(c2)
-        g2.setContentsMargins(20, 18, 20, 18)
-        g2.setVerticalSpacing(12)
+        g2.setContentsMargins(22, 18, 22, 18)
+        g2.setVerticalSpacing(10)
         g2.setHorizontalSpacing(14)
-        t2 = QLabel("Pedale Lift, Immersione & Superficie Acqua")
+
+        h2 = QHBoxLayout()
+        h2.setSpacing(10)
+        h2.addWidget(IconBadge("water", accent_role="indigo", size=34))
+        t2 = QLabel("Pedale Lift & Superficie Acqua")
         t2.setObjectName("SectionTitle")
-        g2.addWidget(t2, 0, 0, 1, 2)
+        h2.addWidget(t2)
+        h2.addStretch()
+        g2.addLayout(h2, 0, 0, 1, 2)
 
-        self.spn_base_sub = QDoubleSpinBox()
-        self.spn_base_sub.setRange(30.0, 75.0)
-        self.spn_base_sub.setSuffix(" %")
-        self.spn_base_sub.setToolTip("Immersione disco elica in rettilineo (default = 50%, asse Y=0).")
+        self.spn_imm = QDoubleSpinBox()
+        self.spn_imm.setRange(30.0, 85.0)
+        self.spn_imm.setSuffix(" %")
 
-        self.chk_lift = AppleSwitch("Pedale Lift attivo in partenza / uscita boa")
-        self.chk_lift.setToolTip("Abbassa il motore idraulicamente allo spunto e rilascia in planata.")
+        self.chk_lift = GlassSwitch("Pedale Lift attivo in partenza / uscita boa")
 
         self.spn_lift_mm = QDoubleSpinBox()
-        self.spn_lift_mm.setRange(0.0, 70.0)
+        self.spn_lift_mm.setRange(0.0, 80.0)
         self.spn_lift_mm.setSuffix(" mm")
 
         self.spn_lift_rel = QDoubleSpinBox()
-        self.spn_lift_rel.setRange(2.0, 20.0)
+        self.spn_lift_rel.setRange(1.0, 25.0)
         self.spn_lift_rel.setSuffix(" cm/s")
 
         self.cmb_water = QComboBox()
-        self.cmb_water.addItem("Acqua Liscia / Lago Calmo (Flat)", "flat")
-        self.cmb_water.addItem("Acqua Mossa / Ondina (Choppy)", "choppy")
+        self.cmb_water.addItem("Acqua Liscia / Lago Calmo", "smooth")
+        self.cmb_water.addItem("Acqua Mossa / Choppy", "choppy")
 
         self.spn_wave = QDoubleSpinBox()
-        self.spn_wave.setRange(0.0, 0.45)
-        self.spn_wave.setSingleStep(0.03)
+        self.spn_wave.setRange(0.0, 0.50)
+        self.spn_wave.setSingleStep(0.02)
         self.spn_wave.setSuffix(" m")
 
         self.spn_aer = QDoubleSpinBox()
-        self.spn_aer.setRange(0.0, 0.30)
+        self.spn_aer.setRange(0.0, 0.35)
         self.spn_aer.setSingleStep(0.02)
 
-        g2.addWidget(QLabel("Immersione Base Rettilineo"), 1, 0)
-        g2.addWidget(self.spn_base_sub, 1, 1)
+        g2.addWidget(self._muted("Immersione Rettilineo"), 1, 0)
+        g2.addWidget(self.spn_imm, 1, 1)
         g2.addWidget(self.chk_lift, 2, 0, 1, 2)
-        self.lbl_lift_mm = QLabel("Corsa Lift Motore")
-        g2.addWidget(self.lbl_lift_mm, 3, 0)
+        g2.addWidget(self._muted("Corsa Lift Motore"), 3, 0)
         g2.addWidget(self.spn_lift_mm, 3, 1)
-        self.lbl_lift_rel = QLabel("Velocità Rilascio Lift")
-        g2.addWidget(self.lbl_lift_rel, 4, 0)
+        g2.addWidget(self._muted("Velocità Rilascio"), 4, 0)
         g2.addWidget(self.spn_lift_rel, 4, 1)
-        g2.addWidget(QLabel("Stato Superficie Acqua"), 5, 0)
+        g2.addWidget(self._muted("Stato Acqua"), 5, 0)
         g2.addWidget(self.cmb_water, 5, 1)
-        self.lbl_wave = QLabel("Altezza Onda (se mossa)")
-        g2.addWidget(self.lbl_wave, 6, 0)
-        g2.addWidget(self.spn_wave, 6, 1)
-        self.lbl_aer = QLabel("Intermittenza Ventilazione")
-        g2.addWidget(self.lbl_aer, 7, 0)
-        g2.addWidget(self.spn_aer, 7, 1)
+        g2.addWidget(self._muted("Altezza Onda / Ventilaz."), 6, 0)
+        w_row = QHBoxLayout()
+        w_row.setSpacing(8)
+        w_row.addWidget(self.spn_wave)
+        w_row.addWidget(self.spn_aer)
+        g2.addLayout(w_row, 6, 1)
         grid.addWidget(c2, 0, 1)
 
-        # Card 3: Track
-        c3 = GlassCard()
+        # Card 3: Circuit
+        c3 = FrostedGlassCard(radius=28, elevated=True)
         g3 = QGridLayout(c3)
-        g3.setContentsMargins(20, 18, 20, 18)
-        g3.setVerticalSpacing(12)
+        g3.setContentsMargins(22, 18, 22, 18)
+        g3.setVerticalSpacing(10)
         g3.setHorizontalSpacing(14)
+
+        h3 = QHBoxLayout()
+        h3.setSpacing(10)
+        h3.addWidget(IconBadge("chart", accent_role="cyan", size=34))
         t3 = QLabel("Circuito Gara UIM Hydro GP")
         t3.setObjectName("SectionTitle")
-        g3.addWidget(t3, 0, 0, 1, 2)
+        h3.addWidget(t3)
+        h3.addStretch()
+        g3.addLayout(h3, 0, 0, 1, 2)
 
-        self.cmb_circuit = QComboBox()
-        self.cmb_circuit.addItem("Giro Riferimento Reale (1171.2 m — UIM F125, 2 boe SX 1.52g)", "reference")
-        self.cmb_circuit.addItem("Circuito Personalizzato (Ovale Parametrico)", "custom")
+        self.cmb_track = QComboBox()
+        self.cmb_track.addItem("Giro Riferimento Reale (1171.2 m — 2 boe SX 1.52g)", "reference")
+        self.cmb_track.addItem("Circuito Ovale Personalizzato", "custom")
 
-        self.spn_circ_len = QDoubleSpinBox()
-        self.spn_circ_len.setRange(500.0, 3000.0)
-        self.spn_circ_len.setSuffix(" m")
+        self.spn_track_len = QDoubleSpinBox()
+        self.spn_track_len.setRange(400.0, 3000.0)
+        self.spn_track_len.setSuffix(" m")
 
-        self.spn_turn_r = QDoubleSpinBox()
-        self.spn_turn_r.setRange(22.0, 140.0)
-        self.spn_turn_r.setSuffix(" m")
+        self.spn_buoy_r = QDoubleSpinBox()
+        self.spn_buoy_r.setRange(15.0, 120.0)
+        self.spn_buoy_r.setSuffix(" m")
 
-        g3.addWidget(QLabel("Tipo Circuito"), 1, 0)
-        g3.addWidget(self.cmb_circuit, 1, 1)
-        self.lbl_circ_len = QLabel("Lunghezza Giro Custom")
-        g3.addWidget(self.lbl_circ_len, 2, 0)
-        g3.addWidget(self.spn_circ_len, 2, 1)
-        self.lbl_turn_r = QLabel("Raggio Boa Custom")
-        g3.addWidget(self.lbl_turn_r, 3, 0)
-        g3.addWidget(self.spn_turn_r, 3, 1)
+        g3.addWidget(self._muted("Tipo Circuito"), 1, 0)
+        g3.addWidget(self.cmb_track, 1, 1)
+        g3.addWidget(self._muted("Lunghezza Giro Custom"), 2, 0)
+        g3.addWidget(self.spn_track_len, 2, 1)
+        g3.addWidget(self._muted("Raggio Boa Custom"), 3, 0)
+        g3.addWidget(self.spn_buoy_r, 3, 1)
         grid.addWidget(c3, 1, 0)
 
-        # Card 4: CFD Hardware & Mesh Quality
-        c4 = GlassCard()
+        # Card 4: CFD Solver & Hardware
+        c4 = FrostedGlassCard(radius=28, elevated=True)
         g4 = QGridLayout(c4)
-        g4.setContentsMargins(20, 18, 20, 18)
-        g4.setVerticalSpacing(12)
+        g4.setContentsMargins(22, 18, 22, 18)
+        g4.setVerticalSpacing(10)
         g4.setHorizontalSpacing(14)
-        t4 = QLabel("Solver CFD OpenFOAM v2412 & Hardware")
-        t4.setObjectName("SectionTitle")
-        g4.addWidget(t4, 0, 0, 1, 2)
 
-        self.cmb_mode = QComboBox()
-        self.cmb_mode.addItem("Modalità RAPIDA (Simulatore Calibrato / Stima)", "rapida")
-        self.cmb_mode.addItem("Modalità COMPLETA (CFD OpenFOAM interFoam + Simulatore)", "completa")
+        h4 = QHBoxLayout()
+        h4.setSpacing(10)
+        h4.addWidget(IconBadge("cpu", accent_role="accent", size=34))
+        t4 = QLabel("Solver CFD OpenFOAM v2412")
+        t4.setObjectName("SectionTitle")
+        h4.addWidget(t4)
+        h4.addStretch()
+        g4.addLayout(h4, 0, 0, 1, 2)
+
+        self.seg_mode = PillSegmentedControl(
+            [("Rapida", "bolt"), ("Completa CFD", "cpu")],
+            pill_style="gradient",
+            height=38,
+        )
 
         self.cmb_mesh = QComboBox()
-        self.cmb_mesh.addItem("Bozza (~100k celle — test rapido)", "bozza")
+        self.cmb_mesh.addItem("Bozza (~100k celle — rapida)", "bozza")
         self.cmb_mesh.addItem("Standard (~200k celle — validata)", "standard")
-        self.cmb_mesh.addItem("Fine (~380k celle — alta risoluzione)", "fine")
+        self.cmb_mesh.addItem("Fine (~340k celle — alta ris.)", "fine")
 
         self.spn_cores = QSpinBox()
-        self.spn_cores.setRange(1, max(16, (detect_default_mpi_cores() + 1) * 2))
-        self.spn_cores.setToolTip("Processi MPI paralleli OpenFOAM (default automatico = N − 1).")
+        self.spn_cores.setRange(1, max(1, detect_default_mpi_cores() + 1))
 
-        self.chk_cache = AppleSwitch("Usa Cache CFD (evita ricalcoli identici)")
+        self.chk_cache = GlassSwitch("Usa Cache CFD (evita ricalcoli identici)")
 
-        g4.addWidget(QLabel("Modalità Default"), 1, 0)
-        g4.addWidget(self.cmb_mode, 1, 1)
-        g4.addWidget(QLabel("Qualità Mesh OpenFOAM"), 2, 0)
+        g4.addWidget(self._muted("Modalità Default"), 1, 0)
+        g4.addWidget(self.seg_mode, 1, 1)
+        g4.addWidget(self._muted("Qualità Mesh OpenFOAM"), 2, 0)
         g4.addWidget(self.cmb_mesh, 2, 1)
-        g4.addWidget(QLabel("Core CPU Paralleli (MPI)"), 3, 0)
+        g4.addWidget(self._muted("Core CPU Paralleli (MPI)"), 3, 0)
         g4.addWidget(self.spn_cores, 3, 1)
         g4.addWidget(self.chk_cache, 4, 0, 1, 2)
         grid.addWidget(c4, 1, 1)
 
         lay.addLayout(grid)
 
-        # Presets Bar
-        p_card = GlassCard()
-        p_row = QHBoxLayout(p_card)
-        p_row.setContentsMargins(20, 14, 20, 14)
-        p_row.setSpacing(10)
-        btn_save_p = AppleButton("Salva Preset JSON…")
-        btn_save_p.clicked.connect(self._on_save_preset)
-        btn_load_p = AppleButton("Carica Preset JSON…")
-        btn_load_p.clicked.connect(self._on_load_preset)
-        btn_def = AppleButton("Ripristina Default UIM F125")
-        btn_def.clicked.connect(self._on_reset_defaults)
-        p_row.addWidget(btn_save_p)
-        p_row.addWidget(btn_load_p)
-        p_row.addWidget(btn_def)
-        p_row.addStretch()
-        self.lbl_live = QLabel("● Sincronizzazione live con Simulazione Rapida")
-        self.lbl_live.setObjectName("MutedText")
-        p_row.addWidget(self.lbl_live)
-        lay.addWidget(p_card)
+        # Preset Pill Footer Card
+        bar_card = FrostedGlassCard(radius=24, elevated=True)
+        bl = QHBoxLayout(bar_card)
+        bl.setContentsMargins(18, 12, 18, 12)
+        bl.setSpacing(10)
+        btn_save = GlassButton("Salva Preset JSON…")
+        btn_save.clicked.connect(self._on_save_preset)
+        btn_load = GlassButton("Carica Preset JSON…")
+        btn_load.clicked.connect(self._on_load_preset)
+        btn_reset = GlassButton("Ripristina Default F125")
+        btn_reset.setObjectName("GhostBtn")
+        btn_reset.clicked.connect(self._on_reset)
+        bl.addWidget(btn_save)
+        bl.addWidget(btn_load)
+        bl.addWidget(btn_reset)
+        bl.addStretch()
+        lbl_sync = QLabel("● Sincronizzazione live con simulazione rapida")
+        lbl_sync.setObjectName("MutedText")
+        bl.addWidget(lbl_sync)
+        lay.addWidget(bar_card)
         lay.addStretch()
 
         scroll.setWidget(content)
@@ -258,131 +297,114 @@ class TabParameters(QWidget):
 
         for w in (
             self.spn_mass, self.spn_gear, self.spn_pwr_scale, self.spn_rpm_lim,
-            self.spn_base_sub, self.spn_lift_mm, self.spn_lift_rel, self.spn_wave,
-            self.spn_aer, self.spn_circ_len, self.spn_turn_r, self.spn_cores,
+            self.spn_imm, self.spn_lift_mm, self.spn_lift_rel, self.spn_wave,
+            self.spn_aer, self.spn_track_len, self.spn_buoy_r, self.spn_cores,
         ):
             w.valueChanged.connect(self._emit_config)
-        for cb in (self.cmb_water, self.cmb_circuit, self.cmb_mode, self.cmb_mesh):
-            cb.currentIndexChanged.connect(self._emit_config)
+        self.ed_eng_curve.editingFinished.connect(self._emit_config)
+        for c in (self.cmb_water, self.cmb_track, self.cmb_mesh):
+            c.currentIndexChanged.connect(self._emit_config)
+        self.seg_mode.currentChanged.connect(self._emit_config)
         self.chk_lift.toggled.connect(self._emit_config)
         self.chk_cache.toggled.connect(self._emit_config)
-        self.ed_eng_curve.editingFinished.connect(self._emit_config)
-        self._refresh_dynamic_controls()
 
-    def _refresh_dynamic_controls(self):
+    @staticmethod
+    def _muted(text: str) -> QLabel:
+        lb = QLabel(text)
+        lb.setObjectName("MutedText")
+        return lb
+
+    def _update_context_states(self):
         lift_on = self.chk_lift.isChecked()
-        for w in (self.lbl_lift_mm, self.spn_lift_mm, self.lbl_lift_rel, self.spn_lift_rel):
-            w.setEnabled(lift_on)
-
+        self.spn_lift_mm.setEnabled(lift_on)
+        self.spn_lift_rel.setEnabled(lift_on)
         choppy = (self.cmb_water.currentData() == "choppy")
-        for w in (self.lbl_wave, self.spn_wave, self.lbl_aer, self.spn_aer):
-            w.setEnabled(choppy)
+        self.spn_wave.setEnabled(choppy)
+        self.spn_aer.setEnabled(choppy)
+        custom = (self.cmb_track.currentData() == "custom")
+        self.spn_track_len.setEnabled(custom)
+        self.spn_buoy_r.setEnabled(custom)
 
-        custom_circ = (self.cmb_circuit.currentData() == "custom")
-        for w in (self.lbl_circ_len, self.spn_circ_len, self.lbl_turn_r, self.spn_turn_r):
-            w.setEnabled(custom_circ)
-
-        cv_peak = 59.9 * (self.spn_pwr_scale.value() / 1.060)
-        rpm_prop_ref = 14000.0 / max(0.5, self.spn_gear.value())
-        self.lbl_eng_peak.setText(f"Picco stimato all'albero: ~{cv_peak:.1f} CV  •  {rpm_prop_ref:.0f} rpm elica @ 14k")
-
-    def _parse_custom_curve(self) -> dict | None:
-        txt = self.ed_eng_curve.text().strip()
-        if not txt:
-            return None
-        try:
-            pairs = []
-            for part in txt.replace(";", ",").split(","):
-                if ":" in part:
-                    r, tq = part.split(":", 1)
-                    pairs.append((float(r.strip()), float(tq.strip())))
-            if len(pairs) >= 3:
-                pairs.sort()
-                return {"rpm_pts": [p[0] for p in pairs], "tq_crank_pts": [p[1] for p in pairs]}
-        except Exception:
-            pass
-        return None
-
-    def get_config(self) -> dict:
-        cfg = copy.deepcopy(self._cfg)
-        cfg.update({
-            "mass_kg": round(self.spn_mass.value(), 2),
-            "gear_ratio": round(self.spn_gear.value(), 6),
-            "power_scale": round(self.spn_pwr_scale.value(), 4),
-            "rpm_limit_eng": float(self.spn_rpm_lim.value()),
-            "custom_engine_curve": self._parse_custom_curve(),
-            "base_submergence_pct": round(self.spn_base_sub.value(), 1),
-            "lift_active": self.chk_lift.isChecked(),
-            "lift_stroke_mm": round(self.spn_lift_mm.value(), 1),
-            "lift_release_cm_s": round(self.spn_lift_rel.value(), 2),
-            "water_state": self.cmb_water.currentData(),
-            "wave_height_m": round(self.spn_wave.value(), 3) if self.cmb_water.currentData() == "choppy" else 0.0,
-            "choppy_aeration": round(self.spn_aer.value(), 3) if self.cmb_water.currentData() == "choppy" else 0.0,
-            "circuit_mode": self.cmb_circuit.currentData(),
-            "custom_circuit_length_m": round(self.spn_circ_len.value(), 1),
-            "custom_corner_radius_m": round(self.spn_turn_r.value(), 1),
-            "sim_mode": self.cmb_mode.currentData(),
-            "mesh_quality": self.cmb_mesh.currentData(),
-            "cpu_cores": int(self.spn_cores.value()),
-            "use_cfd_cache": self.chk_cache.isChecked(),
-        })
-        return cfg
+        cv_peak = 56.5 * self.spn_pwr_scale.value()
+        rpm_p = 14000.0 / max(0.5, self.spn_gear.value())
+        self.gauge_cv.set_value(cv_peak, "{:.1f}", " CV", subtext="Picco Albero")
+        self.lbl_derived.setText(f"{rpm_p:.0f} rpm elica @ 14k")
 
     def apply_config_to_widgets(self, cfg: dict):
-        self._cfg = copy.deepcopy(cfg)
         self.blockSignals(True)
         self.spn_mass.setValue(float(cfg.get("mass_kg", 190.0)))
         self.spn_gear.setValue(float(cfg.get("gear_ratio", 14000.0 / 9000.0)))
-        self.spn_pwr_scale.setValue(float(cfg.get("power_scale", 1.06)))
-        self.spn_rpm_lim.setValue(int(cfg.get("rpm_limit_eng", 14800)))
-        self.spn_base_sub.setValue(float(cfg.get("base_submergence_pct", 50.0)))
-        self.chk_lift.setChecked(bool(cfg.get("lift_active", True)))
-        self.spn_lift_mm.setValue(float(cfg.get("lift_stroke_mm", 45.0)))
-        self.spn_lift_rel.setValue(float(cfg.get("lift_release_cm_s", 7.0)))
-        idx_w = self.cmb_water.findData(cfg.get("water_state", "flat"))
-        if idx_w >= 0:
-            self.cmb_water.setCurrentIndex(idx_w)
-        self.spn_wave.setValue(float(cfg.get("wave_height_m", 0.08 if cfg.get("water_state") == "choppy" else 0.0)))
+        self.spn_pwr_scale.setValue(float(cfg.get("engine_power_scale", 1.06)))
+        self.spn_rpm_lim.setValue(int(cfg.get("rpm_limiter", 14800)))
+        self.ed_eng_curve.setText(str(cfg.get("engine_curve_custom", "")))
+        self.spn_imm.setValue(float(cfg.get("base_immersion_pct", 50.0)))
+        self.chk_lift.setChecked(bool(cfg.get("lift_enabled", True)))
+        self.spn_lift_mm.setValue(float(cfg.get("lift_travel_mm", 45.0)))
+        self.spn_lift_rel.setValue(float(cfg.get("lift_release_rate_cm_s", 7.0)))
+        self._set_combo(self.cmb_water, cfg.get("water_state", "smooth"))
+        self.spn_wave.setValue(float(cfg.get("wave_height_m", 0.0)))
         self.spn_aer.setValue(float(cfg.get("choppy_aeration", 0.0)))
-        idx_c = self.cmb_circuit.findData(cfg.get("circuit_mode", "reference"))
-        if idx_c >= 0:
-            self.cmb_circuit.setCurrentIndex(idx_c)
-        self.spn_circ_len.setValue(float(cfg.get("custom_circuit_length_m", 1171.2)))
-        self.spn_turn_r.setValue(float(cfg.get("custom_corner_radius_m", 45.0)))
-        idx_m = self.cmb_mode.findData(cfg.get("sim_mode", "rapida"))
-        if idx_m >= 0:
-            self.cmb_mode.setCurrentIndex(idx_m)
-        idx_mq = self.cmb_mesh.findData(cfg.get("mesh_quality", "standard"))
-        if idx_mq >= 0:
-            self.cmb_mesh.setCurrentIndex(idx_mq)
-        self.spn_cores.setValue(int(cfg.get("cpu_cores") or detect_default_mpi_cores()))
+        self._set_combo(self.cmb_track, cfg.get("circuit_mode", "reference"))
+        self.spn_track_len.setValue(float(cfg.get("custom_circuit_length_m", 1171.2)))
+        self.spn_buoy_r.setValue(float(cfg.get("custom_buoy_radius_m", 45.0)))
+        self.seg_mode.set_current_index(1 if cfg.get("sim_mode") == "completa" else 0, animate=False, emit_signal=False)
+        self._set_combo(self.cmb_mesh, cfg.get("mesh_quality", "standard"))
+        self.spn_cores.setValue(int(cfg.get("cpu_cores", detect_default_mpi_cores())))
         self.chk_cache.setChecked(bool(cfg.get("use_cfd_cache", True)))
         self.blockSignals(False)
-        self._refresh_dynamic_controls()
+        self._update_context_states()
+
+    @staticmethod
+    def _set_combo(cmb: QComboBox, data_val):
+        idx = cmb.findData(data_val)
+        if idx >= 0:
+            cmb.setCurrentIndex(idx)
+
+    def get_config(self) -> dict:
+        return {
+            "mass_kg": self.spn_mass.value(),
+            "gear_ratio": self.spn_gear.value(),
+            "engine_power_scale": self.spn_pwr_scale.value(),
+            "rpm_limiter": self.spn_rpm_lim.value(),
+            "engine_curve_custom": self.ed_eng_curve.text().strip(),
+            "base_immersion_pct": self.spn_imm.value(),
+            "lift_enabled": self.chk_lift.isChecked(),
+            "lift_travel_mm": self.spn_lift_mm.value(),
+            "lift_release_rate_cm_s": self.spn_lift_rel.value(),
+            "water_state": self.cmb_water.currentData(),
+            "wave_height_m": self.spn_wave.value(),
+            "choppy_aeration": self.spn_aer.value(),
+            "circuit_mode": self.cmb_track.currentData(),
+            "custom_circuit_length_m": self.spn_track_len.value(),
+            "custom_buoy_radius_m": self.spn_buoy_r.value(),
+            "sim_mode": "completa" if self.seg_mode.current_index() == 1 else "rapida",
+            "mesh_quality": self.cmb_mesh.currentData(),
+            "cpu_cores": self.spn_cores.value(),
+            "use_cfd_cache": self.chk_cache.isChecked(),
+        }
 
     def _emit_config(self):
-        self._refresh_dynamic_controls()
+        self._update_context_states()
         self.config_changed.emit(self.get_config())
 
     def _on_save_preset(self):
-        fp, _ = QFileDialog.getSaveFileName(self, "Salva Preset KaioScale", "kaioscale_preset.json", "Preset JSON (*.json)")
+        fp, _ = QFileDialog.getSaveFileName(self, "Salva Preset JSON", "preset_f125.json", "JSON (*.json)")
         if fp:
             save_preset_json(fp, self.get_config())
-            QMessageBox.information(self, "Preset Salvato", f"Configurazione salvata in:\n{fp}")
+            QMessageBox.information(self, "Preset Salvato", f"Preset salvato in:\n{fp}")
 
     def _on_load_preset(self):
-        fp, _ = QFileDialog.getOpenFileName(self, "Carica Preset KaioScale", "", "Preset JSON (*.json)")
+        fp, _ = QFileDialog.getOpenFileName(self, "Carica Preset JSON", "", "JSON (*.json)")
         if fp:
             try:
                 cfg, mat = load_preset_json(fp)
                 self.apply_config_to_widgets(cfg)
                 self.preset_loaded.emit(cfg, mat)
             except Exception as e:
-                QMessageBox.warning(self, "Errore Preset", str(e))
+                QMessageBox.critical(self, "Errore Preset", str(e))
 
-    def _on_reset_defaults(self):
+    def _on_reset(self):
         cfg = copy.deepcopy(DEFAULT_SIM_CONFIG)
         cfg["cpu_cores"] = detect_default_mpi_cores()
         self.apply_config_to_widgets(cfg)
-        self.ed_eng_curve.clear()
         self._emit_config()

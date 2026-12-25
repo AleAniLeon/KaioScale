@@ -118,6 +118,8 @@ def main() -> int:
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
     app.setApplicationName("KaioScale")
+    from src.ui.logo import render_logo_icon
+    app.setWindowIcon(render_logo_icon("light"))
     _init_theme_for_app(app)
 
     # Verify offline license + EULA on startup

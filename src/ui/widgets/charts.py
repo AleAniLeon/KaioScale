@@ -1,14 +1,14 @@
 """
-60 FPS Fluid Interactive Chart Engine powered by pyqtgraph (Qt6 GraphicsView).
+60 FPS Pastel Frosted Interactive Chart Engine powered by pyqtgraph (Qt6 GraphicsView).
 Features:
-  - Progressive left-to-right curve draw-in animation (780ms OutCubic)
-  - Smooth bar growth from 0 to target value
-  - Inertia hover crosshair + floating glass tooltip readout
-  - Interactive legend toggling & smooth wheel zoom / pan
-  - Animated GPS circuit track with fading comet trail synchronized with lap/0-120 speed
-  - Elegant non-empty placeholder state for OpenFOAM live residuals
+  - Soft pastel curves with translucent gradient area fill beneath
+  - Frameless ultra-light axes on transparent frosted glass backdrop
+  - Progressive left-to-right curve draw-in (760ms OutCubic) & smooth bar growth
+  - Inertia crosshair + enlarged hover dot + clamped frosted glass tooltip (NEVER clips edges!)
+  - Clickable pill legend & smooth wheel zoom / pan
+  - Animated GPS circuit track with warm Orange->Yellow comet trail synced to 0-120 km/h curve
+  - Live scrolling OpenFOAM residuals with elegant non-empty placeholder
   - Smooth A/B morphing transition on comparison updates
-  - Full Dark & Light Apple HIG theme reactivity + Reduce Motion support
 """
 from __future__ import annotations
 
@@ -17,8 +17,8 @@ import numpy as np
 import pyqtgraph as pg
 
 from PySide6.QtCore import Qt, QTimer, QEasingCurve, QVariantAnimation
-from PySide6.QtGui import QColor, QFont
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame
+from PySide6.QtGui import QColor, QFont, QLinearGradient, QBrush
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout
 
 from src.ui.design_tokens import (
     get_theme_manager,
@@ -31,34 +31,53 @@ from src.ui.design_tokens import (
 pg.setConfigOptions(antialias=True, useOpenGL=False)
 
 
+def _area_brush(hex_col: str, alpha_top: int = 44) -> QBrush:
+    c = parse_color(hex_col)
+    return QBrush(QColor(c.red(), c.green(), c.blue(), alpha_top))
+
+
 def _style_plot_widget(pw: pg.PlotWidget, title: str, xlabel: str = "", ylabel: str = ""):
     pal = get_theme_manager().palette
-    pw.setBackground(pal.chart_bg)
-    pw.showGrid(x=True, y=True, alpha=0.22 if pal.is_dark else 0.35)
+    pw.setBackground(None)
+    pw.setStyleSheet("background: transparent; border: none;")
+    pw.showGrid(x=True, y=True, alpha=0.14 if not pal.is_dark else 0.18)
     pi = pw.getPlotItem()
     pi.setMenuEnabled(False)
-    pi.setTitle(title, color=pal.text_primary, size="11pt", bold=True)
-    for ax_name in ("bottom", "left", "right"):
+    pi.setTitle(title, color=pal.text_primary, size="10.5pt", bold=True)
+    # Remove top/right box frame for ultra-clean Apple/smart-home aesthetic
+    pi.showAxis("top", False)
+    pi.showAxis("right", False)
+    grid_col = parse_color(pal.chart_grid)
+    grid_col.setAlpha(110)
+    for ax_name in ("bottom", "left"):
         ax = pi.getAxis(ax_name)
-        ax.setPen(pg.mkPen(pal.chart_grid, width=1))
+        ax.setPen(pg.mkPen(grid_col, width=1.0))
         ax.setTextPen(pg.mkPen(pal.chart_axis))
         ax.setTickFont(make_tabular_font(8))
     if xlabel:
-        pi.setLabel("bottom", xlabel, color=pal.text_secondary)
+        pi.setLabel("bottom", xlabel, color=pal.text_muted)
     if ylabel:
-        pi.setLabel("left", ylabel, color=pal.text_secondary)
+        pi.setLabel("left", ylabel, color=pal.text_muted)
     pw.setMouseEnabled(x=True, y=True)
     return pi
 
 
 def _attach_crosshair(pw: pg.PlotWidget, x_unit: str, y_unit: str, curves_ref: list):
-    """Attach smooth hover vertical crosshair and floating readout label."""
+    """Attach smooth hover vertical crosshair, enlarged hover marker, and edge-clamped frosted tooltip."""
     pal = get_theme_manager().palette
-    vline = pg.InfiniteLine(angle=90, movable=False, pen=pg.mkPen(pal.accent, width=1.1, style=Qt.DashLine))
+    vline = pg.InfiniteLine(angle=90, movable=False, pen=pg.mkPen(pal.indigo, width=1.2, style=Qt.DashLine))
     vline.setVisible(False)
     pw.addItem(vline, ignoreBounds=True)
 
-    tip = pg.TextItem(anchor=(0, 1), fill=pg.mkBrush(parse_color(pal.bg_toast)), border=pg.mkPen(parse_color(pal.border_card)))
+    hover_dot = pg.ScatterPlotItem(pxMode=True)
+    hover_dot.setVisible(False)
+    pw.addItem(hover_dot, ignoreBounds=True)
+
+    tip = pg.TextItem(
+        anchor=(0, 1),
+        fill=pg.mkBrush(parse_color(pal.bg_toast)),
+        border=pg.mkPen(parse_color(pal.glass_border), width=1.2),
+    )
     tip.setColor(pal.text_primary)
     tip.setFont(make_tabular_font(8, QFont.DemiBold))
     tip.setVisible(False)
@@ -81,23 +100,32 @@ def _attach_crosshair(pw: pg.PlotWidget, x_unit: str, y_unit: str, curves_ref: l
 
             lines = [f"{cx:.1f} {x_unit}"]
             y_anchor = float(mp.y())
-            for lbl, xs, ys, _col in curves_ref:
+            dot_pts = []
+            for lbl, xs, ys, col in curves_ref:
                 if len(xs) >= 2 and xs[0] <= cx <= xs[-1]:
                     yv = float(np.interp(cx, xs, ys))
                     lines.append(f"{lbl}: {yv:.1f} {y_unit}")
                     y_anchor = yv
+                    dot_pts.append({"pos": (cx, yv), "size": 10, "brush": pg.mkBrush(col), "pen": pg.mkPen("#FFFFFF", width=2.0)})
+            if dot_pts:
+                hover_dot.setData(dot_pts)
+                hover_dot.setVisible(True)
+            else:
+                hover_dot.setVisible(False)
+
             tip.setText("\n".join(lines))
-            # BUG A3 FIX: Dynamically flip anchor so tooltip NEVER clips off right or top edges!
+            # Edge-clamped dynamic anchor so tooltip NEVER clips off right, left, top, or bottom edges!
             (xmin, xmax), (ymin, ymax) = vb.viewRange()
             x_frac = (cx - xmin) / max(1e-6, xmax - xmin)
             y_frac = (y_anchor - ymin) / max(1e-6, ymax - ymin)
-            ax = 1.0 if x_frac > 0.56 else 0.0
-            ay = 0.0 if y_frac > 0.72 else 1.0
+            ax = 1.0 if x_frac > 0.52 else 0.0
+            ay = 0.0 if y_frac > 0.68 else 1.0
             tip.setAnchor((ax, ay))
             tip.setPos(cx, y_anchor)
             tip.setVisible(True)
         else:
             vline.setVisible(False)
+            hover_dot.setVisible(False)
             tip.setVisible(False)
 
     pw.scene().sigMouseMoved.connect(_on_move)
@@ -105,16 +133,17 @@ def _attach_crosshair(pw: pg.PlotWidget, x_unit: str, y_unit: str, curves_ref: l
 
 class DarkChartWidget(QWidget):
     """
-    60 FPS pyqtgraph Interactive Chart Container supporting:
+    60 FPS Pastel Frosted pyqtgraph Chart Container supporting:
       - plot_cfd_summary
-      - plot_lap_and_launch (with synchronized animated GPS circuit & comet trail)
+      - plot_lap_and_launch (with area-filled curves & synced animated GPS comet track)
       - plot_residuals (with live scrolling & elegant placeholder)
       - plot_comparison (with smooth A/B morphing transition)
     """
 
     def __init__(self, width=7.5, height=4.2, dpi=105, parent=None):
         super().__init__(parent)
-        self.setMinimumHeight(int(height * 68))
+        self.setMinimumHeight(int(height * 64))
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
         self._root = QVBoxLayout(self)
         self._root.setContentsMargins(0, 0, 0, 0)
         self._root.setSpacing(10)
@@ -125,13 +154,20 @@ class DarkChartWidget(QWidget):
 
         self._anims: list[QVariantAnimation] = []
         self._gps_timer = QTimer(self)
-        self._gps_timer.setInterval(24)  # ~42-60 fps ultra-lightweight comet update
+        self._gps_timer.setInterval(24)
         self._gps_timer.timeout.connect(self._tick_gps)
         self._gps_state: dict | None = None
-        self._last_mode: tuple | None = None
+        self._last_mode: tuple[str, tuple] | None = None
         self._prev_cmp_map: dict[str, tuple[np.ndarray, np.ndarray]] = {}
 
         get_theme_manager().theme_changed.connect(self._on_theme_changed)
+
+    def _on_theme_changed(self, _pal):
+        if self._last_mode is not None:
+            fn_name, args = self._last_mode
+            fn = getattr(self, fn_name, None)
+            if callable(fn):
+                fn(*args)
 
     def _clear_widgets(self):
         self._gps_timer.stop()
@@ -146,20 +182,13 @@ class DarkChartWidget(QWidget):
             it = self._row.takeAt(0)
             w = it.widget()
             if w is not None:
+                w.setParent(None)
                 w.deleteLater()
 
-    def _on_theme_changed(self, _pal):
-        if not self._last_mode:
-            return
-        fn_name, args = self._last_mode
-        fn = getattr(self, fn_name, None)
-        if callable(fn):
-            fn(*args)
-
-    def _animate_draw_in(self, items_and_data: list[tuple], duration_ms: int = DUR_CHART_DRAW_MS):
+    def _animate_draw_in(self, curve_data_pairs: list, duration_ms: int = DUR_CHART_DRAW_MS):
         dur = get_theme_manager().duration(duration_ms)
         if dur <= 0:
-            for item, xs, ys in items_and_data:
+            for item, xs, ys in curve_data_pairs:
                 item.setData(xs, ys)
             return
 
@@ -169,22 +198,18 @@ class DarkChartWidget(QWidget):
         anim.setEndValue(1.0)
         anim.setEasingCurve(QEasingCurve.OutCubic)
 
-        def _step(v):
-            frac = float(v)
-            for item, xs, ys in items_and_data:
-                n = len(xs)
-                if n <= 2:
-                    item.setData(xs, ys)
-                else:
-                    k = max(2, int(round(n * frac)))
-                    item.setData(xs[:k], ys[:k])
+        def _step(val):
+            frac = float(val)
+            for item, xs, ys in curve_data_pairs:
+                n = max(2, int(round(len(xs) * frac)))
+                item.setData(xs[:n], ys[:n])
 
         anim.valueChanged.connect(_step)
         self._anims.append(anim)
         anim.start()
 
     # ------------------------------------------------------------------
-    # 1. CFD Summary (Animated Bars + Dual Curve Efficiency & Torque)
+    # 1. CFD Operating Matrix Summary (Points A..E)
     # ------------------------------------------------------------------
     def plot_cfd_summary(self, cfd_points: dict, lang: str = "it"):
         self._last_mode = ("plot_cfd_summary", (cfd_points, lang))
@@ -196,57 +221,59 @@ class DarkChartWidget(QWidget):
         self._row.addWidget(pw1, 1)
         self._row.addWidget(pw2, 1)
 
-        _style_plot_widget(pw1, "Spinta Fz (N) • Blu = CFD, Ambra = Stima", "Punto", "Fz (N)")
-        _style_plot_widget(pw2, "Rendimento VOF (%) e Coppia Q (Nm)", "Punto", "η (%) / Q (Nm)")
-
         if not cfd_points:
-            lbl = pg.TextItem("Nessun punto CFD disponibile", anchor=(0.5, 0.5), color=pal.text_muted)
-            pw1.addItem(lbl)
+            _style_plot_widget(pw1, "Spinta Fz (N) — Nessun dato")
+            _style_plot_widget(pw2, "Coppia Q & Rendimento η")
             return
 
-        pids = list(cfd_points.keys())
-        xs = np.arange(len(pids), dtype=np.float64)
-        ticks = [(int(i), f"{k.split('_')[0]} ({int(cfd_points[k].get('v_kmh', 0))})") for i, k in enumerate(pids)]
-        pw1.getPlotItem().getAxis("bottom").setTicks([ticks])
-        pw2.getPlotItem().getAxis("bottom").setTicks([ticks])
+        ids = list(cfd_points.keys())
+        labels = [pid.split("_")[0] for pid in ids]
+        x = np.arange(len(ids), dtype=np.float64)
+        fz = np.array([float(cfd_points[k].get("Fz_N", 0.0)) for k in ids])
+        q = np.array([float(cfd_points[k].get("Q_Nm", 0.0)) for k in ids])
+        eta = np.array([float(cfd_points[k].get("eta_pct", 0.0)) for k in ids])
 
-        fzs = np.array([float(cfd_points[k].get("Fz_N", 0.0)) for k in pids], dtype=np.float64)
-        etas = np.array([float(cfd_points[k].get("eta_pct", 0.0)) for k in pids], dtype=np.float64)
-        qs = np.array([float(cfd_points[k].get("Q_Nm", 0.0)) for k in pids], dtype=np.float64)
-        brushes = [
-            pg.mkBrush(pal.accent if cfd_points[k].get("source") == "cfd_real" else pal.warning)
-            for k in pids
-        ]
+        pi1 = _style_plot_widget(pw1, "Spinta Fz per Punto CFD (N)", ylabel="Spinta Fz (N)")
+        pi1.getAxis("bottom").setTicks([[(i, lbl) for i, lbl in enumerate(labels)]])
+        pw1.addItem(pg.InfiniteLine(pos=0, angle=0, pen=pg.mkPen(pal.chart_grid, width=1)))
+        brushes1 = [pg.mkBrush(pal.accent if v >= 0 else pal.error) for v in fz]
+        bar1 = pg.BarGraphItem(x=x, height=np.zeros_like(fz), width=0.48, brushes=brushes1, pen=None)
+        pw1.addItem(bar1)
+        pw1.setYRange(min(-80.0, float(np.min(fz)) * 1.15), max(200.0, float(np.max(fz)) * 1.18))
 
-        pw1.addItem(pg.InfiniteLine(pos=0.0, angle=0, pen=pg.mkPen(pal.text_muted, width=1)))
-        bar = pg.BarGraphItem(x=xs, height=np.zeros_like(fzs), width=0.52, brushes=brushes, pen=pg.mkPen(None))
-        pw1.addItem(bar)
-        ymin = min(0.0, float(np.min(fzs)) * 1.15)
-        ymax = max(100.0, float(np.max(fzs)) * 1.15)
-        pw1.setYRange(ymin, ymax, padding=0.05)
+        pi2 = _style_plot_widget(pw2, "Coppia Q (Nm) & Rendimento η (%)", ylabel="Valore")
+        pi2.getAxis("bottom").setTicks([[(i, lbl) for i, lbl in enumerate(labels)]])
+        pw2.addLegend(offset=(8, 8), labelTextColor=pal.text_secondary)
+        bar2 = pg.BarGraphItem(x=x - 0.16, height=np.zeros_like(q), width=0.28, brush=pal.indigo, pen=None, name="Coppia Q (Nm)")
+        bar3 = pg.BarGraphItem(x=x + 0.16, height=np.zeros_like(eta), width=0.28, brush=pal.accent, pen=None, name="Rendimento η (%)")
+        pw2.addItem(bar2)
+        pw2.addItem(bar3)
+        pw2.setYRange(min(-15.0, float(np.min(eta)) * 1.2), max(55.0, float(max(np.max(q), np.max(eta))) * 1.2))
 
         dur = get_theme_manager().duration(620)
         if dur <= 0:
-            bar.setOpts(height=fzs)
+            bar1.setOpts(height=fz)
+            bar2.setOpts(height=q)
+            bar3.setOpts(height=eta)
         else:
-            ba = QVariantAnimation(self)
-            ba.setDuration(dur)
-            ba.setStartValue(0.0)
-            ba.setEndValue(1.0)
-            ba.setEasingCurve(QEasingCurve.OutCubic)
-            ba.valueChanged.connect(lambda v: bar.setOpts(height=fzs * float(v)))
-            self._anims.append(ba)
-            ba.start()
+            anim = QVariantAnimation(self)
+            anim.setDuration(dur)
+            anim.setStartValue(0.0)
+            anim.setEndValue(1.0)
+            anim.setEasingCurve(QEasingCurve.OutCubic)
 
-        leg = pw2.addLegend(offset=(10, 10), labelTextColor=pal.text_secondary)
-        c_eta = pw2.plot([], [], pen=pg.mkPen(pal.success, width=2.6), symbol="o", symbolSize=7,
-                         symbolBrush=pal.success, name="Rendimento η VOF (%)")
-        c_q = pw2.plot([], [], pen=pg.mkPen(pal.cyan, width=2.2, style=Qt.DashLine), symbol="s", symbolSize=6,
-                       symbolBrush=pal.cyan, name="Coppia Q (Nm)")
-        self._animate_draw_in([(c_eta, xs, etas), (c_q, xs, qs)], duration_ms=650)
+            def _grow(v):
+                f = float(v)
+                bar1.setOpts(height=fz * f)
+                bar2.setOpts(height=q * f)
+                bar3.setOpts(height=eta * f)
+
+            anim.valueChanged.connect(_grow)
+            self._anims.append(anim)
+            anim.start()
 
     # ------------------------------------------------------------------
-    # 2. Circuit Lap Speed + 0-120 Launch + Animated Synchronized GPS Track
+    # 2. Lap Speed + 0-120 Launch + Animated Synchronized GPS Track
     # ------------------------------------------------------------------
     def plot_lap_and_launch(self, sim_results: dict, prop_name: str, lang: str = "it"):
         self._last_mode = ("plot_lap_and_launch", (sim_results, prop_name, lang))
@@ -275,16 +302,23 @@ class DarkChartWidget(QWidget):
         if lap.get("s") and lap.get("v_kmh"):
             s_arr = np.asarray(lap["s"], dtype=np.float64)
             v_arr = np.asarray(lap["v_kmh"], dtype=np.float64)
-            c1 = pw_lap.plot([], [], pen=pg.mkPen(pal.accent, width=2.5), name=f"{prop_name} ({lap.get('lap_time_s')} s)")
+            min_y = max(40.0, float(np.min(v_arr)) - 8.0)
+            c1 = pw_lap.plot(
+                [], [],
+                pen=pg.mkPen(pal.accent, width=2.8),
+                fillLevel=min_y,
+                brush=_area_brush(pal.accent, 38),
+                name=f"{prop_name} ({lap.get('lap_time_s')} s)",
+            )
             draw_items.append((c1, s_arr, v_arr))
             lap_curves_meta.append((prop_name, s_arr, v_arr, pal.accent))
             if lap.get("aim_v_kmh") and len(lap["aim_v_kmh"]) == len(lap["s"]):
                 va = np.asarray(lap["aim_v_kmh"], dtype=np.float64)
-                c_ref = pw_lap.plot([], [], pen=pg.mkPen(pal.text_muted, width=1.4, style=Qt.DashLine), name="Telemetria Ref")
+                c_ref = pw_lap.plot([], [], pen=pg.mkPen(pal.indigo, width=1.6, style=Qt.DashLine), name="Telemetria Ref")
                 draw_items.append((c_ref, s_arr, va))
-                lap_curves_meta.append(("Ref", s_arr, va, pal.text_muted))
+                lap_curves_meta.append(("Ref", s_arr, va, pal.indigo))
             pw_lap.setXRange(0, float(s_arr[-1]), padding=0.02)
-            pw_lap.setYRange(max(40.0, float(np.min(v_arr)) - 8.0), max(142.0, float(np.max(v_arr)) + 6.0))
+            pw_lap.setYRange(min_y, max(142.0, float(np.max(v_arr)) + 6.0))
         _attach_crosshair(pw_lap, "m", "km/h", lap_curves_meta)
 
         pull_curves_meta = []
@@ -295,30 +329,37 @@ class DarkChartWidget(QWidget):
         if pl.get("t") and pl.get("v_kmh"):
             t_lift_arr = np.asarray(pl["t"], dtype=np.float64)
             v_lift_arr = np.asarray(pl["v_kmh"], dtype=np.float64)
-            cl = pw_0120.plot([], [], pen=pg.mkPen(pal.success, width=2.6), name=f"Con Lift ({pl.get('t_0_120_s') or '—'} s)")
+            cl = pw_0120.plot(
+                [], [],
+                pen=pg.mkPen(pal.indigo, width=2.8),
+                fillLevel=0.0,
+                brush=_area_brush(pal.indigo, 34),
+                name=f"Con Lift ({pl.get('t_0_120_s') or '—'} s)",
+            )
             draw_items.append((cl, t_lift_arr, v_lift_arr))
-            pull_curves_meta.append(("Con Lift", t_lift_arr, v_lift_arr, pal.success))
+            pull_curves_meta.append(("Con Lift", t_lift_arr, v_lift_arr, pal.indigo))
         if pnl.get("t") and pnl.get("v_kmh"):
             tnl = np.asarray(pnl["t"], dtype=np.float64)
             vnl = np.asarray(pnl["v_kmh"], dtype=np.float64)
-            cnl = pw_0120.plot([], [], pen=pg.mkPen(pal.warning, width=1.9, style=Qt.DashLine), name=f"Lift Fisso ({pnl.get('t_0_120_s') or '—'} s)")
+            cnl = pw_0120.plot([], [], pen=pg.mkPen(pal.accent, width=2.0, style=Qt.DashLine), name=f"Lift Fisso ({pnl.get('t_0_120_s') or '—'} s)")
             draw_items.append((cnl, tnl, vnl))
-            pull_curves_meta.append(("Lift Fisso", tnl, vnl, pal.warning))
+            pull_curves_meta.append(("Lift Fisso", tnl, vnl, pal.accent))
         pw_0120.setXRange(0, 22, padding=0.02)
         pw_0120.setYRange(0, 145, padding=0.04)
         _attach_crosshair(pw_0120, "s", "km/h", pull_curves_meta)
 
-        # Synchronized marker on 0-120 curve + GPS track comet trail!
-        sync_dot_0120 = pw_0120.plot([], [], pen=None, symbol="o", symbolSize=9, symbolBrush=pal.accent, symbolPen=pg.mkPen("#FFFFFF", width=1.5))
+        sync_dot_0120 = pw_0120.plot(
+            [], [], pen=None, symbol="o", symbolSize=10,
+            symbolBrush=pal.accent, symbolPen=pg.mkPen("#FFFFFF", width=2.0),
+        )
 
         gx = np.asarray(lap.get("x") or [], dtype=np.float64)
         gy = np.asarray(lap.get("y") or [], dtype=np.float64)
         if len(gx) < 10:
-            # Generate clean parametric oval coordinates when custom track has no GPS XY
             th = np.linspace(0, 2 * np.pi, 180)
             gx = 210.0 * np.cos(th)
             gy = 70.0 * np.sin(th)
-        pw_gps.plot(gx, gy, pen=pg.mkPen(parse_color(pal.border_control), width=3.2))
+        pw_gps.plot(gx, gy, pen=pg.mkPen(parse_color(pal.gauge_track), width=4.0))
 
         trail_len = 26
         trail_scatter = pg.ScatterPlotItem(pxMode=True)
@@ -362,22 +403,24 @@ class DarkChartWidget(QWidget):
         idx = st["idx"] % n
         tlen = min(st["trail_len"], n - 1)
         idxs = [(idx - k) % n for k in range(tlen, 0, -1)]
-        accent = QColor(pal.accent)
+        c_start = parse_color(pal.accent_start)
+        c_end = parse_color(pal.accent_end)
         brushes = []
         sizes = []
         for rank in range(len(idxs)):
             frac = (rank + 1) / max(1, len(idxs))
-            c = QColor(accent.red(), accent.green(), accent.blue(), int(22 + 190 * (frac ** 1.6)))
-            brushes.append(pg.mkBrush(c))
-            sizes.append(4.0 + 4.5 * frac)
+            r = int(c_end.red() + (c_start.red() - c_end.red()) * frac)
+            g = int(c_end.green() + (c_start.green() - c_end.green()) * frac)
+            b = int(c_end.blue() + (c_start.blue() - c_end.blue()) * frac)
+            brushes.append(pg.mkBrush(QColor(r, g, b, int(24 + 196 * (frac ** 1.6)))))
+            sizes.append(4.0 + 5.0 * frac)
 
         st["trail_item"].setData(x=gx[idxs], y=gy[idxs], brush=brushes, pen=None, size=sizes)
         st["head_item"].setData(
             x=[gx[idx]], y=[gy[idx]],
-            brush=pg.mkBrush(pal.cyan), pen=pg.mkPen("#FFFFFF", width=1.8), size=11,
+            brush=pg.mkBrush(pal.indigo), pen=pg.mkPen("#FFFFFF", width=2.0), size=12,
         )
 
-        # Synchronize marker along 0-120 km/h curve
         tl, vl = st["t_lift"], st["v_lift"]
         if len(tl) > 5:
             frac_lap = idx / float(max(1, n - 1))
@@ -394,7 +437,7 @@ class DarkChartWidget(QWidget):
 
         pw = pg.PlotWidget()
         self._row.addWidget(pw, 1)
-        _style_plot_widget(pw, "Residui OpenFOAM interFoam (Scala Log₁₀)", "Aggiornamento", "log₁₀(Residuo)")
+        _style_plot_widget(pw, "Convergenza interFoam (Scala Log₁₀)", "Aggiornamento", "log₁₀(Residuo)")
 
         if not res_history:
             msg = placeholder_msg or "In attesa di dati OpenFOAM live…\nAvvia Modalità COMPLETA per visualizzare la convergenza in tempo reale."
@@ -410,17 +453,17 @@ class DarkChartWidget(QWidget):
         xs_all = [r.get("step", i + 1) for i, r in enumerate(res_history)]
         series_defs = [
             ("Ux", pal.chart_series[0]),
-            ("Uy", pal.chart_series[5]),
-            ("Uz", pal.chart_series[3]),
-            ("p_rgh", pal.chart_series[2]),
-            ("alpha.water", pal.chart_series[1]),
+            ("Uy", pal.chart_series[1]),
+            ("Uz", pal.chart_series[2]),
+            ("p_rgh", pal.chart_series[3]),
+            ("alpha.water", pal.chart_series[4]),
         ]
         curves_meta = []
         for var, col in series_defs:
             tx = [float(x) for x, r in zip(xs_all, res_history) if var in r and r[var] > 0]
             ys = [math.log10(max(1e-12, float(r[var]))) for r in res_history if var in r and r[var] > 0]
             if ys:
-                pw.plot(tx, ys, pen=pg.mkPen(col, width=2.2), name=var)
+                pw.plot(tx, ys, pen=pg.mkPen(col, width=2.4), name=var)
                 curves_meta.append((var, np.asarray(tx), np.asarray(ys), col))
         _attach_crosshair(pw, "step", "log10", curves_meta)
 
@@ -470,7 +513,7 @@ class DarkChartWidget(QWidget):
             if lap.get("s") and lap.get("v_kmh"):
                 sx = np.asarray(lap["s"], dtype=np.float64)
                 vy = np.asarray(lap["v_kmh"], dtype=np.float64)
-                curve1 = pw1.plot([], [], pen=pg.mkPen(col, width=2.4), name=f"{nm} ({lap.get('lap_time_s')} s)")
+                curve1 = pw1.plot([], [], pen=pg.mkPen(col, width=2.6), name=f"{nm} ({lap.get('lap_time_s')} s)")
                 c1_meta.append((nm, sx, vy, col))
                 new_cmp_map[f"lap:{nm}"] = (sx, vy)
                 if f"lap:{nm}" in self._prev_cmp_map and len(self._prev_cmp_map[f"lap:{nm}"][1]) == len(vy):
@@ -481,7 +524,7 @@ class DarkChartWidget(QWidget):
             if pl.get("t") and pl.get("v_kmh"):
                 tx = np.asarray(pl["t"], dtype=np.float64)
                 vy2 = np.asarray(pl["v_kmh"], dtype=np.float64)
-                curve2 = pw2.plot([], [], pen=pg.mkPen(col, width=2.4), name=f"{nm} ({pl.get('t_0_120_s') or '—'} s)")
+                curve2 = pw2.plot([], [], pen=pg.mkPen(col, width=2.6), name=f"{nm} ({pl.get('t_0_120_s') or '—'} s)")
                 c2_meta.append((nm, tx, vy2, col))
                 new_cmp_map[f"pull:{nm}"] = (tx, vy2)
                 if f"pull:{nm}" in self._prev_cmp_map and len(self._prev_cmp_map[f"pull:{nm}"][1]) == len(vy2):

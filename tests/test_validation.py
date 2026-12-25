@@ -501,8 +501,8 @@ def test_v2_bugfixes_radial_table_sim_log_lap_consistency_and_themes():
     win = KaioScaleMainWindow(lang="it", autoload_default=True)
     win._load_all_3_examples_into_comparison()
 
-    # 1. Exact required Italian tab names
-    nav_labels = [b.text() for b in win.tabs.nav._buttons]
+    # 1. Exact required Italian section names in floating pill sidebar + brand logo assets
+    nav_labels = win.tabs.nav.section_labels()
     assert nav_labels == [
         "1. Elica",
         "2. Parametri",
@@ -511,6 +511,9 @@ def test_v2_bugfixes_radial_table_sim_log_lap_consistency_and_themes():
         "5. Confronto",
         "6. Export",
     ]
+    assets = ROOT / "assets"
+    for fn in ("icon.ico", "logo_256.png", "logo_light.svg", "logo_dark.svg", "logo_mono.svg"):
+        assert (assets / fn).exists(), f"Missing brand asset: {fn}"
 
     # 2. Radial sections table in Tab 1 must have real non-zero pitch values
     tbl_s = win.tab_prop.tbl_sections
