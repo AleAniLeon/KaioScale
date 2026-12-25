@@ -22,8 +22,8 @@ from src.core.constants import DEFAULT_SIM_CONFIG, STANDARD_CFD_MATRIX, VALIDATI
 from src.core.config import get_examples_dir
 from src.core.licensing import generate_offline_key, get_machine_fingerprint, verify_license_key
 from src.geometry.step_loader import load_propeller_file
-from src.geometry.stl_export import export_aligned_stl, build_optimized_params_from_metrology
-from src.geometry.parametric_builder import generate_parametric_propeller
+from src.geometry.stl_export import export_aligned_stl
+from src.geometry.hub_closer import write_binary_stl_mm
 from src.cfd.case_generator import create_openfoam_v2412_case
 from src.cfd.runner import CFDCacheManager
 from src.physics import run_full_physics_suite
@@ -137,15 +137,13 @@ def test_cfd_validation_targets_and_physics(cache, ref_props):
         assert "0.8" in " ".join(diag_b["recommendations"])
 
 
-def test_unseen_geometry_surrogate_and_parametric_generation(tmp_path):
-    params = build_optimized_params_from_metrology(
-        {"D_mm": 165.0, "pitch_chord_07_in": 9.77, "EAR": 0.418, "hub_od_mm": 29.0, "hub_bore_mm": 15.3},
-        actual_rpm_eng=14450.0,
-    )
-    gen = generate_parametric_propeller(params, str(tmp_path), "UNSEEN_CUSTOM_PROP")
-    assert Path(gen["step_path"]).exists() and Path(gen["stl_path"]).exists()
+def test_unseen_geometry_surrogate(tmp_path, ref_props):
+    # Create an unseen geometry (103% scaled copy of reference mesh) and verify geometric surrogate estimator
+    scaled_tris = ref_props["opt_v2"]["aligned_tris_mm"] * 1.03
+    unseen_stl = str(tmp_path / "UNSEEN_CUSTOM_PROP.stl")
+    write_binary_stl_mm(scaled_tris, unseen_stl, header_text="Unseen Test Prop")
 
-    pd_new = load_propeller_file(gen["step_path"])
+    pd_new = load_propeller_file(unseen_stl)
     sim_est = run_full_physics_suite(pd_new, {}, STANDARD_CFD_MATRIX, DEFAULT_SIM_CONFIG)
     assert sim_est["data_source"] == "estimate"
     assert 120.0 <= sim_est["lap"]["vmax_kmh"] <= 145.0
@@ -235,37 +233,153 @@ def test_intel_hypervisor_virtualization_detection(monkeypatch):
     assert ok_off is False
 
 
-def test_no_repeated_opt_stacking_and_comparison_preservation(tmp_path):
+def test_part_b_removed_and_comparison_preservation(tmp_path, ref_props):
     from PySide6.QtWidgets import QApplication
-    from src.geometry.stl_export import canonical_opt_stem
     from src.ui.main_window import KaioScaleMainWindow
 
-    assert canonical_opt_stem("USA") == "USA_OPT"
-    assert canonical_opt_stem("USA_OPT") == "USA_OPT"
-    assert canonical_opt_stem("USA_OPT_OPT_F125_OPT") == "USA_OPT"
+    # Part B: parametric_builder.py and all "Genera Variante Ottimizzata" controls MUST be gone
+    assert not (ROOT / "src" / "geometry" / "parametric_builder.py").exists()
 
     app = QApplication.instance() or QApplication([])
     win = KaioScaleMainWindow(lang="it", autoload_default=False)
-    ex = get_examples_dir()
-    base_file = ex / "USA.stp" if (ex / "USA.stp").exists() else (ex / "F125_OPT_V2.step")
-    expected_opt = canonical_opt_stem(base_file.stem)
-    win._load_prop_path(str(base_file), auto_sim=True)
+    assert not hasattr(win.tab_prop, "btn_opt_gen")
+    assert not hasattr(win.tab_exp, "btn_opt")
 
-    # Generate optimized variant 3 times repeatedly -> name stays canonical, geometry stays stable
-    win._generate_and_load_optimized()
-    assert win._prop_data["name"] == expected_opt
-    p_first = win._prop_data["metrology"]["pitch_chord_07_in"]
-    win._generate_and_load_optimized()
-    win._generate_and_load_optimized()
-    assert win._prop_data["name"] == expected_opt
-    assert abs(win._prop_data["metrology"]["pitch_chord_07_in"] - p_first) < 0.05
+    # Load a custom unseen STL, add it to comparison, then load the 3 references -> custom prop MUST remain!
+    custom_stl = str(tmp_path / "MY_CUSTOM_PROP.stl")
+    write_binary_stl_mm(ref_props["opt_v2"]["aligned_tris_mm"] * 1.02, custom_stl)
+    win._load_prop_path(custom_stl, auto_sim=True, sync_override=True)
+    assert win._prop_data["name"] == "MY_CUSTOM_PROP"
 
-    # Ensure active custom/optimized propeller is NEVER wiped when loading the reference propellers!
     win._add_current_to_comparison()
     win._load_all_3_examples_into_comparison()
     names = [c["name"] for c in win._comparison_items]
-    assert expected_opt in names
+    assert "MY_CUSTOM_PROP" in names
     assert "F125_OPT_V2" in names
+    win.close()
+
+
+def test_bug_a1_3d_viewer_orbit_pan_zoom_and_doubleclick(ref_props):
+    """
+    Bug A1 automated regression test: simulates Left-drag orbit, Right-drag pan,
+    Middle-drag pan, Mouse-wheel cursor zoom, and Left double-click animated reset
+    and verifies that camera state updates accurately every single time!
+    """
+    from PySide6.QtCore import Qt, QPoint, QPointF
+    from PySide6.QtGui import QWheelEvent
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+    from src.ui.design_tokens import get_theme_manager
+    from src.ui.widgets.prop_3d_viewer import Propeller3DWidget
+
+    app = QApplication.instance() or QApplication([])
+    get_theme_manager().set_reduce_motion(True)
+
+    viewer = Propeller3DWidget()
+    viewer.resize(640, 480)
+    viewer.set_mesh(ref_props["opt_v2"]["aligned_tris_mm"], label="F125_OPT_V2")
+    viewer.show()
+    app.processEvents()
+
+    canvas = viewer._canvas
+    c0 = viewer.camera_state()
+
+    # 1. Left drag -> Orbit (yaw & pitch MUST change)
+    QTest.mousePress(canvas, Qt.LeftButton, Qt.NoModifier, QPoint(300, 240))
+    QTest.mouseMove(canvas, QPoint(380, 200))
+    QTest.mouseRelease(canvas, Qt.LeftButton, Qt.NoModifier, QPoint(380, 200))
+    app.processEvents()
+    c1 = viewer.camera_state()
+    assert abs(c1["yaw"] - c0["yaw"]) > 10.0, f"Orbit yaw did not change: {c0} -> {c1}"
+    assert abs(c1["pitch"] - c0["pitch"]) > 5.0, f"Orbit pitch did not change: {c0} -> {c1}"
+
+    # 2. Right drag -> Pan (pan_x & pan_y MUST change)
+    QTest.mousePress(canvas, Qt.RightButton, Qt.NoModifier, QPoint(320, 240))
+    QTest.mouseMove(canvas, QPoint(370, 210))
+    QTest.mouseRelease(canvas, Qt.RightButton, Qt.NoModifier, QPoint(370, 210))
+    app.processEvents()
+    c2 = viewer.camera_state()
+    assert abs(c2["pan_x"] - c1["pan_x"]) > 2.0, f"Right-drag pan_x failed: {c1} -> {c2}"
+    assert abs(c2["pan_y"] - c1["pan_y"]) > 2.0, f"Right-drag pan_y failed: {c1} -> {c2}"
+
+    # 3. Mouse wheel toward off-center cursor -> Zoom & cursor-anchor pan MUST change
+    ev_w = QWheelEvent(
+        QPointF(420.0, 180.0),
+        QPointF(420.0, 180.0),
+        QPoint(0, 0),
+        QPoint(0, 240),
+        Qt.NoButton,
+        Qt.NoModifier,
+        Qt.ScrollUpdate,
+        False,
+    )
+    QApplication.sendEvent(canvas, ev_w)
+    app.processEvents()
+    c3 = viewer.camera_state()
+    assert c3["zoom"] > c2["zoom"] * 1.15, f"Wheel zoom failed: {c2} -> {c3}"
+
+    # 4. Double-click -> Resets camera back to canonical (36, 22, 1.0, 0, 0)
+    QTest.mouseDClick(canvas, Qt.LeftButton, Qt.NoModifier, QPoint(320, 240))
+    app.processEvents()
+    c4 = viewer.camera_state()
+    assert abs(c4["yaw"] - 36.0) < 0.1 and abs(c4["pitch"] - 22.0) < 0.1
+    assert abs(c4["zoom"] - 1.0) < 0.01 and abs(c4["pan_x"]) < 0.1 and abs(c4["pan_y"]) < 0.1
+    viewer.close()
+
+
+def test_bug_a2_async_reference_prop_loading_and_error_recovery():
+    """
+    Bug A2 automated regression test: exercises the REAL async QThread + LoadingSheet path
+    on ALL 3 reference propellers (F125_OPT_V2, USA.stp, B-004-2.stp), plus missing file
+    recovery, guaranteeing the loading indicator ALWAYS finishes cleanly (never hangs!).
+    """
+    import time
+    from PySide6.QtCore import QEventLoop, QTimer
+    from PySide6.QtWidgets import QApplication
+    from src.ui.main_window import KaioScaleMainWindow
+
+    app = QApplication.instance() or QApplication([])
+    win = KaioScaleMainWindow(lang="it", autoload_default=False)
+    win.show()
+    app.processEvents()
+
+    ex = get_examples_dir()
+    targets = [fn for fn in ("F125_OPT_V2.step", "USA.stp", "B-004-2.stp") if (ex / fn).exists()]
+    assert "F125_OPT_V2.step" in targets
+
+    for fname in targets:
+        outcome = []
+        loop = QEventLoop()
+        def _on_done(ok, msg):
+            outcome.append((ok, msg))
+            loop.quit()
+        win.prop_load_completed.connect(_on_done)
+        QTimer.singleShot(15000, loop.quit)
+        win._load_example_prop(fname, auto_sim=True, sync_override=False)
+        assert win.loading_sheet.isVisible() is True
+        loop.exec()
+        win.prop_load_completed.disconnect(_on_done)
+
+        assert len(outcome) == 1 and outcome[0][0] is True, f"Async load failed for {fname}: {outcome}"
+        assert win.loading_sheet.isVisible() is False, f"LoadingSheet stuck visible after {fname}!"
+        assert win.tab_prop.skeleton_load.isVisible() is False, f"Skeleton stuck visible after {fname}!"
+        assert win._prop_data is not None and win._prop_data["name"] == Path(fname).stem
+
+    # Missing file MUST also close loading UI cleanly and report error without hanging
+    err_outcome = []
+    loop2 = QEventLoop()
+    def _on_err(ok, msg):
+        err_outcome.append((ok, msg))
+        loop2.quit()
+    win.prop_load_completed.connect(_on_err)
+    QTimer.singleShot(5000, loop2.quit)
+    win._load_prop_path(str(ex / "NON_EXISTENT_PROP.step"), auto_sim=False, sync_override=False)
+    if not err_outcome:
+        loop2.exec()
+    win.prop_load_completed.disconnect(_on_err)
+    assert len(err_outcome) == 1 and err_outcome[0][0] is False
+    assert win.loading_sheet.isVisible() is False
+    assert win.tab_prop.skeleton_load.isVisible() is False
     win.close()
 
 
@@ -387,8 +501,8 @@ def test_v2_bugfixes_radial_table_sim_log_lap_consistency_and_themes():
     win = KaioScaleMainWindow(lang="it", autoload_default=True)
     win._load_all_3_examples_into_comparison()
 
-    # 1. Exact required Italian tab names
-    nav_labels = [b.text() for b in win.tabs.nav._buttons]
+    # 1. Exact required Italian section names in floating pill sidebar + brand logo assets
+    nav_labels = win.tabs.nav.section_labels()
     assert nav_labels == [
         "1. Elica",
         "2. Parametri",
@@ -397,6 +511,9 @@ def test_v2_bugfixes_radial_table_sim_log_lap_consistency_and_themes():
         "5. Confronto",
         "6. Export",
     ]
+    assets = ROOT / "assets"
+    for fn in ("icon.ico", "logo_256.png", "logo_light.svg", "logo_dark.svg", "logo_mono.svg"):
+        assert (assets / fn).exists(), f"Missing brand asset: {fn}"
 
     # 2. Radial sections table in Tab 1 must have real non-zero pitch values
     tbl_s = win.tab_prop.tbl_sections

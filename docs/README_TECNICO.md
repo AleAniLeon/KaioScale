@@ -3,7 +3,7 @@
 ## 1. Panoramica & Stack
 **KaioScale v2.0** è un'applicazione desktop open-source (licenza MIT) per Windows 10/11 (64 bit) sviluppata in **PySide6 (Qt6 Widgets + pyqtgraph 60 fps + GPU QOpenGLWidget 3D Viewport + OpenCascade OCP)**, pacchettizzabile in eseguibile nativo tramite **Nuitka** (`KaioScale.exe`) e **Inno Setup 6** (`KaioScale_Setup.exe`).
 
-**Scelta stack UI:** PySide6 con design system centralizzato Apple HIG (`src/ui/design_tokens.py`), grafici GPU/GraphicsView `pyqtgraph` e viewport 3D `QOpenGLWidget` (con fallback software automatico) offre frame time < 16.6 ms (60 fps), supporto Windows 11 Mica/Acrylic, Dark/Light automatico e scaling DPI 100–250% senza il peso di Chromium.
+**Scelta stack UI:** PySide6 con design system centralizzato Frosted Glassmorphism (`src/ui/design_tokens.py` + `src/ui/glass_engine.py` con backdrop cache pre-sfocata senza `QGraphicsBlurEffect`), grafici pastello `pyqtgraph` e viewport 3D `QOpenGLWidget` (`opengl32.dll` puro + HUD overlay separato, 140+ fps) offre frame time < 16.6 ms, Windows 11 Mica/Acrylic, temi Chiaro/Scuro vetro e scaling DPI 100–250% senza Chromium.
 
 ---
 
@@ -17,7 +17,7 @@
   - `step_loader.py`: Lettore STEP/STL via OpenCascade `OCP` (`STEPControl_Reader` + tessellazione `BRepMesh_IncrementalMesh`), rilevamento analitico asse cilindro mozzo (`GeomAbs_Cylinder`) o fit circolare Kåsa 2D, allineamento canonico asse `+Z` / rotazione `LH`.
   - `hub_closer.py`: **Invariante di dominio CFD** — tappa sempre assialmente e radialmente il foro albero interno (`r <= 9.2 mm`) tramite `plug_hub_bore_tris()` prima di qualsiasi simulazione OpenFOAM (`close_hub_bore=True`).
   - `metrology.py`: Affettamento cilindrico radiale `r/R = 0.22..0.98`, calcolo EAR, diametro, passo geometrico ingresso/corda/uscita cup a `0.7R`, rake bordo d'uscita e spessore TE.
-  - `parametric_builder.py` & `stl_export.py`: Generatore cleaver parametrico nativo OpenCascade (STEP + STL watertight) con compensazione automatica passo/cup.
+  - `stl_export.py`: Esportazione STL binaria allineata (+Z, LH) con opzione mozzo chiuso per verifica CFD.
 - `src/cfd/`:
   - `case_generator.py`: Generatore completo di casi OpenFOAM v2412 `interFoam` VOF aria/acqua, turbolenza `kOmegaSST`, mesh rotante `cyclicAMI` dimensionata dinamicamente, partizionamento MPI `scotch` su `N-1` core, parser robusto di `force.dat`/`moment.dat` sull'ultimo terzo di giro.
   - `environment.py`: Rilevamento automatico doppio backend (**OpenFOAM v2412 Nativo Windows MinGW + MS-MPI** primario senza WSL2/riavvio + **WSL2 Ubuntu OpenFOAM v2412** secondario), check RAM/Spazio/Virtualizzazione BIOS, fallback seriale automatico se MS-MPI manca, esecuzione self-check mini-CFD.

@@ -1,8 +1,12 @@
 """
-KaioScale Main Application Window — Apple HIG Redesign (v2.0.0)
-Orchestrates all 6 animated tabs, Windows 11 Mica/Acrylic backdrop, live Dark/Light
-theme switching, non-blocking worker threads (STEP/STL load, Optimization, CFD,
-Comparison, Exports), unified physics single source of truth, and Toast notifications.
+KaioScale Main Application Window — v3 Frosted Glassmorphism Architecture:
+  - GlassBackdropWidget with softly drifting blurred pastel aura mesh (Light & Dark)
+  - Top Frosted Glass Header Bar: Brand Logo + Page Title + Active Prop Chip + Gradient Simula +
+    OpenFOAM Pill + Unified [ Chiaro | Scuro ] Pill Switch + Settings/Info + License
+  - Left Floating Vertical Pill Sidebar (spring-sliding white circle across 6 sections)
+  - Center 36px Rounded Frosted Inner Bay with 60fps OpenGL-safe Crossfade+Slide transitions
+  - Bottom Floating Pill Propeller Selector (F125_OPT_V2 | USA | B-004-2 | +)
+  - Hardened Async _PropLoadWorker with 45s timeout watchdog, guaranteed cleanup, Retry & logs
 """
 from __future__ import annotations
 
@@ -13,8 +17,8 @@ import copy
 import logging
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, QThread, Signal
-from PySide6.QtGui import QIcon, QKeySequence, QShortcut
+from PySide6.QtCore import Qt, QTimer, QThread, Signal, QUrl
+from PySide6.QtGui import QIcon, QKeySequence, QShortcut, QDesktopServices
 from PySide6.QtWidgets import (
     QMainWindow,
     QWidget,
@@ -24,26 +28,33 @@ from PySide6.QtWidgets import (
     QFrame,
     QFileDialog,
     QMessageBox,
-    QApplication,
 )
 
 from src.core.constants import DEFAULT_SIM_CONFIG, STANDARD_CFD_MATRIX
-from src.core.config import get_assets_dir, get_examples_dir, get_exports_dir, detect_default_mpi_cores
+from src.core.config import (
+    get_assets_dir,
+    get_examples_dir,
+    get_exports_dir,
+    get_logs_dir,
+    detect_default_mpi_cores,
+)
 from src.core.version import APP_VERSION
 from src.core.updater import UpdateCheckWorker
 from src.geometry.step_loader import load_propeller_file
-from src.geometry.stl_export import export_aligned_stl, build_optimized_params_from_metrology, canonical_opt_stem
-from src.geometry.parametric_builder import generate_parametric_propeller
+from src.geometry.stl_export import export_aligned_stl
 from src.cfd.runner import CFDCacheManager, CFDBatchWorker
 from src.physics import run_full_physics_suite
 from src.export import export_results_csv, export_results_json, export_results_pdf
 
 from .design_tokens import get_theme_manager
+from .glass_engine import GlassBackdropWidget, FrostedGlassCard
+from .logo import BrandLogoMark, render_logo_icon
 from .mica import apply_window_backdrop
 from .components import (
     AnimatedTabHost,
-    AppleButton,
+    GlassButton,
     GlassCard,
+    PillSegmentedControl,
     LoadingSheet,
     ToastManager,
     svg_icon,
@@ -64,55 +75,42 @@ from .widgets.settings_dialog import SettingsDialog
 
 log = logging.getLogger("kaioscale")
 
+_PAGE_TITLES = [
+    "Elica & 3D",
+    "Parametri",
+    "Simulazione",
+    "Risultati",
+    "Confronto",
+    "Export",
+]
+
 
 def _is_headless() -> bool:
     return os.environ.get("QT_QPA_PLATFORM") == "offscreen" or "--smoke-test" in sys.argv
 
 
 class _PropLoadWorker(QThread):
-    """Non-blocking STEP/STL loader + metrology extractor so the UI stays at 60fps."""
+    finished_prop = Signal(int, object, str, str, bool)
 
-    finished_prop = Signal(object, str, bool, bool)  # prop_data | None, error, auto_sim, is_gen_opt
-
-    def __init__(self, path: str, auto_sim: bool, is_generated_opt: bool):
+    def __init__(self, seq: int, path: str, auto_sim: bool):
         super().__init__()
+        self.seq = seq
         self.path = path
         self.auto_sim = auto_sim
-        self.is_generated_opt = is_generated_opt
 
     def run(self):
         try:
+            if not os.path.isfile(self.path):
+                raise FileNotFoundError(f"File elica non trovato: {self.path}")
             pd = load_propeller_file(self.path)
-            self.finished_prop.emit(pd, "", self.auto_sim, self.is_generated_opt)
+            self.finished_prop.emit(self.seq, pd, self.path, "", self.auto_sim)
         except Exception as e:
-            log.exception("Errore caricamento asincrono elica")
-            self.finished_prop.emit(None, str(e), self.auto_sim, self.is_generated_opt)
-
-
-class _OptGenWorker(QThread):
-    """Non-blocking parametric CAD optimizer."""
-
-    finished_gen = Signal(object, str)
-
-    def __init__(self, params: dict, out_dir: str, stem: str):
-        super().__init__()
-        self.params = copy.deepcopy(params)
-        self.out_dir = out_dir
-        self.stem = stem
-
-    def run(self):
-        try:
-            gen = generate_parametric_propeller(self.params, self.out_dir, self.stem)
-            self.finished_gen.emit(gen, "")
-        except Exception as e:
-            log.exception("Errore generazione parametrica")
-            self.finished_gen.emit(None, str(e))
+            log.exception("Errore caricamento asincrono elica '%s'", self.path)
+            self.finished_prop.emit(self.seq, None, self.path, str(e), self.auto_sim)
 
 
 class _ExportWorker(QThread):
-    """Non-blocking STL / Optimized CAD / PDF / CSV / JSON exporter."""
-
-    finished_export = Signal(str, str, str)  # kind, summary_msg, error
+    finished_export = Signal(str, str, str)
 
     def __init__(self, kind: str, fn, *args, **kwargs):
         super().__init__()
@@ -124,19 +122,13 @@ class _ExportWorker(QThread):
     def run(self):
         try:
             res = self._fn(*self._args, **self._kwargs)
-            if isinstance(res, dict):
-                msg = f"STL: {Path(res['stl_path']).name}  •  STEP: {Path(res['step_path']).name}"
-            else:
-                msg = str(res)
-            self.finished_export.emit(self.kind, msg, "")
+            self.finished_export.emit(self.kind, str(res), "")
         except Exception as e:
             log.exception("Errore esportazione %s", self.kind)
             self.finished_export.emit(self.kind, "", str(e))
 
 
 class _CompareLoadWorker(QThread):
-    """Loads reference propellers asynchronously using the EXACT same config/matrix/cache rules."""
-
     finished_items = Signal(list, object)
 
     def __init__(
@@ -185,29 +177,31 @@ class _CompareLoadWorker(QThread):
 
 
 class KaioScaleMainWindow(QMainWindow):
+    prop_load_completed = Signal(bool, str)
+
     def __init__(self, lang: str = "it", autoload_default: bool = True):
         super().__init__()
         self.lang = lang
         self.setWindowTitle(f"KaioScale v{APP_VERSION} — UIM Formula 125 Hydro GP")
-        self.resize(1360, 880)
-        self.setMinimumSize(1020, 680)
+        self.resize(1380, 880)
+        self.setMinimumSize(1280, 720)
 
         ico_p = get_assets_dir() / "icon.ico"
-        if ico_p.exists():
-            self.setWindowIcon(QIcon(str(ico_p)))
+        self.setWindowIcon(QIcon(str(ico_p)) if ico_p.exists() else render_logo_icon("light"))
 
         self._cache = CFDCacheManager()
         self._worker: CFDBatchWorker | None = None
-        self._prop_worker: _PropLoadWorker | None = None
-        self._opt_worker: _OptGenWorker | None = None
+        self._prop_workers: list[_PropLoadWorker] = []
+        self._load_seq = 0
+        self._active_load_path = ""
+        self._active_load_auto_sim = False
+        self._prop_load_timeout_ms = 45000
         self._exp_worker: _ExportWorker | None = None
         self._cmp_worker: _CompareLoadWorker | None = None
         self._upd_worker: UpdateCheckWorker | None = None
 
         self._sim_memo: dict = {}
         self._prop_data: dict | None = None
-        self._base_prop_before_opt: dict | None = None
-        self._base_sim_before_opt: dict | None = None
         self._last_cfd_results: dict = {}
         self._last_sim_results: dict | None = None
         self._comparison_items: list[dict] = []
@@ -221,11 +215,14 @@ class KaioScaleMainWindow(QMainWindow):
         self._param_recompute_timer.setSingleShot(True)
         self._param_recompute_timer.timeout.connect(self._recompute_after_param_change)
 
+        self._load_timeout_timer = QTimer(self)
+        self._load_timeout_timer.setSingleShot(True)
+        self._load_timeout_timer.timeout.connect(self._on_prop_load_timeout)
+
         self._build_ui()
         self._wire_signals()
         self._wire_shortcuts()
 
-        # Apply Windows 11 Mica / Dark-Light titlebar + react live to theme changes
         tm = get_theme_manager()
         self._apply_window_theme(tm.palette)
         tm.theme_changed.connect(self._apply_window_theme)
@@ -238,73 +235,77 @@ class KaioScaleMainWindow(QMainWindow):
             QTimer.singleShot(1600, lambda: self._check_updates(silent=True))
 
     def _build_ui(self):
-        central = QWidget()
+        # Soft pastel blurred mesh central backdrop
+        central = GlassBackdropWidget()
         self.setCentralWidget(central)
         root = QVBoxLayout(central)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
+        root.setContentsMargins(14, 10, 14, 4)
+        root.setSpacing(6)
 
-        # Sleek Apple HIG Integrated Command Header
-        hdr = QFrame()
-        hdr.setObjectName("HeaderBar")
+        # =====================================================================
+        # TOP FROSTED GLASS HEADER BAR (Exact smart-home top bar structure!)
+        # =====================================================================
+        hdr = FrostedGlassCard(radius=24, elevated=True)
         hl = QHBoxLayout(hdr)
-        hl.setContentsMargins(20, 12, 20, 12)
-        hl.setSpacing(10)
+        hl.setContentsMargins(18, 10, 18, 10)
+        hl.setSpacing(12)
 
-        title_box = QVBoxLayout()
-        title_box.setSpacing(1)
-        t1 = QLabel("KaioScale")
-        t1.setObjectName("AppTitle")
-        t2 = QLabel("UIM F125 Hydro GP  •  CFD & Telemetria")
-        t2.setObjectName("AppSubtitle")
-        title_box.addWidget(t1)
-        title_box.addWidget(t2)
-        hl.addLayout(title_box)
-        hl.addSpacing(8)
+        self._brand = BrandLogoMark(icon_size=36, show_subtitle=False)
+        hl.addWidget(self._brand)
+
+        self.lbl_page_title = QLabel("Elica & 3D")
+        self.lbl_page_title.setObjectName("SectionTitle")
+        hl.addSpacing(4)
+        hl.addWidget(self.lbl_page_title)
+        hl.addSpacing(6)
 
         self.lbl_active_pill = QLabel("Nessuna elica caricata")
         self.lbl_active_pill.setObjectName("StatusPill")
         hl.addWidget(self.lbl_active_pill)
         hl.addStretch()
 
-        self.btn_quick_run_top = AppleButton("Simula Rapida")
-        self.btn_quick_run_top.setObjectName("SuccessBtn")
-        self.btn_quick_run_top.setToolTip("Esegue subito la simulazione fisica rapida con i parametri attuali.")
+        self.btn_quick_run_top = GlassButton("Simula")
+        self.btn_quick_run_top.setObjectName("PrimaryBtn")
+        self.btn_quick_run_top.setToolTip("Esegue la simulazione fisica rapida aggiornata.")
         self.btn_quick_run_top.clicked.connect(lambda: self._run_fast_physics(switch_tab=True))
 
-        self.btn_env_top = AppleButton("Ambiente CFD")
-        self.btn_env_top.setToolTip("Verifica e installa OpenFOAM v2412 (Windows Nativo o WSL2).")
+        self.btn_env_top = GlassButton("OpenFOAM")
+        self.btn_env_top.setToolTip("Stato e installazione OpenFOAM v2412 (Windows Nativo o WSL2).")
         self.btn_env_top.clicked.connect(self._open_env_wizard)
 
-        self.btn_upd_top = AppleButton(f"v{APP_VERSION}")
-        self.btn_upd_top.setToolTip("Verifica aggiornamenti OTA firmati su GitHub Releases.")
+        # Exact reference top-right pill switch: [ ☀ Chiaro | ☾ Scuro ]
+        self.theme_switch = PillSegmentedControl(
+            [("Chiaro", "sun"), ("Scuro", "moon")],
+            pill_style="white",
+            height=36,
+        )
+        self.theme_switch.currentChanged.connect(self._on_theme_pill_changed)
+
+        self.btn_upd_top = GlassButton(f"v{APP_VERSION}")
+        self.btn_upd_top.setObjectName("GhostBtn")
+        self.btn_upd_top.setToolTip("Controlla aggiornamenti OTA firmati su GitHub Releases.")
         self.btn_upd_top.clicked.connect(lambda: self._check_updates(silent=False))
 
-        self.btn_theme_top = AppleButton("")
-        self.btn_theme_top.setObjectName("GhostBtn")
-        self.btn_theme_top.setFixedWidth(40)
-        self.btn_theme_top.setToolTip("Alterna tema Scuro / Chiaro.")
-        self.btn_theme_top.clicked.connect(self._toggle_quick_theme)
-
-        self.btn_settings_top = AppleButton("")
-        self.btn_settings_top.setObjectName("GhostBtn")
-        self.btn_settings_top.setFixedWidth(40)
-        self.btn_settings_top.setToolTip("Impostazioni tema, 'Riduci movimento' e ambiente (Ctrl+,).")
+        self.btn_settings_top = GlassButton("")
+        self.btn_settings_top.setFixedSize(36, 36)
+        self.btn_settings_top.setToolTip("Impostazioni, Riduci movimento e Informazioni (Ctrl+,)")
         self.btn_settings_top.clicked.connect(self._open_settings_dialog)
 
-        self.btn_lic_top = AppleButton("Licenza")
+        self.btn_lic_top = GlassButton("Licenza")
         self.btn_lic_top.setObjectName("GhostBtn")
         self.btn_lic_top.clicked.connect(self._open_license_dialog)
 
         hl.addWidget(self.btn_quick_run_top)
         hl.addWidget(self.btn_env_top)
+        hl.addWidget(self.theme_switch)
         hl.addWidget(self.btn_upd_top)
-        hl.addWidget(self.btn_theme_top)
         hl.addWidget(self.btn_settings_top)
         hl.addWidget(self.btn_lic_top)
         root.addWidget(hdr)
 
-        # Animated Segmented Control + 60fps Crossfade/Slide Host
+        # =====================================================================
+        # LEFT FLOATING PILL SIDEBAR + ROUNDED GLASS BENTO BAY + BOTTOM PILL BAR
+        # =====================================================================
         self.tabs = AnimatedTabHost()
         root.addWidget(self.tabs, 1)
 
@@ -315,7 +316,6 @@ class KaioScaleMainWindow(QMainWindow):
         self.tab_cmp = TabComparison(lang=self.lang)
         self.tab_exp = TabExport(lang=self.lang)
 
-        # Exact required Italian tab names
         self.tabs.addTab(self.tab_prop, "1. Elica", icon_name="propeller")
         self.tabs.addTab(self.tab_params, "2. Parametri", icon_name="sliders")
         self.tabs.addTab(self.tab_sim, "3. Simulazione", icon_name="play")
@@ -324,15 +324,16 @@ class KaioScaleMainWindow(QMainWindow):
         self.tabs.addTab(self.tab_exp, "6. Export", icon_name="export")
 
         self.toasts = ToastManager(self)
-        self.loading_sheet = LoadingSheet(self)
+        self.loading_sheet = LoadingSheet(parent=self)
         self.statusBar().showMessage("KaioScale pronto.")
 
     def _wire_signals(self):
         self.tabs.currentChanged.connect(self._on_tab_changed)
+        self.tabs.bottom_bar.propeller_selected.connect(self._on_bottom_bar_prop_selected)
+        self.tabs.bottom_bar.add_file_clicked.connect(self.tab_prop._browse_file)
 
-        self.tab_prop.load_file_requested.connect(lambda p: self._load_prop_path(p, auto_sim=False))
+        self.tab_prop.load_file_requested.connect(lambda p: self._load_prop_path(p, auto_sim=True))
         self.tab_prop.load_example_requested.connect(lambda fn: self._load_example_prop(fn, auto_sim=True))
-        self.tab_prop.generate_optimized_requested.connect(self._generate_and_load_optimized)
         self.tab_prop.run_quick_sim_requested.connect(self._trigger_quick_or_switch)
         self.tab_prop.add_to_comparison_requested.connect(self._add_current_to_comparison)
 
@@ -354,7 +355,6 @@ class KaioScaleMainWindow(QMainWindow):
         self.tab_cmp.clear_comparison_requested.connect(self._clear_comparison)
 
         self.tab_exp.export_stl_aligned_requested.connect(self._on_export_aligned_stl)
-        self.tab_exp.export_optimized_cad_requested.connect(self._on_export_optimized_cad)
         self.tab_exp.export_pdf_requested.connect(self._on_export_pdf)
         self.tab_exp.export_csv_requested.connect(self._on_export_csv)
         self.tab_exp.export_json_requested.connect(self._on_export_json)
@@ -366,38 +366,51 @@ class KaioScaleMainWindow(QMainWindow):
         sc_set = QShortcut(QKeySequence("Ctrl+,"), self)
         sc_set.activated.connect(self._open_settings_dialog)
 
+    def _on_bottom_bar_prop_selected(self, key: str):
+        if os.path.isabs(key) and os.path.isfile(key):
+            self._load_prop_path(key, auto_sim=True)
+        else:
+            self._load_example_prop(key, auto_sim=True)
+
+    def _on_theme_pill_changed(self, idx: int):
+        new_mode = "dark" if idx == 1 else "light"
+        tm = get_theme_manager()
+        if (tm.palette.is_dark and new_mode == "dark") or (not tm.palette.is_dark and new_mode == "light"):
+            return
+        tm.set_mode(new_mode)
+        self.toasts.show_toast(
+            f"Tema {'Scuro Vetro' if new_mode == 'dark' else 'Chiaro Pastello'} attivato",
+            kind="info",
+            duration_ms=1900,
+        )
+
     def _apply_window_theme(self, pal):
         apply_window_backdrop(self, is_dark=pal.is_dark, transient=False)
+        self.theme_switch.set_current_index(1 if pal.is_dark else 0, animate=False, emit_signal=False)
         self.btn_quick_run_top.setIcon(svg_icon("play", "#FFFFFF", 14))
-        self.btn_env_top.setIcon(svg_icon("cpu", pal.accent, 15))
-        self.btn_upd_top.setIcon(svg_icon("download", pal.text_secondary, 14))
-        self.btn_theme_top.setIcon(svg_icon("sun" if pal.is_dark else "moon", pal.text_primary, 16))
+        self.btn_env_top.setIcon(svg_icon("cpu", pal.indigo, 15))
         self.btn_settings_top.setIcon(svg_icon("settings", pal.text_primary, 16))
-        # Refresh dynamic pill/table colors if data is loaded
+        self.btn_settings_top.setStyleSheet(
+            f"QPushButton {{ background-color: {pal.bg_control}; border: 1px solid {pal.border_card}; "
+            f"border-radius: 18px; padding: 0px; }}"
+            f"QPushButton:hover {{ background-color: {pal.bg_control_hover}; }}"
+        )
         if self._prop_data is not None and self._last_sim_results is not None:
             self.tab_res.display_results(self._prop_data, self._last_sim_results)
         if self._comparison_items:
             self.tab_cmp.refresh_comparison(self._comparison_items)
 
-    def _toggle_quick_theme(self):
-        tm = get_theme_manager()
-        new_mode = "light" if tm.palette.is_dark else "dark"
-        tm.set_mode(new_mode)
-        self.toasts.show_toast(
-            f"Tema {'Chiaro' if new_mode == 'light' else 'Scuro'} attivato",
-            kind="info",
-            duration_ms=2000,
-        )
-
     def _on_tab_changed(self, idx: int):
+        if 0 <= idx < len(_PAGE_TITLES):
+            self.lbl_page_title.setText(_PAGE_TITLES[idx])
         if idx in self._revealed_tabs or _is_headless():
             return
         self._revealed_tabs.add(idx)
         w = self.tabs.currentWidget()
-        if w is not None:
+        if w is not None and idx != 0:
             cards = w.findChildren(GlassCard)
             if cards:
-                stagger_reveal(cards[:6], step_ms=40)
+                stagger_reveal(cards[:6], step_ms=45)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -417,7 +430,7 @@ class KaioScaleMainWindow(QMainWindow):
                 self.btn_env_top.setText("● OpenFOAM WSL2")
                 self.btn_env_top.setStyleSheet(f"border-color: {pal.success}; color: {pal.success};")
             else:
-                self.btn_env_top.setText("Configura CFD")
+                self.btn_env_top.setText("● Configura CFD")
                 self.btn_env_top.setStyleSheet(f"border-color: {pal.warning}; color: {pal.warning};")
         except Exception:
             pass
@@ -426,10 +439,6 @@ class KaioScaleMainWindow(QMainWindow):
     # Unified Single Source of Truth for Physics & Config Updates
     # ------------------------------------------------------------------
     def _compute_sim_for_prop(self, pd: dict, override_cfd: dict | None = None) -> dict:
-        """
-        Single source of truth used by BOTH TabResults (KPI) and TabComparison!
-        Guarantees identical lap time, Vmax, and delta vs USA across the whole app.
-        """
         mesh_q = self._sim_config.get("mesh_quality", "standard")
         use_cache = bool(self._sim_config.get("use_cfd_cache", True))
         cfd_for_run: dict = {}
@@ -473,112 +482,132 @@ class KaioScaleMainWindow(QMainWindow):
             self._recompute_after_param_change()
 
     # ------------------------------------------------------------------
-    # Propeller Loading (Async Sheet in GUI, Sync in Headless)
+    # Bulletproof Async Propeller Loading (Timeout + Finally + Retry)
     # ------------------------------------------------------------------
+    def _close_loading_ui(self):
+        self._load_timeout_timer.stop()
+        self.loading_sheet.hide_loading()
+        self.tab_prop.set_loading_skeleton(False)
+
+    def _show_prop_load_error(self, path: str, err: str, auto_sim: bool):
+        log_file = get_logs_dir() / "kaioscale.log"
+        log.error("Caricamento elica fallito (%s): %s", path, err)
+        self.statusBar().showMessage(f"Errore caricamento {Path(path).name}: {err}")
+        self.prop_load_completed.emit(False, err)
+        if _is_headless():
+            return
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Critical)
+        box.setWindowTitle("Errore Caricamento Elica")
+        box.setText(f"Impossibile caricare '{Path(path).name}'.")
+        box.setInformativeText(f"Dettaglio: {err}\n\nLog diagnostico salvato in:\n{log_file}")
+        btn_retry = box.addButton("Riprova", QMessageBox.AcceptRole)
+        btn_log = box.addButton("Apri Cartella Log", QMessageBox.ActionRole)
+        box.addButton("Chiudi", QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is btn_retry:
+            self._load_prop_path(path, auto_sim=auto_sim)
+        elif box.clickedButton() is btn_log:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(get_logs_dir())))
+
     def _load_example_prop(self, filename: str, auto_sim: bool = True, sync_override: bool = False):
         ep = get_examples_dir() / filename
         if not ep.exists():
-            QMessageBox.warning(self, "File mancante", f"Esempio non trovato:\n{ep}")
+            self._close_loading_ui()
+            self._show_prop_load_error(
+                str(ep),
+                f"File di riferimento '{filename}' non trovato nella cartella risorse ({get_examples_dir()}).",
+                auto_sim=auto_sim,
+            )
             return
         self._load_prop_path(str(ep), auto_sim=auto_sim, sync_override=sync_override)
 
-    def _load_prop_path(
-        self,
-        path: str,
-        auto_sim: bool = False,
-        is_generated_opt: bool = False,
-        sync_override: bool = False,
-    ):
-        if _is_headless() or sync_override:
+    def _load_prop_path(self, path: str, auto_sim: bool = False, sync_override: bool = False):
+        if sync_override:
             try:
                 pd = load_propeller_file(path)
-                self._finish_load_prop(pd, auto_sim=auto_sim, is_generated_opt=is_generated_opt)
+                self._finish_load_prop(pd, auto_sim=auto_sim)
+                self.prop_load_completed.emit(True, pd["name"])
             except Exception as e:
-                log.exception("Errore caricamento file elica")
-                QMessageBox.critical(self, "Errore Lettura STEP/STL", f"Impossibile caricare '{path}':\n{e}")
+                log.exception("Errore caricamento sincrono elica '%s'", path)
+                self._show_prop_load_error(path, str(e), auto_sim=auto_sim)
+            finally:
+                self._close_loading_ui()
             return
 
-        if self._prop_worker and self._prop_worker.isRunning():
-            return
-        self.tab_prop.set_loading_skeleton(True)
-        self.loading_sheet.show_loading(
-            f"Caricamento {Path(path).name}",
-            "Estrazione mesh 3D, allineamento asse +Z e metrologia radiale 0.3R–0.9R…",
+        self._load_seq += 1
+        seq = self._load_seq
+        self._active_load_path = path
+        self._active_load_auto_sim = auto_sim
+
+        try:
+            self.tab_prop.set_loading_skeleton(True)
+            self.loading_sheet.show_loading(
+                f"Caricamento {Path(path).name}",
+                "Estrazione mesh 3D, allineamento asse +Z e metrologia radiale 0.3R–0.9R…",
+            )
+            self.statusBar().showMessage(f"Caricamento asincrono {Path(path).name}…")
+            w = _PropLoadWorker(seq, path, auto_sim)
+            w.finished_prop.connect(self._on_prop_loaded_async)
+            w.finished.connect(lambda worker=w: self._cleanup_prop_worker(worker))
+            self._prop_workers.append(w)
+            self._load_timeout_timer.start(self._prop_load_timeout_ms)
+            w.start()
+        except Exception as e:
+            self._close_loading_ui()
+            self._show_prop_load_error(path, str(e), auto_sim=auto_sim)
+
+    def _cleanup_prop_worker(self, worker: _PropLoadWorker):
+        try:
+            if worker in self._prop_workers:
+                self._prop_workers.remove(worker)
+            worker.deleteLater()
+        except Exception:
+            pass
+
+    def _on_prop_load_timeout(self):
+        self._load_seq += 1
+        self._close_loading_ui()
+        self._show_prop_load_error(
+            self._active_load_path or "elica",
+            f"Timeout superato ({self._prop_load_timeout_ms // 1000} s) durante la lettura del file CAD.",
+            auto_sim=self._active_load_auto_sim,
         )
-        self._prop_worker = _PropLoadWorker(path, auto_sim, is_generated_opt)
-        self._prop_worker.finished_prop.connect(self._on_prop_loaded_async)
-        self._prop_worker.start()
 
-    def _on_prop_loaded_async(self, pd, err: str, auto_sim: bool, is_generated_opt: bool):
-        self.loading_sheet.hide_loading()
-        self.tab_prop.set_loading_skeleton(False)
-        if err or pd is None:
-            QMessageBox.critical(self, "Errore Lettura STEP/STL", f"Impossibile caricare il file:\n{err}")
+    def _on_prop_loaded_async(self, seq: int, pd, path: str, err: str, auto_sim: bool):
+        if seq != self._load_seq:
             return
-        self._finish_load_prop(pd, auto_sim=auto_sim, is_generated_opt=is_generated_opt)
-        self.toasts.show_toast(
-            f"Caricata {pd['name']} — D {pd['metrology']['D_mm']:.1f} mm • Passo {pd['metrology']['pitch_chord_07_in']:.2f}\"",
-            kind="success",
-        )
+        try:
+            if err or pd is None:
+                self._show_prop_load_error(path, err or "Geometria vuota o non leggibile.", auto_sim=auto_sim)
+                return
+            self._finish_load_prop(pd, auto_sim=auto_sim)
+            self.toasts.show_toast(
+                f"Caricata {pd['name']} — D {pd['metrology']['D_mm']:.1f} mm • Passo {pd['metrology']['pitch_chord_07_in']:.2f}\"",
+                kind="success",
+            )
+            self.prop_load_completed.emit(True, pd["name"])
+        except Exception as e:
+            log.exception("Errore post-elaborazione elica '%s'", path)
+            self._show_prop_load_error(path, str(e), auto_sim=auto_sim)
+        finally:
+            self._close_loading_ui()
 
-    def _finish_load_prop(self, pd: dict, auto_sim: bool = False, is_generated_opt: bool = False):
+    def _finish_load_prop(self, pd: dict, auto_sim: bool = False):
         self._prop_data = pd
-        if not is_generated_opt:
-            self._base_prop_before_opt = pd
-            self._base_sim_before_opt = None
         known_cfd = self._cache.get_all_known_points_for_prop(pd, self._sim_config.get("mesh_quality", "standard"))
         self._last_cfd_results = dict(known_cfd)
         self.tab_prop.display_propeller(pd, has_known_cfd=(len(known_cfd) > 0))
+        self.tabs.bottom_bar.sync_active_propeller(pd["name"], pd.get("source_path", ""))
         badge_src = "CFD Reale" if known_cfd else "Stima"
         self.lbl_active_pill.setText(
-            f"● {pd['name']}  |  D {pd['metrology']['D_mm']:.1f} mm  •  Passo {pd['metrology']['pitch_chord_07_in']:.2f}\"  ({badge_src})"
+            f"● {pd['name']}  •  D {pd['metrology']['D_mm']:.1f} mm  •  {pd['metrology']['pitch_chord_07_in']:.2f}\" ({badge_src})"
         )
         self.statusBar().showMessage(
-            f"Caricata {pd['name']} (D={pd['metrology']['D_mm']} mm, Passo 0.7R={pd['metrology']['pitch_chord_07_in']}\")."
+            f"Elica attiva: {pd['name']}  |  D={pd['metrology']['D_mm']} mm  |  Passo 0.7R={pd['metrology']['pitch_chord_07_in']}\""
         )
         if auto_sim:
             self._run_fast_physics(switch_tab=False)
-
-    def _generate_and_load_optimized(self):
-        if self._prop_data is None:
-            self.toasts.show_toast("Carica prima un'elica di base da ottimizzare.", kind="warning")
-            return
-        source_prop = self._base_prop_before_opt or self._prop_data
-        actual_rpm = 14000.0
-        src_sim = self._base_sim_before_opt or self._last_sim_results
-        if src_sim:
-            actual_rpm = float(
-                src_sim.get("lap", {}).get("rpm_eng_vmax")
-                or src_sim.get("pull_lift", {}).get("rpm_eng_vmax")
-                or 14000.0
-            )
-        base = canonical_opt_stem(source_prop["name"])
-        params = build_optimized_params_from_metrology(source_prop["metrology"], actual_rpm_eng=actual_rpm)
-        params["PROP_NAME"] = base
-        out_dir = str(get_exports_dir() / "_generated_opt")
-
-        if _is_headless():
-            gen = generate_parametric_propeller(params, out_dir, base)
-            self._load_prop_path(gen["step_path"], auto_sim=True, is_generated_opt=True, sync_override=True)
-            return
-
-        if self._opt_worker and self._opt_worker.isRunning():
-            return
-        self.loading_sheet.show_loading(
-            "Ottimizzazione Parametrica CLEAVER",
-            f"Generazione variante canonica {base} centrata su 13.950–14.100 RPM…",
-        )
-        self._opt_worker = _OptGenWorker(params, out_dir, base)
-        self._opt_worker.finished_gen.connect(self._on_opt_generated)
-        self._opt_worker.start()
-
-    def _on_opt_generated(self, gen, err: str):
-        self.loading_sheet.hide_loading()
-        if err or not gen:
-            QMessageBox.critical(self, "Errore Ottimizzazione", err or "Generazione fallita.")
-            return
-        self._load_prop_path(gen["step_path"], auto_sim=True, is_generated_opt=True)
-        self.toasts.show_toast(f"Variante ottimizzata generata: {Path(gen['step_path']).name}", kind="success")
 
     # ------------------------------------------------------------------
     # Simulation & OpenFOAM CFD Execution
@@ -595,7 +624,7 @@ class KaioScaleMainWindow(QMainWindow):
 
     def _start_simulation(self, mode: str):
         if self._prop_data is None:
-            self.toasts.show_toast("Carica prima un'elica nella scheda 1. Elica.", kind="warning")
+            self.toasts.show_toast("Carica prima un'elica nella sezione Elica.", kind="warning")
             return
         self._sim_config = self.tab_params.get_config()
         self._sim_config["sim_mode"] = mode
@@ -653,16 +682,10 @@ class KaioScaleMainWindow(QMainWindow):
 
         res = self._compute_sim_for_prop(self._prop_data, override_cfd=self._last_cfd_results)
         self._last_sim_results = res
-        if self._base_prop_before_opt is self._prop_data:
-            self._base_sim_before_opt = res
 
         self.tab_res.display_results(self._prop_data, res)
-        self.tab_exp.sync_rpm(float(res.get("pull_lift", {}).get("rpm_eng_vmax", 14000.0)))
-
-        # FIXED BUG: Always populate Tab 3 log & residuals status card!
         self.tab_sim.record_fast_simulation_summary(self._prop_data["name"], res)
 
-        # FIXED BUG: Keep Tab 5 Comparison 100% synchronized with Tab 4 KPIs!
         if self._comparison_items:
             updated_cmp = False
             cur_h = self._prop_data["geom_hash"]
@@ -700,7 +723,6 @@ class KaioScaleMainWindow(QMainWindow):
         self.tabs.setCurrentIndex(4)
 
     def _merge_comparison_refs(self, ref_items: list[dict]):
-        """Preserve user-loaded/active propellers AND enforce single-source-of-truth sim data."""
         merged: list[dict] = []
         seen_hashes: set[str] = set()
 
@@ -718,7 +740,6 @@ class KaioScaleMainWindow(QMainWindow):
         for old in self._comparison_items:
             h = old["prop_data"]["geom_hash"]
             if h not in seen_hashes:
-                # If this row is the currently active prop, keep exact active sim
                 if self._prop_data and h == self._prop_data["geom_hash"] and self._last_sim_results is not None:
                     merged.append({"name": old["name"], "prop_data": old["prop_data"], "sim": self._last_sim_results})
                 else:
@@ -784,11 +805,12 @@ class KaioScaleMainWindow(QMainWindow):
         self.toasts.show_toast("Confronto svuotato.", kind="info")
 
     # ------------------------------------------------------------------
-    # Async Non-Blocking Exports (STL / STEP / PDF / CSV / JSON)
+    # Async Non-Blocking Exports (STL / PDF / CSV / JSON)
     # ------------------------------------------------------------------
     def _run_export_async(self, kind: str, title: str, fn, *args, **kwargs):
         if _is_headless():
-            fn(*args, **kwargs)
+            out = fn(*args, **kwargs)
+            self.tab_exp.mark_exported(kind, Path(str(out)).name)
             return
         if self._exp_worker and self._exp_worker.isRunning():
             return
@@ -802,7 +824,9 @@ class KaioScaleMainWindow(QMainWindow):
         if err:
             QMessageBox.critical(self, f"Errore Export {kind}", err)
             return
-        self.toasts.show_toast(f"{kind} esportato: {Path(msg).name if not '•' in msg else msg}", kind="success", duration_ms=4200)
+        fname = Path(msg).name
+        self.tab_exp.mark_exported(kind, fname)
+        self.toasts.show_toast(f"{kind} esportato: {fname}", kind="success", duration_ms=4200)
         self.statusBar().showMessage(f"Esportato ({kind}): {msg}")
 
     def _on_export_aligned_stl(self, close_hub: bool):
@@ -812,27 +836,6 @@ class KaioScaleMainWindow(QMainWindow):
         fp, _ = QFileDialog.getSaveFileName(self, "Salva STL Allineata", str(get_exports_dir() / def_name), "STL (*.stl)")
         if fp:
             self._run_export_async("STL", "Esportazione STL Allineata", export_aligned_stl, self._prop_data, fp, close_hub=close_hub)
-
-    def _on_export_optimized_cad(self, actual_rpm: float):
-        if self._prop_data is None:
-            return
-        src_prop = self._base_prop_before_opt or self._prop_data
-        stem = canonical_opt_stem(src_prop["name"])
-        fp, _ = QFileDialog.getSaveFileName(
-            self, "Scegli Nome Base per Variante Ottimizzata (.stl + .step)",
-            str(get_exports_dir() / stem), "STEP (*.step)"
-        )
-        if fp:
-            p = Path(fp)
-            params = build_optimized_params_from_metrology(src_prop["metrology"], actual_rpm_eng=actual_rpm)
-            self._run_export_async(
-                "CAD Ottimizzato",
-                "Generazione & Export Variante Ottimizzata",
-                generate_parametric_propeller,
-                params,
-                str(p.parent),
-                p.stem,
-            )
 
     def _on_export_pdf(self):
         if self._prop_data is None or self._last_sim_results is None:
@@ -921,9 +924,9 @@ class KaioScaleMainWindow(QMainWindow):
         pal = get_theme_manager().palette
         if info.get("ok") and info.get("update_available"):
             self.btn_upd_top.setText(f"● Aggiorna v{info['remote_version']}")
-            self.btn_upd_top.setStyleSheet(
-                f"background-color: {pal.accent}; color: {pal.text_on_accent}; border-color: {pal.accent};"
-            )
+            self.btn_upd_top.setObjectName("PrimaryBtn")
+            self.btn_upd_top.style().unpolish(self.btn_upd_top)
+            self.btn_upd_top.style().polish(self.btn_upd_top)
             if self._worker and self._worker.isRunning():
                 self.toasts.show_toast(
                     f"Nuova versione v{info['remote_version']} disponibile (applicala al termine della CFD).",

@@ -1,9 +1,11 @@
 """
-KaioScale Apple HIG Design System Tokens — Single Source of Truth.
+KaioScale v3 Frosted Glassmorphism Design System Tokens — SINGLE SOURCE OF TRUTH.
 
-Adjust all colors, radii, typography scale, 8-pt spacing grid, and animation
-timings from this single file. Both Dark and Light themes, QSS stylesheet,
-pyqtgraph charts, and OpenGL 3D viewport read strictly from these tokens.
+Modify ALL colors, pastel mesh blobs, glass opacity, radii, shadows, typography
+scale, 8-pt spacing grid, and 60 fps animation timings from this single file.
+Both Light Glass (default pastel smart-home aesthetic) and Dark Glass themes,
+QSS stylesheet, pyqtgraph charts, OpenGL 3D viewport, and custom widgets read
+strictly from these tokens.
 """
 from __future__ import annotations
 
@@ -20,50 +22,71 @@ from src.core.config import get_assets_dir, get_data_root
 
 
 # ---------------------------------------------------------------------------
-# Typography Scale (SF Pro / Inter Variable style, 8-pt rhythm, tabular digits)
+# Typography Scale (Inter Variable / Plus Jakarta Sans, tabular numerals)
 # ---------------------------------------------------------------------------
 FONT_FAMILY_PRIMARY = "Inter"
-FONT_FAMILY_FALLBACKS = ("Segoe UI Variable", "Segoe UI", "Arial")
+FONT_FAMILY_FALLBACKS = ("Plus Jakarta Sans", "Segoe UI Variable", "Segoe UI", "Arial")
 
-TYPE_LARGE_TITLE = 34
-TYPE_TITLE = 22
-TYPE_HEADLINE = 17
-TYPE_BODY = 15
+TYPE_HERO = 34
+TYPE_LARGE_TITLE = 28
+TYPE_TITLE = 21
+TYPE_HEADLINE = 16
+TYPE_BODY = 14
 TYPE_SUBBODY = 13
 TYPE_CAPTION = 12
+TYPE_MICRO = 11
 
 # ---------------------------------------------------------------------------
-# 8-pt Spatial Grid & Radii (Apple HIG squircle-inspired hierarchy)
+# 8-pt Spatial Grid & Generous Glass Radii
 # ---------------------------------------------------------------------------
 SPACE_1 = 8
 SPACE_2 = 16
 SPACE_3 = 24
 SPACE_4 = 32
 
-RADIUS_CONTROL = 12
-RADIUS_CARD = 20
-RADIUS_MODAL = 28
+RADIUS_CONTROL = 16
+RADIUS_CARD = 28
+RADIUS_CONTAINER = 36
+RADIUS_MODAL = 32
+RADIUS_PILL = 999
 
 # ---------------------------------------------------------------------------
 # Motion & 60 FPS Easing Tokens (ms)
 # ---------------------------------------------------------------------------
-DUR_MICRO_MS = 150
-DUR_VIEW_MS = 320
-DUR_STAGGER_MS = 40
-DUR_CHART_DRAW_MS = 780
+DUR_MICRO_MS = 155
+DUR_VIEW_MS = 340
+DUR_STAGGER_MS = 45
+DUR_CHART_DRAW_MS = 760
 DUR_MORPH_MS = 320
+DRIFT_CYCLE_S = 50.0  # Ultra-slow organic pastel aura drift
 
 
 @dataclass(frozen=True)
 class ThemePalette:
-    name: Literal["dark", "light"]
+    name: Literal["light", "dark"]
     is_dark: bool
 
-    # Surfaces
+    # Background canvas & 5 blurred organic aura blobs (hex)
+    bg_canvas: str
+    blob_1: str  # upper-left warm peach / midnight plum
+    blob_2: str  # upper-right lavender / deep indigo
+    blob_3: str  # lower-right mint / deep teal
+    blob_4: str  # lower-left soft lilac / twilight rose
+    blob_5: str  # center soft halo
+
+    # Frosted Glass Surfaces (CSS rgba strings, parsed cleanly by parse_color)
     bg_window: str
     bg_window_glass: str
+    bg_shell_fill: str
+    bg_shell_border: str
     bg_surface: str
     bg_card: str
+    glass_fill_top: str
+    glass_fill_bottom: str
+    glass_border: str
+    glass_inner_light: str
+    glass_shadow_outer: str
+    glass_shadow_inner: str
     bg_card_hover: str
     bg_control: str
     bg_control_hover: str
@@ -71,27 +94,33 @@ class ThemePalette:
     bg_table_alt: str
     bg_table_header: str
     bg_sidebar: str
+    bg_pill_active: str
     bg_toast: str
 
-    # Borders & Hairlines (minimal, space-driven hierarchy)
+    # Borders & Hairlines
     border_subtle: str
     border_card: str
     border_control: str
     border_focus: str
 
-    # Text (WCAG AA compliant)
+    # Typography (WCAG AA compliant on frosted glass)
     text_primary: str
     text_secondary: str
     text_muted: str
     text_disabled: str
     text_on_accent: str
 
-    # Brand & Semantic Accents (used sparingly)
+    # Signature Accents: Warm Orange -> Yellow Gradient + Indigo Secondary (zero neon cyan!)
     accent: str
+    accent_start: str
+    accent_end: str
     accent_hover: str
     accent_pressed: str
     accent_soft: str
-    cyan: str
+    indigo: str
+    indigo_end: str
+    indigo_soft: str
+    cyan: str  # Soft sky-mint water accent (replaces harsh neon cyan)
     success: str
     success_soft: str
     warning: str
@@ -99,7 +128,9 @@ class ThemePalette:
     error: str
     error_soft: str
 
-    # Charts & 3D Viewport
+    # Charts, Gauges & 3D Viewport
+    gauge_track: str
+    bar_inactive: str
     chart_bg: str
     chart_grid: str
     chart_axis: str
@@ -108,90 +139,134 @@ class ThemePalette:
     viewport_bg_bottom: str
 
 
-DARK_TOKENS = ThemePalette(
-    name="dark",
-    is_dark=True,
-    bg_window="#0B0B0F",
-    bg_window_glass="rgba(11, 11, 15, 238)",
-    bg_surface="#121217",
-    bg_card="#16161C",
-    bg_card_hover="#1C1C24",
-    bg_control="#1E1E26",
-    bg_control_hover="#272731",
-    bg_control_disabled="#131318",
-    bg_table_alt="#1A1A22",
-    bg_table_header="#14141A",
-    bg_sidebar="rgba(20, 20, 26, 224)",
-    bg_toast="rgba(28, 28, 36, 245)",
-    border_subtle="rgba(255, 255, 255, 0.06)",
-    border_card="rgba(255, 255, 255, 0.09)",
-    border_control="rgba(255, 255, 255, 0.13)",
-    border_focus="#0A84FF",
-    text_primary="#F5F5F7",
-    text_secondary="#B8B8C2",
-    text_muted="#868690",
-    text_disabled="#55555F",
-    text_on_accent="#FFFFFF",
-    accent="#0A84FF",
-    accent_hover="#2E96FF",
-    accent_pressed="#006CE0",
-    accent_soft="rgba(10, 132, 255, 0.16)",
-    cyan="#32D7EE",
-    success="#30D158",
-    success_soft="rgba(48, 209, 88, 0.16)",
-    warning="#FF9F0A",
-    warning_soft="rgba(255, 159, 10, 0.16)",
-    error="#FF453A",
-    error_soft="rgba(255, 69, 58, 0.16)",
-    chart_bg="#121217",
-    chart_grid="#262630",
-    chart_axis="#8E8E98",
-    chart_series=("#0A84FF", "#30D158", "#FF9F0A", "#BF5AF2", "#FF453A", "#32D7EE"),
-    viewport_bg_top="#0E1017",
-    viewport_bg_bottom="#090A0E",
-)
-
 LIGHT_TOKENS = ThemePalette(
     name="light",
     is_dark=False,
-    bg_window="#F5F5F7",
-    bg_window_glass="rgba(245, 245, 247, 242)",
-    bg_surface="#FFFFFF",
-    bg_card="#FFFFFF",
-    bg_card_hover="#F9F9FB",
-    bg_control="#ECEEF2",
-    bg_control_hover="#E2E5EC",
-    bg_control_disabled="#F2F2F5",
-    bg_table_alt="#F7F8FA",
-    bg_table_header="#F1F2F6",
-    bg_sidebar="rgba(255, 255, 255, 232)",
-    bg_toast="rgba(255, 255, 255, 248)",
-    border_subtle="rgba(0, 0, 0, 0.06)",
-    border_card="rgba(0, 0, 0, 0.09)",
-    border_control="rgba(0, 0, 0, 0.14)",
-    border_focus="#007AFF",
-    text_primary="#1D1D1F",
-    text_secondary="#4A4A4F",
-    text_muted="#6E6E73",
-    text_disabled="#AEAEB2",
+    bg_canvas="#E6E7F1",
+    blob_1="#F7D5BE",  # warm soft peach
+    blob_2="#C9C8EE",  # pastel periwinkle lavender
+    blob_3="#BFE5E0",  # airy misty mint
+    blob_4="#E2D0EC",  # soft lilac blush
+    blob_5="#FAF7F3",  # warm pearl center highlight
+    bg_window="#E6E7F1",
+    bg_window_glass="rgba(242, 243, 249, 210)",
+    bg_shell_fill="rgba(255, 255, 255, 62)",
+    bg_shell_border="rgba(255, 255, 255, 195)",
+    bg_surface="rgba(255, 255, 255, 130)",
+    bg_card="rgba(255, 255, 255, 168)",
+    glass_fill_top="rgba(255, 255, 255, 196)",
+    glass_fill_bottom="rgba(255, 255, 255, 146)",
+    glass_border="rgba(255, 255, 255, 185)",
+    glass_inner_light="rgba(255, 255, 255, 238)",
+    glass_shadow_outer="rgba(82, 90, 128, 22)",
+    glass_shadow_inner="rgba(54, 62, 96, 16)",
+    bg_card_hover="rgba(255, 255, 255, 212)",
+    bg_control="rgba(255, 255, 255, 150)",
+    bg_control_hover="rgba(255, 255, 255, 220)",
+    bg_control_disabled="rgba(235, 237, 245, 120)",
+    bg_table_alt="rgba(255, 255, 255, 92)",
+    bg_table_header="rgba(255, 255, 255, 110)",
+    bg_sidebar="rgba(255, 255, 255, 120)",
+    bg_pill_active="#FFFFFF",
+    bg_toast="rgba(255, 255, 255, 238)",
+    border_subtle="rgba(110, 118, 150, 0.14)",
+    border_card="rgba(255, 255, 255, 0.72)",
+    border_control="rgba(110, 118, 150, 0.22)",
+    border_focus="#5B54E8",
+    text_primary="#1E1F28",     # warm deep anthracite (WCAG AAA on frosted white)
+    text_secondary="#4E5164",   # warm slate gray
+    text_muted="#7A7E92",       # soft warm gray
+    text_disabled="#A7ABB9",
     text_on_accent="#FFFFFF",
-    accent="#007AFF",
-    accent_hover="#0066D6",
-    accent_pressed="#0055B3",
-    accent_soft="rgba(0, 122, 255, 0.12)",
-    cyan="#0891B2",
-    success="#1D9A36",
-    success_soft="rgba(29, 154, 54, 0.12)",
-    warning="#C47400",
-    warning_soft="rgba(196, 116, 0, 0.13)",
-    error="#D70015",
-    error_soft="rgba(215, 0, 21, 0.12)",
-    chart_bg="#FFFFFF",
-    chart_grid="#E5E5EA",
-    chart_axis="#6E6E73",
-    chart_series=("#007AFF", "#1D9A36", "#D97706", "#8944AB", "#D70015", "#0891B2"),
-    viewport_bg_top="#ECEFF4",
-    viewport_bg_bottom="#DDE3EC",
+    accent="#F48F22",
+    accent_start="#F37F1C",     # signature orange -> yellow gradient
+    accent_end="#F7CA3B",
+    accent_hover="#F69E33",
+    accent_pressed="#DF7314",
+    accent_soft="rgba(244, 143, 34, 0.15)",
+    indigo="#5B54E8",           # signature switch & secondary highlight
+    indigo_end="#7B75FA",
+    indigo_soft="rgba(91, 84, 232, 0.14)",
+    cyan="#4AA8CE",             # soft sky-water tint (no harsh neon)
+    success="#26A269",
+    success_soft="rgba(38, 162, 105, 0.15)",
+    warning="#E68A1E",
+    warning_soft="rgba(230, 138, 30, 0.16)",
+    error="#DE4855",
+    error_soft="rgba(222, 72, 85, 0.15)",
+    gauge_track="#CFD6D4",      # soft pale sage-gray arc track from reference
+    bar_inactive="#C5CFCB",     # soft rounded vertical pill bars from reference
+    chart_bg="rgba(255, 255, 255, 0)",
+    chart_grid="#D8DCE8",
+    chart_axis="#666B80",
+    chart_series=("#F48F22", "#5B54E8", "#3CA69B", "#DE6074", "#8A6AE8", "#4D94E0"),
+    viewport_bg_top="rgba(244, 246, 252, 165)",
+    viewport_bg_bottom="rgba(232, 237, 248, 195)",
+)
+
+DARK_TOKENS = ThemePalette(
+    name="dark",
+    is_dark=True,
+    bg_canvas="#0E101C",
+    blob_1="#422B6E",  # midnight plum
+    blob_2="#1B3469",  # deep indigo navy
+    blob_3="#174959",  # midnight teal
+    blob_4="#4C294B",  # twilight mauve
+    blob_5="#222742",  # subtle midnight mist
+    bg_window="#0E101C",
+    bg_window_glass="rgba(16, 19, 32, 224)",
+    bg_shell_fill="rgba(255, 255, 255, 14)",
+    bg_shell_border="rgba(255, 255, 255, 36)",
+    bg_surface="rgba(24, 27, 42, 175)",
+    bg_card="rgba(30, 34, 52, 168)",
+    glass_fill_top="rgba(42, 46, 70, 178)",
+    glass_fill_bottom="rgba(26, 29, 46, 152)",
+    glass_border="rgba(255, 255, 255, 42)",
+    glass_inner_light="rgba(255, 255, 255, 68)",
+    glass_shadow_outer="rgba(0, 0, 0, 72)",
+    glass_shadow_inner="rgba(0, 0, 0, 48)",
+    bg_card_hover="rgba(48, 53, 80, 196)",
+    bg_control="rgba(40, 44, 66, 175)",
+    bg_control_hover="rgba(54, 60, 88, 210)",
+    bg_control_disabled="rgba(22, 24, 38, 130)",
+    bg_table_alt="rgba(255, 255, 255, 10)",
+    bg_table_header="rgba(255, 255, 255, 16)",
+    bg_sidebar="rgba(28, 32, 50, 165)",
+    bg_pill_active="#FFFFFF",
+    bg_toast="rgba(30, 34, 54, 244)",
+    border_subtle="rgba(255, 255, 255, 0.08)",
+    border_card="rgba(255, 255, 255, 0.14)",
+    border_control="rgba(255, 255, 255, 0.16)",
+    border_focus="#7B75FA",
+    text_primary="#F4F5FA",
+    text_secondary="#B8BDD2",
+    text_muted="#888EA8",
+    text_disabled="#585D74",
+    text_on_accent="#FFFFFF",
+    accent="#F5962B",
+    accent_start="#F48520",
+    accent_end="#F9D148",
+    accent_hover="#F8A843",
+    accent_pressed="#DF7616",
+    accent_soft="rgba(245, 150, 43, 0.20)",
+    indigo="#7670F8",
+    indigo_end="#9590FF",
+    indigo_soft="rgba(118, 112, 248, 0.20)",
+    cyan="#58B9E0",
+    success="#34C77B",
+    success_soft="rgba(52, 199, 123, 0.18)",
+    warning="#F5A623",
+    warning_soft="rgba(245, 166, 35, 0.18)",
+    error="#F25C68",
+    error_soft="rgba(242, 92, 104, 0.18)",
+    gauge_track="#353A54",
+    bar_inactive="#3B415E",
+    chart_bg="rgba(22, 25, 40, 0)",
+    chart_grid="#2F3550",
+    chart_axis="#9CA2BC",
+    chart_series=("#F6982E", "#7C76FA", "#45C4B6", "#F06E82", "#A484FA", "#5BA6F0"),
+    viewport_bg_top="#191D30",
+    viewport_bg_bottom="#121524",
 )
 
 
@@ -217,7 +292,6 @@ def load_app_fonts() -> str:
     if _LOADED_FONT_FAMILY:
         return _LOADED_FONT_FAMILY
 
-    # Guard against module-import-time calls before QApplication is constructed
     from PySide6.QtGui import QGuiApplication
     if QGuiApplication.instance() is None:
         return FONT_FAMILY_PRIMARY
@@ -244,7 +318,7 @@ def load_app_fonts() -> str:
 
 
 def make_tabular_font(size_pt: int = TYPE_BODY, weight: QFont.Weight = QFont.Normal) -> QFont:
-    """Create crisp SF-like font with tabular numerals (tnum) enabled."""
+    """Create crisp Inter font with tabular numerals (tnum) enabled."""
     fam = load_app_fonts()
     f = QFont(fam, size_pt)
     f.setWeight(weight)
@@ -256,9 +330,7 @@ def make_tabular_font(size_pt: int = TYPE_BODY, weight: QFont.Weight = QFont.Nor
 
 
 def detect_windows_theme() -> Literal["dark", "light"]:
-    """Read Windows 10/11 AppsUseLightTheme preference cleanly (defaults to 'dark')."""
-    if os.name != "nt":
-        return "dark"
+    """Query Windows registry AppsUseLightTheme; defaults gracefully to 'light' (signature Glass theme)."""
     try:
         import winreg
         with winreg.OpenKey(
@@ -268,48 +340,40 @@ def detect_windows_theme() -> Literal["dark", "light"]:
             val, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
             return "light" if int(val) == 1 else "dark"
     except Exception:
-        return "dark"
+        return "light"
 
 
-def _settings_path() -> Path:
+def _ui_prefs_path() -> Path:
     return get_data_root() / "ui_settings.json"
 
 
 class ThemeManager(QObject):
-    """Central reactive manager for theme mode (auto/dark/light) and Reduce Motion accessibility."""
+    """Singleton managing active Light/Dark Glass theme, Windows Auto sync, and Reduce Motion."""
 
     theme_changed = Signal(object)   # ThemePalette
     motion_changed = Signal(bool)    # reduce_motion
 
     def __init__(self):
         super().__init__()
-        self._mode: Literal["auto", "dark", "light"] = "dark"
+        self._mode: Literal["auto", "dark", "light"] = "light"
         self._reduce_motion: bool = False
-        self._load_settings()
+        self._load_prefs()
 
-    def _load_settings(self):
-        p = _settings_path()
+    def _load_prefs(self):
+        p = _ui_prefs_path()
         if p.exists():
             try:
                 data = json.loads(p.read_text(encoding="utf-8"))
-                m = str(data.get("theme_mode", "auto")).lower()
-                if m in ("auto", "dark", "light"):
-                    self._mode = m  # type: ignore[assignment]
+                if data.get("theme_mode") in ("auto", "dark", "light"):
+                    self._mode = data["theme_mode"]
                 self._reduce_motion = bool(data.get("reduce_motion", False))
-                return
             except Exception:
                 pass
-        # Default to auto (follows Windows dark/light preference cleanly!)
-        self._mode = "auto"
-        self._reduce_motion = False
 
-    def _save_settings(self):
+    def _save_prefs(self):
         try:
-            _settings_path().write_text(
-                json.dumps(
-                    {"theme_mode": self._mode, "reduce_motion": self._reduce_motion},
-                    indent=2,
-                ),
+            _ui_prefs_path().write_text(
+                json.dumps({"theme_mode": self._mode, "reduce_motion": self._reduce_motion}, indent=2),
                 encoding="utf-8",
             )
         except Exception:
@@ -326,34 +390,31 @@ class ThemeManager(QObject):
     @property
     def palette(self) -> ThemePalette:
         resolved = detect_windows_theme() if self._mode == "auto" else self._mode
-        return LIGHT_TOKENS if resolved == "light" else DARK_TOKENS
+        return DARK_TOKENS if resolved == "dark" else LIGHT_TOKENS
 
-    def set_mode(self, mode: Literal["auto", "dark", "light"]) -> ThemePalette:
+    def set_mode(self, mode: Literal["auto", "dark", "light"]):
         if mode not in ("auto", "dark", "light"):
-            mode = "auto"
+            return
         self._mode = mode
-        self._save_settings()
-        pal = self.palette
-        self.theme_changed.emit(pal)
-        return pal
+        self._save_prefs()
+        self.theme_changed.emit(self.palette)
 
-    def set_reduce_motion(self, enabled: bool) -> None:
+    def set_reduce_motion(self, enabled: bool):
         self._reduce_motion = bool(enabled)
-        self._save_settings()
+        self._save_prefs()
         self.motion_changed.emit(self._reduce_motion)
 
-    def duration(self, base_ms: int) -> int:
-        """Return 0 ms when Reduce Motion is enabled or running in headless tests."""
+    def duration(self, ms: int) -> int:
         if self._reduce_motion or os.environ.get("QT_QPA_PLATFORM") == "offscreen":
             return 0
-        return int(base_ms)
+        return max(0, int(ms))
 
 
-_MANAGER_SINGLETON: ThemeManager | None = None
+_THEME_MANAGER: ThemeManager | None = None
 
 
 def get_theme_manager() -> ThemeManager:
-    global _MANAGER_SINGLETON
-    if _MANAGER_SINGLETON is None:
-        _MANAGER_SINGLETON = ThemeManager()
-    return _MANAGER_SINGLETON
+    global _THEME_MANAGER
+    if _THEME_MANAGER is None:
+        _THEME_MANAGER = ThemeManager()
+    return _THEME_MANAGER

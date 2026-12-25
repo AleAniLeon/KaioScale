@@ -1,7 +1,7 @@
 """
-Tab 5 - 5. Confronto: Apple HIG Side-by-Side A/B Propeller Comparison with
-Consistent Lap-Time Source of Truth, Delta vs Leader Column, Skeleton Loading,
-and Smooth 60fps Morphing Charts.
+Page 5 - Confronto: Frosted Glass Side-by-Side Propeller Bento Cards with ArcGauges,
+'Total Consumption'-Style Rounded Pill Bar Chart, Gridless Comparison Table,
+and 60fps Morphing pyqtgraph Curves.
 """
 from __future__ import annotations
 
@@ -13,13 +13,63 @@ from PySide6.QtWidgets import (
     QLabel,
     QTableWidget,
     QHeaderView,
-    QSplitter,
 )
 
 from src.ui.design_tokens import get_theme_manager
 from src.ui.theme import style_modern_table, make_table_item
-from src.ui.components import GlassCard, AppleButton, SkeletonBar, svg_icon
+from src.ui.components import (
+    FrostedGlassCard,
+    IconBadge,
+    GlassButton,
+    ArcGaugeWidget,
+    PillBarChart,
+    SkeletonBar,
+    AutoFadeScrollArea,
+    svg_icon,
+)
 from src.ui.widgets.charts import DarkChartWidget
+
+
+class _PropCompareCard(FrostedGlassCard):
+    """Individual Frosted Bento Card for one propeller in the side-by-side comparison row."""
+
+    def __init__(self, item: dict, best_lap: float, is_leader: bool, parent=None):
+        super().__init__(accent=is_leader, radius=26, elevated=True, parent=parent)
+        pal = get_theme_manager().palette
+        sim = item.get("sim", {})
+        lap = sim.get("lap", {})
+        pl = sim.get("pull_lift", {})
+        pt_a = (sim.get("cfd_points") or {}).get("A_highJ", {})
+        lap_s = float(lap.get("lap_time_s") or 0.0)
+        vmax = float(lap.get("vmax_kmh") or 0.0)
+        eta_a = max(0.0, float(pt_a.get("eta_pct", 0.0)))
+        delta_txt = "★ Leader" if is_leader else f"+{lap_s - best_lap:.2f} s"
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(14, 10, 12, 10)
+        lay.setSpacing(8)
+
+        left = QVBoxLayout()
+        left.setSpacing(2)
+        nm = QLabel(str(item.get("name", "?")))
+        nm.setObjectName("SectionTitle")
+        badge = QLabel(delta_txt)
+        badge.setStyleSheet(
+            f"color: {pal.success if is_leader else pal.text_muted}; font-weight: 700; font-size: 11px;"
+        )
+        big_lap = QLabel(f"{lap_s:.2f} s")
+        big_lap.setStyleSheet(f"color: {pal.text_primary}; font-size: 20px; font-weight: 700;")
+        meta = QLabel(f"Vmax {vmax:.1f}  •  0–120: {pl.get('t_0_120_s') or '—'} s")
+        meta.setObjectName("MutedText")
+        left.addWidget(nm)
+        left.addWidget(badge)
+        left.addWidget(big_lap)
+        left.addWidget(meta)
+        lay.addLayout(left, 1)
+
+        gauge = ArcGaugeWidget("η 128", unit="%", min_val=0.0, max_val=50.0, variant="gradient" if is_leader else "indigo", size=78, stroke=7.5)
+        gauge.set_value(eta_a, "{:.1f}", "%", subtext="η 128", from_zero=True)
+        lay.addWidget(gauge, 0, Qt.AlignVCenter)
 
 
 class TabComparison(QWidget):
@@ -35,31 +85,35 @@ class TabComparison(QWidget):
         get_theme_manager().theme_changed.connect(lambda _p: self._refresh_icons())
 
     def _build_ui(self):
-        root = QVBoxLayout(self)
-        root.setSpacing(12)
-        root.setContentsMargins(0, 4, 0, 4)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
 
-        hdr = GlassCard()
+        scroll = AutoFadeScrollArea()
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        content = QWidget()
+        root = QVBoxLayout(content)
+        root.setSpacing(12)
+        root.setContentsMargins(2, 2, 8, 6)
+
+        # Top Action Card
+        hdr = FrostedGlassCard(radius=24, elevated=True)
         hl = QHBoxLayout(hdr)
         hl.setContentsMargins(18, 12, 18, 12)
         hl.setSpacing(10)
-
+        hl.addWidget(IconBadge("compare", accent_role="indigo", size=34))
         lbl = QLabel("Confronto Affiancato A/B tra Eliche")
         lbl.setObjectName("SectionTitle")
 
-        self.btn_add_cur = AppleButton("Aggiungi Elica Corrente")
+        self.btn_add_cur = GlassButton("Aggiungi Corrente")
         self.btn_add_cur.clicked.connect(self.add_current_prop_requested.emit)
 
-        self.btn_refs = AppleButton("Confronta con 3 Riferimenti")
+        self.btn_refs = GlassButton("Confronta con 3 Riferimenti")
         self.btn_refs.setObjectName("PrimaryBtn")
-        self.btn_refs.setToolTip(
-            "Carica F125_OPT_V2, USA.stp e B-004-2 preservando tutte le eliche già presenti nel confronto."
-        )
         self.btn_refs.clicked.connect(self.load_all_3_refs_requested.emit)
 
-        self.btn_rem = AppleButton("Rimuovi")
+        self.btn_rem = GlassButton("Rimuovi")
         self.btn_rem.clicked.connect(lambda: self.remove_selected_requested.emit(self.tbl_cmp.currentRow()))
-        self.btn_clr = AppleButton("Svuota")
+        self.btn_clr = GlassButton("Svuota")
         self.btn_clr.setObjectName("GhostBtn")
         self.btn_clr.clicked.connect(self.clear_comparison_requested.emit)
 
@@ -71,16 +125,46 @@ class TabComparison(QWidget):
         hl.addWidget(self.btn_clr)
         root.addWidget(hdr)
 
-        self.skeleton_cmp = SkeletonBar(height=16, radius=8)
+        self.skeleton_cmp = SkeletonBar(height=14, radius=7)
         self.skeleton_cmp.hide()
         root.addWidget(self.skeleton_cmp)
 
-        splitter = QSplitter(Qt.Vertical)
-        root.addWidget(splitter, 1)
+        # Side-by-Side Propeller Cards + Rounded Pill Bar Card (matching smart-home layout!)
+        bento_top = QHBoxLayout()
+        bento_top.setSpacing(12)
+        self._prop_cards_row = QHBoxLayout()
+        self._prop_cards_row.setSpacing(10)
+        bento_top.addLayout(self._prop_cards_row, 7)
 
-        tbl_card = GlassCard()
+        bar_card = FrostedGlassCard(radius=26, elevated=True)
+        bl = QVBoxLayout(bar_card)
+        bl.setContentsMargins(14, 10, 14, 8)
+        bl.setSpacing(4)
+        bh = QHBoxLayout()
+        bh.addWidget(IconBadge("bolt", accent_role="accent", size=26))
+        bt = QLabel("Vmax (km/h)")
+        bt.setObjectName("SectionTitle")
+        bh.addWidget(bt)
+        bh.addStretch()
+        bl.addLayout(bh)
+        self.pill_bars = PillBarChart(unit="")
+        self.pill_bars.setMinimumHeight(104)
+        bl.addWidget(self.pill_bars)
+        bento_top.addWidget(bar_card, 3)
+        root.addLayout(bento_top)
+
+        # Morphing Comparison Curves Card
+        chart_card = FrostedGlassCard(radius=28, elevated=True)
+        cl = QVBoxLayout(chart_card)
+        cl.setContentsMargins(14, 12, 14, 12)
+        self.cmp_chart = DarkChartWidget(width=10.5, height=3.8)
+        cl.addWidget(self.cmp_chart, 1)
+        root.addWidget(chart_card)
+
+        # Clean Gridless Summary Table Card
+        tbl_card = FrostedGlassCard(radius=28, elevated=True)
         tl = QVBoxLayout(tbl_card)
-        tl.setContentsMargins(14, 12, 14, 12)
+        tl.setContentsMargins(16, 12, 16, 14)
         self.tbl_cmp = QTableWidget(0, 13)
         self.tbl_cmp.setHorizontalHeaderLabels([
             "Elica", "Origine", "D (mm)", "EAR", "Passo 0.7R", "Fz 128 km/h",
@@ -89,23 +173,18 @@ class TabComparison(QWidget):
         self.tbl_cmp.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.tbl_cmp.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
         style_modern_table(self.tbl_cmp, editable=False, row_height=38)
-        self.tbl_cmp.setMinimumHeight(185)
+        self.tbl_cmp.setMinimumHeight(175)
         tl.addWidget(self.tbl_cmp)
-        splitter.addWidget(tbl_card)
+        root.addWidget(tbl_card)
 
-        chart_card = GlassCard()
-        cl = QVBoxLayout(chart_card)
-        cl.setContentsMargins(12, 12, 12, 12)
-        self.cmp_chart = DarkChartWidget(width=10.5, height=4.4)
-        cl.addWidget(self.cmp_chart, 1)
-        splitter.addWidget(chart_card)
-        splitter.setSizes([245, 455])
+        scroll.setWidget(content)
+        outer.addWidget(scroll)
         self._refresh_icons()
 
     def _refresh_icons(self):
         pal = get_theme_manager().palette
         self.btn_add_cur.setIcon(svg_icon("plus", pal.text_primary, 14))
-        self.btn_refs.setIcon(svg_icon("compare", pal.text_on_accent, 14))
+        self.btn_refs.setIcon(svg_icon("compare", "#FFFFFF", 14))
         self.btn_rem.setIcon(svg_icon("trash", pal.text_secondary, 14))
 
     def set_loading_state(self, loading: bool):
@@ -115,8 +194,14 @@ class TabComparison(QWidget):
 
     def refresh_comparison(self, items: list[dict]):
         pal = get_theme_manager().palette
+        while self._prop_cards_row.count():
+            it = self._prop_cards_row.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+
         self.tbl_cmp.setRowCount(len(items))
         if not items:
+            self.pill_bars.set_data([], [])
             self.cmp_chart.plot_comparison(items, self.lang)
             return
 
@@ -129,6 +214,15 @@ class TabComparison(QWidget):
         best_vmax = max(vmaxs)
         best_t120 = min(t120s)
         best_fza = max(fz_as)
+        best_v_idx = vmaxs.index(best_vmax) if vmaxs else 0
+
+        # Populate side-by-side propeller cards (up to 4) + PillBarChart
+        for idx, it in enumerate(items[:4]):
+            is_leader = abs(laps[idx] - best_lap) < 0.005
+            self._prop_cards_row.addWidget(_PropCompareCard(it, best_lap, is_leader), 1)
+
+        short_names = [str(it.get("name", "?")).replace("F125_", "")[:8] for it in items]
+        self.pill_bars.set_data(short_names, vmaxs, highlight_idx=best_v_idx, unit="")
 
         for r, item in enumerate(items):
             m = item.get("prop_data", {}).get("metrology", {})
@@ -152,10 +246,7 @@ class TabComparison(QWidget):
             )
 
             vals = [
-                item.get("name", "?"),
-                src,
-                f"{m.get('D_mm', 0):.1f}",
-                f"{m.get('EAR', 0):.3f}",
+                item.get("name", "?"), src, f"{m.get('D_mm', 0):.1f}", f"{m.get('EAR', 0):.3f}",
                 f'{m.get("pitch_chord_07_in", 0):.2f}"',
                 f"{fz_a_val:+.1f} N" if fz_a_val is not None else "—",
                 f"{pt_a.get('eta_pct', 0):.1f}%" if pt_a else "—",
@@ -183,19 +274,19 @@ class TabComparison(QWidget):
                         bold = True
                     elif abs(float(fz_a_val) - best_fza) < 0.1 and len(items) > 1:
                         fg = pal.accent
-                        bg = (10, 132, 255, 24)
+                        bg = (244, 143, 34, 24)
                         bold = True
                 elif c in (9, 10) and lap_val is not None and abs(float(lap_val) - best_lap) < 0.01 and len(items) > 1:
                     fg = pal.success
-                    bg = (48, 209, 88, 24)
+                    bg = (38, 162, 105, 24)
                     bold = True
                 elif c == 11 and vmax_val is not None and abs(float(vmax_val) - best_vmax) < 0.05 and len(items) > 1:
                     fg = pal.success
-                    bg = (48, 209, 88, 24)
+                    bg = (38, 162, 105, 24)
                     bold = True
                 elif c == 12 and t120_val is not None and abs(float(t120_val) - best_t120) < 0.01 and len(items) > 1:
                     fg = pal.success
-                    bg = (48, 209, 88, 24)
+                    bg = (38, 162, 105, 24)
                     bold = True
 
                 self.tbl_cmp.setItem(r, c, make_table_item(txt, align=align, fg_hex=fg, bg_rgba=bg, bold=bold))

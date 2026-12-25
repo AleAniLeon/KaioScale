@@ -1,7 +1,12 @@
 """
-Apple HIG Animated Segmented Control Navigation & Smooth Crossfade+Slide View Host.
-Preserves QTabWidget-compatible API (addTab, count, currentIndex, setCurrentIndex)
-while delivering a 60 fps sliding pill indicator and 24px crossfade+slide view transition.
+KaioScale v3 Smart-Home Frosted Glass Navigation Architecture:
+  - FloatingPillSidebar: Vertical floating frosted pill rail on the left with 6 uniform-stroke
+    SVG icons and a pure-white shadowed circle that slides smoothly with spring easing (OutBack).
+  - BottomPropellerPillBar: Floating bottom frosted pill bar ('F125_OPT_V2 | USA | B-004-2 | +')
+    matching the smart-home room selector with sliding white active pill & floating circular '+' button.
+  - AnimatedTabHost: Combines Left FloatingPillSidebar + Rounded 36px GlassInnerContainer +
+    OpenGL-safe 60fps crossfade+24px slide transitions + BottomPropellerPillBar.
+    Preserves QTabWidget-compatible API (.addTab, .count, .currentIndex, .setCurrentIndex).
 """
 from __future__ import annotations
 
@@ -9,13 +14,14 @@ from PySide6.QtCore import (
     Qt,
     QRectF,
     QPoint,
+    QPointF,
     Signal,
     QEasingCurve,
     QVariantAnimation,
     QPropertyAnimation,
     QParallelAnimationGroup,
 )
-from PySide6.QtGui import QColor, QPainter, QBrush, QPen, QFont, QPixmap
+from PySide6.QtGui import QColor, QPainter, QBrush, QPen, QFont
 from PySide6.QtWidgets import (
     QWidget,
     QVBoxLayout,
@@ -27,39 +33,205 @@ from PySide6.QtWidgets import (
 )
 
 from src.ui.design_tokens import get_theme_manager, parse_color, DUR_VIEW_MS
+from src.ui.glass_engine import GlassInnerContainer, paint_frosted_surface
 from src.ui.components.icons import svg_icon
 
 
-class AppleSegmentedNav(QWidget):
-    """Apple-style segmented control with smooth sliding pill indicator and SF-like SVG icons."""
+class FloatingPillSidebar(QWidget):
+    """
+    Vertical floating frosted glass pill rail on the left with spring-sliding white circular badge.
+    Exposes ._buttons with exact Italian labels preserved in accessible text/tooltips.
+    """
 
     currentChanged = Signal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._buttons: list[QPushButton] = []
+        self._labels: list[str] = []
         self._icon_names: list[str] = []
         self._current = 0
-        self._pill_x = 4.0
-        self._pill_w = 100.0
+        self._circle_y = 8.0
 
-        self.setFixedHeight(44)
-        self._lay = QHBoxLayout(self)
-        self._lay.setContentsMargins(4, 4, 4, 4)
-        self._lay.setSpacing(4)
+        self.setFixedWidth(64)
+        self._lay = QVBoxLayout(self)
+        self._lay.setContentsMargins(8, 12, 8, 12)
+        self._lay.setSpacing(10)
+        self._lay.setAlignment(Qt.AlignTop | Qt.AlignHCenter)
 
-        self._anim_x = QVariantAnimation(self)
-        self._anim_x.setEasingCurve(QEasingCurve.InOutCubic)
-        self._anim_x.valueChanged.connect(self._on_x)
+        self._anim_y = QVariantAnimation(self)
+        self._anim_y.setEasingCurve(QEasingCurve.OutBack)
+        self._anim_y.valueChanged.connect(self._on_y)
 
-        self._anim_w = QVariantAnimation(self)
-        self._anim_w.setEasingCurve(QEasingCurve.InOutCubic)
-        self._anim_w.valueChanged.connect(self._on_w)
+        get_theme_manager().theme_changed.connect(lambda _p: self.refresh_theme())
+
+    def _on_y(self, v):
+        self._circle_y = float(v)
+        self.update()
+
+    def add_item(self, label: str, icon_name: str = "") -> int:
+        idx = len(self._buttons)
+        btn = QPushButton("")
+        btn.setFlat(True)
+        btn.setFixedSize(46, 46)
+        btn.setCursor(Qt.PointingHandCursor)
+        btn.setFocusPolicy(Qt.StrongFocus)
+        btn.setToolTip(f"{label}  (Ctrl+{idx + 1})")
+        btn.setAccessibleName(label)
+        # Store exact section label for tests & header sync while rendering clean icon-only rail
+        btn.setProperty("section_label", label)
+        btn.clicked.connect(lambda _c=False, i=idx: self.set_current_index(i))
+        self._lay.addWidget(btn, 0, Qt.AlignHCenter)
+        self._buttons.append(btn)
+        self._labels.append(label)
+        self._icon_names.append(icon_name)
+        self.refresh_theme()
+        return idx
+
+    def section_labels(self) -> list[str]:
+        return list(self._labels)
+
+    def refresh_theme(self):
+        pal = get_theme_manager().palette
+        for i, btn in enumerate(self._buttons):
+            active = (i == self._current)
+            ic_col = "#1E1F28" if active else pal.text_secondary
+            btn.setStyleSheet(
+                f"QPushButton {{ background: transparent; border: none; border-radius: 23px; padding: 0px; }}"
+                f"QPushButton:focus {{ border: 2px solid {pal.border_focus}; }}"
+            )
+            ic = self._icon_names[i]
+            if ic:
+                btn.setIcon(svg_icon(ic, ic_col, 20))
+                btn.setIconSize(btn.size() * 0.46)
+        self.update()
+
+    def set_current_index(self, idx: int, animate: bool = True):
+        if idx < 0 or idx >= len(self._buttons):
+            return
+        changed = (idx != self._current)
+        self._current = idx
+        self.refresh_theme()
+        b = self._buttons[idx]
+        ty = float(b.y())
+        dur = get_theme_manager().duration(280) if (animate and changed) else 0
+        if dur <= 0 or b.height() <= 0:
+            self._circle_y = ty
+            self.update()
+        else:
+            self._anim_y.stop()
+            self._anim_y.setDuration(dur)
+            self._anim_y.setStartValue(self._circle_y)
+            self._anim_y.setEndValue(ty)
+            self._anim_y.start()
+        if changed:
+            self.currentChanged.emit(idx)
+
+    def _snap(self):
+        if 0 <= self._current < len(self._buttons):
+            b = self._buttons[self._current]
+            if b.height() > 0:
+                self._circle_y = float(b.y())
+                self.update()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._snap()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._snap()
+
+    def paintEvent(self, event):
+        pal = get_theme_manager().palette
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+
+        # Frosted vertical pill container matching left sidebar in reference
+        rail_h = max(100.0, float(self.sizeHint().height()))
+        rail_rect = QRectF(3.0, 2.0, self.width() - 6.0, min(self.height() - 4.0, rail_h + 6.0))
+        paint_frosted_surface(
+            p,
+            self,
+            rail_rect,
+            radius=(self.width() - 6.0) * 0.5,
+            draw_shadow=True,
+            transparent_glass=False,
+        )
+
+        # Sliding elevated pure-white circle behind active icon!
+        if self._buttons:
+            cx = self.width() * 0.5
+            r = 22.5
+            circle = QRectF(cx - r, self._circle_y + 0.5, r * 2.0, r * 2.0)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(40, 48, 84, 34 if not pal.is_dark else 90))
+            p.drawEllipse(circle.translated(0, 3.0))
+            p.setBrush(QColor("#FFFFFF"))
+            p.drawEllipse(circle)
+        p.end()
+
+
+# Backward-compatible name alias
+AppleSegmentedNav = FloatingPillSidebar
+
+
+class BottomPropellerPillBar(QWidget):
+    """
+    Floating Bottom Pill Propeller Selector matching the reference's 'Living Room | Bedroom | ... | +':
+      [  (F125_OPT_V2)   USA   B-004-2   (Custom)  ]  (+)
+    """
+
+    propeller_selected = Signal(str)  # filename or path
+    add_file_clicked = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._items: list[tuple[str, str]] = [
+            ("F125_OPT_V2", "F125_OPT_V2.step"),
+            ("USA", "USA.stp"),
+            ("B-004-2", "B-004-2.stp"),
+        ]
+        self._buttons: list[QPushButton] = []
+        self._current = 0
+        self._pill_x = 6.0
+        self._pill_w = 110.0
+
+        self.setFixedHeight(54)
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 2, 0, 2)
+        outer.setSpacing(12)
+        outer.addStretch()
+
+        self._bar_box = QWidget()
+        self._bar_box.setFixedHeight(48)
+        self._bar_lay = QHBoxLayout(self._bar_box)
+        self._bar_lay.setContentsMargins(6, 5, 6, 5)
+        self._bar_lay.setSpacing(6)
+
+        self._btn_add = QPushButton("")
+        self._btn_add.setFixedSize(44, 44)
+        self._btn_add.setCursor(Qt.PointingHandCursor)
+        self._btn_add.setToolTip("Carica un file elica personalizzato (.stp / .step / .stl)")
+        self._btn_add.clicked.connect(self.add_file_clicked.emit)
+
+        outer.addWidget(self._bar_box)
+        outer.addWidget(self._btn_add)
+        outer.addStretch()
+
+        self._ax = QVariantAnimation(self)
+        self._ax.setEasingCurve(QEasingCurve.OutBack)
+        self._ax.valueChanged.connect(self._on_x)
+
+        self._aw = QVariantAnimation(self)
+        self._aw.setEasingCurve(QEasingCurve.OutCubic)
+        self._aw.valueChanged.connect(self._on_w)
 
         self._grp = QParallelAnimationGroup(self)
-        self._grp.addAnimation(self._anim_x)
-        self._grp.addAnimation(self._anim_w)
+        self._grp.addAnimation(self._ax)
+        self._grp.addAnimation(self._aw)
 
+        self._rebuild_buttons()
         get_theme_manager().theme_changed.connect(lambda _p: self.refresh_theme())
 
     def _on_x(self, v):
@@ -70,132 +242,180 @@ class AppleSegmentedNav(QWidget):
         self._pill_w = float(v)
         self.update()
 
-    def add_item(self, label: str, icon_name: str = "") -> int:
-        idx = len(self._buttons)
-        btn = QPushButton(label)
-        btn.setFlat(True)
-        btn.setCursor(Qt.PointingHandCursor)
-        btn.setCheckable(False)
-        btn.setFocusPolicy(Qt.StrongFocus)
-        btn.clicked.connect(lambda _c=False, i=idx: self.set_current_index(i))
-        self._lay.addWidget(btn)
-        self._buttons.append(btn)
-        self._icon_names.append(icon_name)
+    def _rebuild_buttons(self):
+        for b in self._buttons:
+            self._bar_lay.removeWidget(b)
+            b.deleteLater()
+        self._buttons.clear()
+
+        for idx, (label, key) in enumerate(self._items):
+            b = QPushButton(label)
+            b.setFlat(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setFocusPolicy(Qt.StrongFocus)
+            b.clicked.connect(lambda _c=False, i=idx, k=key: self._on_btn_clicked(i, k))
+            self._bar_lay.addWidget(b)
+            self._buttons.append(b)
         self.refresh_theme()
-        return idx
+        self._snap()
+
+    def _on_btn_clicked(self, idx: int, key: str):
+        self.set_active_index(idx, animate=True)
+        self.propeller_selected.emit(key)
+
+    def sync_active_propeller(self, prop_name: str, source_path: str = ""):
+        """Highlight matching reference chip or append/update a 4th custom chip."""
+        for idx, (lbl, key) in enumerate(self._items):
+            if prop_name.lower() == lbl.lower() or prop_name.lower() == key.split(".")[0].lower():
+                self.set_active_index(idx, animate=True)
+                return
+        # Custom user propeller -> show as 4th pill slot
+        base_refs = self._items[:3]
+        short = prop_name if len(prop_name) <= 18 else (prop_name[:16] + "…")
+        self._items = base_refs + [(short, source_path or prop_name)]
+        self._rebuild_buttons()
+        self.set_active_index(3, animate=True)
+
+    def set_active_index(self, idx: int, animate: bool = True):
+        if idx < 0 or idx >= len(self._buttons):
+            return
+        self._current = idx
+        self.refresh_theme()
+        b = self._buttons[idx]
+        origin = b.mapTo(self, QPoint(0, 0))
+        tx, tw = float(origin.x()), float(b.width())
+        dur = get_theme_manager().duration(260) if animate else 0
+        if dur <= 0 or tw <= 0:
+            self._pill_x, self._pill_w = tx, max(tw, 72.0)
+            self.update()
+        else:
+            self._grp.stop()
+            self._ax.setDuration(dur)
+            self._ax.setStartValue(self._pill_x)
+            self._ax.setEndValue(tx)
+            self._aw.setDuration(dur)
+            self._aw.setStartValue(self._pill_w)
+            self._aw.setEndValue(tw)
+            self._grp.start()
+
+    def _snap(self):
+        if 0 <= self._current < len(self._buttons):
+            b = self._buttons[self._current]
+            if b.width() > 0:
+                origin = b.mapTo(self, QPoint(0, 0))
+                self._pill_x, self._pill_w = float(origin.x()), float(b.width())
+                self.update()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._snap()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._snap()
 
     def refresh_theme(self):
         pal = get_theme_manager().palette
         for i, btn in enumerate(self._buttons):
             active = (i == self._current)
-            fg = pal.text_primary if active else pal.text_secondary
+            fg = "#1E1F28" if active else pal.text_secondary
             btn.setStyleSheet(
-                f"QPushButton {{ background: transparent; border: none; border-radius: 10px; "
-                f"padding: 6px 14px; font-weight: {700 if active else 600}; font-size: 13px; color: {fg}; }}"
-                f"QPushButton:hover {{ color: {pal.text_primary}; }}"
-                f"QPushButton:focus {{ border: 1.5px solid {pal.border_focus}; }}"
+                f"QPushButton {{ background: transparent; border: none; border-radius: 18px; "
+                f"padding: 6px 20px; font-weight: {700 if active else 600}; font-size: 13px; color: {fg}; }}"
+                f"QPushButton:hover {{ color: {fg if active else pal.text_primary}; }}"
             )
-            ic = self._icon_names[i]
-            if ic:
-                btn.setIcon(svg_icon(ic, pal.accent if active else pal.text_muted, 15))
+        bg_add = "#FFFFFF" if not pal.is_dark else "#2B304A"
+        fg_add = "#1E1F28" if not pal.is_dark else "#F4F5FA"
+        self._btn_add.setIcon(svg_icon("plus", fg_add, 18))
+        self._btn_add.setStyleSheet(
+            f"QPushButton {{ background-color: {bg_add}; border: 1px solid {pal.border_card}; "
+            f"border-radius: 22px; padding: 0px; }}"
+            f"QPushButton:hover {{ border-color: {pal.accent}; }}"
+        )
         self.update()
-
-    def set_current_index(self, idx: int, animate: bool = True):
-        if idx < 0 or idx >= len(self._buttons):
-            return
-        if idx == self._current:
-            self._snap_pill()
-            return
-        self._current = idx
-        self.refresh_theme()
-        target_btn = self._buttons[idx]
-        tx, tw = float(target_btn.x()), float(target_btn.width())
-        dur = get_theme_manager().duration(260) if animate else 0
-        if dur <= 0 or tw <= 0:
-            self._pill_x, self._pill_w = tx, max(tw, 80.0)
-            self.update()
-        else:
-            self._grp.stop()
-            self._anim_x.setDuration(dur)
-            self._anim_x.setStartValue(self._pill_x)
-            self._anim_x.setEndValue(tx)
-            self._anim_w.setDuration(dur)
-            self._anim_w.setStartValue(self._pill_w)
-            self._anim_w.setEndValue(tw)
-            self._grp.start()
-        self.currentChanged.emit(idx)
-
-    def _snap_pill(self):
-        if 0 <= self._current < len(self._buttons):
-            b = self._buttons[self._current]
-            if b.width() > 0:
-                self._pill_x = float(b.x())
-                self._pill_w = float(b.width())
-                self.update()
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self._snap_pill()
-
-    def showEvent(self, event):
-        super().showEvent(event)
-        self._snap_pill()
 
     def paintEvent(self, event):
         pal = get_theme_manager().palette
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
 
-        # Outer segmented track
-        track = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
-        p.setPen(QPen(parse_color(pal.border_subtle), 1.0))
-        p.setBrush(QBrush(QColor(pal.bg_control if pal.is_dark else "#E5E6EC")))
-        p.drawRoundedRect(track, 13.0, 13.0)
+        # Frosted pill bar behind the propeller items
+        bar_pos = self._bar_box.mapTo(self, QPoint(0, 0))
+        bar_rect = QRectF(bar_pos.x(), bar_pos.y(), self._bar_box.width(), self._bar_box.height())
+        paint_frosted_surface(
+            p,
+            self,
+            bar_rect,
+            radius=bar_rect.height() * 0.5,
+            draw_shadow=True,
+            transparent_glass=False,
+        )
 
-        # Sliding elevated active pill
-        if self._buttons:
-            pill = QRectF(self._pill_x, 4.0, max(20.0, self._pill_w), self.height() - 8.0)
-            # Soft shadow
+        # Pure white elevated sliding pill behind active propeller
+        if self._buttons and self._pill_w > 10:
+            pill = QRectF(self._pill_x, bar_rect.top() + 5.0, self._pill_w, bar_rect.height() - 10.0)
+            pr = pill.height() * 0.5
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(0, 0, 0, 42 if pal.is_dark else 20))
-            p.drawRoundedRect(pill.translated(0, 1.5), 10.0, 10.0)
-            p.setPen(QPen(parse_color(pal.border_card), 1.0))
-            p.setBrush(QBrush(QColor(pal.bg_card_hover if pal.is_dark else "#FFFFFF")))
-            p.drawRoundedRect(pill, 10.0, 10.0)
+            p.setBrush(QColor(40, 48, 84, 28 if not pal.is_dark else 80))
+            p.drawRoundedRect(pill.translated(0, 2.0), pr, pr)
+            p.setBrush(QColor("#FFFFFF"))
+            p.drawRoundedRect(pill, pr, pr)
         p.end()
 
 
 class AnimatedTabHost(QWidget):
     """
-    Combines AppleSegmentedNav + QStackedWidget with smooth 60fps crossfade + 24px horizontal slide.
-    Exposes standard QTabWidget-compatible methods (.addTab, .count, .currentIndex, .setCurrentIndex).
+    Combines:
+      - Left FloatingPillSidebar (6 sections)
+      - Center 36px rounded GlassInnerContainer wrapping QStackedWidget (crossfade + 24px slide)
+      - Bottom floating BottomPropellerPillBar
+    Exposes standard QTabWidget-compatible API (.addTab, .count, .currentIndex, .setCurrentIndex).
     """
 
     currentChanged = Signal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._nav = AppleSegmentedNav()
+        self._nav = FloatingPillSidebar()
+        self._bottom_bar = BottomPropellerPillBar()
         self._stack = QStackedWidget()
         self._overlay: QLabel | None = None
         self._trans_grp: QParallelAnimationGroup | None = None
 
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(16, 10, 16, 8)
-        lay.setSpacing(10)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 4, 18, 8)
+        root.setSpacing(10)
 
-        nav_row = QHBoxLayout()
-        nav_row.addStretch()
-        nav_row.addWidget(self._nav)
-        nav_row.addStretch()
-        lay.addLayout(nav_row)
-        lay.addWidget(self._stack, 1)
+        mid = QHBoxLayout()
+        mid.setSpacing(14)
+
+        # Left floating pill sidebar centered vertically like the reference!
+        side_col = QVBoxLayout()
+        side_col.setContentsMargins(0, 12, 0, 12)
+        side_col.addWidget(self._nav, 0, Qt.AlignVCenter)
+        side_col.addStretch()
+        mid.addLayout(side_col)
+
+        # Large frosted inner container (36px radius) housing the bento pages
+        self._inner_bay = GlassInnerContainer()
+        bay_l = QVBoxLayout(self._inner_bay)
+        bay_l.setContentsMargins(18, 16, 18, 16)
+        bay_l.setSpacing(0)
+        bay_l.addWidget(self._stack, 1)
+        mid.addWidget(self._inner_bay, 1)
+
+        root.addLayout(mid, 1)
+        root.addWidget(self._bottom_bar)
 
         self._nav.currentChanged.connect(self._transition_to)
 
     @property
-    def nav(self) -> AppleSegmentedNav:
+    def nav(self) -> FloatingPillSidebar:
         return self._nav
+
+    @property
+    def bottom_bar(self) -> BottomPropellerPillBar:
+        return self._bottom_bar
 
     def addTab(self, widget: QWidget, label: str, icon_name: str = "") -> int:
         idx = self._stack.addWidget(widget)
@@ -233,7 +453,6 @@ class AnimatedTabHost(QWidget):
             self.currentChanged.emit(next_idx)
             return
 
-        # Snapshot outgoing page to pixmap overlay for tear-free 60fps crossfade + 24px slide
         old_pm = self._stack.currentWidget().grab()
         self._cleanup_overlay()
         self._stack.setCurrentIndex(next_idx)
@@ -251,9 +470,7 @@ class AnimatedTabHost(QWidget):
         ov.setGraphicsEffect(op_old)
 
         new_w = self._stack.currentWidget()
-        op_new = QGraphicsOpacityEffect(new_w)
-        op_new.setOpacity(0.0)
-        new_w.setGraphicsEffect(op_new)
+        has_gl_child = any(c.__class__.__name__ == "_OpenGLPropCanvas" for c in new_w.findChildren(QWidget))
 
         a_old_op = QPropertyAnimation(op_old, b"opacity")
         a_old_op.setDuration(dur)
@@ -267,20 +484,25 @@ class AnimatedTabHost(QWidget):
         a_old_pos.setEndValue(QPoint(-24 * direction, 0))
         a_old_pos.setEasingCurve(QEasingCurve.OutCubic)
 
-        a_new_op = QPropertyAnimation(op_new, b"opacity")
-        a_new_op.setDuration(dur)
-        a_new_op.setStartValue(0.0)
-        a_new_op.setEndValue(1.0)
-        a_new_op.setEasingCurve(QEasingCurve.OutCubic)
-
         grp = QParallelAnimationGroup(self)
         grp.addAnimation(a_old_op)
         grp.addAnimation(a_old_pos)
-        grp.addAnimation(a_new_op)
+
+        if not has_gl_child:
+            op_new = QGraphicsOpacityEffect(new_w)
+            op_new.setOpacity(0.0)
+            new_w.setGraphicsEffect(op_new)
+            a_new_op = QPropertyAnimation(op_new, b"opacity")
+            a_new_op.setDuration(dur)
+            a_new_op.setStartValue(0.0)
+            a_new_op.setEndValue(1.0)
+            a_new_op.setEasingCurve(QEasingCurve.OutCubic)
+            grp.addAnimation(a_new_op)
 
         def _done():
             self._cleanup_overlay()
-            new_w.setGraphicsEffect(None)
+            if not has_gl_child:
+                new_w.setGraphicsEffect(None)
 
         grp.finished.connect(_done)
         self._trans_grp = grp

@@ -23,6 +23,7 @@ from src.core.licensing import (
     save_license_state,
 )
 from src.ui.design_tokens import get_theme_manager
+from src.ui.logo import BrandLogoMark, render_logo_icon
 from src.ui.mica import apply_window_backdrop
 
 
@@ -34,13 +35,15 @@ class LicenseDialog(QDialog):
         self.lang = lang
         self.machine_id = get_machine_fingerprint()
         self.setWindowTitle("KaioScale — Licenza & Attivazione Offline" if lang == "it" else "KaioScale — EULA & Offline Activation")
-        self.setMinimumSize(640, 540)
+        self.setWindowIcon(render_logo_icon("light"))
+        self.setMinimumSize(640, 560)
 
         lay = QVBoxLayout(self)
         lay.setSpacing(12)
         lay.setContentsMargins(18, 18, 18, 18)
 
-        title = QLabel("Licenza d'Uso Riservata (Closed-Source) & Attivazione Dispositivo" if lang == "it" else "Closed-Source EULA & Device Activation")
+        lay.addWidget(BrandLogoMark(icon_size=40, show_subtitle=True))
+        title = QLabel("Licenza d'Uso & Attivazione Dispositivo" if lang == "it" else "EULA & Device Activation")
         title.setObjectName("SectionTitle")
         lay.addWidget(title)
 

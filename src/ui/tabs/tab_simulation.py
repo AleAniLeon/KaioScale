@@ -1,9 +1,10 @@
 """
-Tab 3 - 3. Simulazione: Apple HIG Simulation Studio with:
-  - Damped ProgressRing + smooth ETA
-  - Live per-point status chips (A..E: In coda -> In corso -> Completato ✓)
-  - Always-populated simulation log & pyqtgraph live scrolling residuals (with elegant placeholder)
-  - Direct Cache switch & 1-click OpenFOAM Environment Wizard launcher
+Page 3 - Simulazione: Frosted Glass Simulation Studio featuring:
+  - Gradient PillSegmentedControl (Rapida vs Completa OpenFOAM v2412)
+  - Selectable Frosted Operating-Point Cards (A..E) with live animated status badges
+  - Expandable Extensible Matrix Table (fixed header height -> zero Row 1 clipping!)
+  - Large Central Orange->Yellow ProgressRing + Live Always-Populated Log
+  - Live Scrolling OpenFOAM Residuals Card with elegant placeholder
 """
 from __future__ import annotations
 
@@ -15,21 +16,80 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QFrame,
+    QCheckBox,
     QTableWidget,
     QTableWidgetItem,
     QHeaderView,
     QProgressBar,
     QTextEdit,
-    QRadioButton,
-    QButtonGroup,
-    QSplitter,
 )
 
 from src.core.constants import STANDARD_CFD_MATRIX
 from src.ui.design_tokens import get_theme_manager
 from src.ui.theme import style_modern_table
-from src.ui.components import GlassCard, AppleButton, AppleSwitch, ProgressRing, svg_icon
+from src.ui.components import (
+    FrostedGlassCard,
+    IconBadge,
+    GlassButton,
+    GlassSwitch,
+    PillSegmentedControl,
+    ProgressRing,
+    AutoFadeScrollArea,
+    svg_icon,
+)
 from src.ui.widgets.charts import DarkChartWidget
+
+
+class _PointChipCard(FrostedGlassCard):
+    """Selectable Frosted Card representing one CFD operating point (A..E) with live status pill."""
+
+    toggled_point = Signal(str, bool)
+
+    def __init__(self, pt: dict, parent=None):
+        super().__init__(radius=22, elevated=True, parent=parent)
+        self.pt_id = str(pt["id"])
+        self.setMinimumWidth(148)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(6)
+
+        top = QHBoxLayout()
+        self.chk = QCheckBox(str(pt.get("code", self.pt_id[:1])))
+        self.chk.setChecked(bool(pt.get("enabled", True)))
+        self.chk.setStyleSheet("font-weight: 700; font-size: 13px;")
+        self.chk.toggled.connect(lambda c: self.toggled_point.emit(self.pt_id, c))
+        self.lbl_status = QLabel("○ In coda")
+        self.lbl_status.setStyleSheet("font-size: 11px; font-weight: 700;")
+        top.addWidget(self.chk)
+        top.addStretch()
+        top.addWidget(self.lbl_status)
+        lay.addLayout(top)
+
+        self.lbl_speed = QLabel(f"{float(pt['speed_kmh']):.0f} km/h")
+        self.lbl_speed.setStyleSheet("font-size: 17px; font-weight: 700;")
+        lay.addWidget(self.lbl_speed)
+
+        yaw = float(pt.get("yaw_deg", 0.0))
+        wl_mm = float(pt.get("waterline_y_m", 0.0)) * 1000.0
+        extra = f"Deriva +{yaw:.0f}°" if yaw > 0.5 else (f"Lift +{wl_mm:.0f} mm" if wl_mm > 5.0 else "Rettilineo 50%")
+        self.lbl_meta = QLabel(f"{float(pt['rpm_prop']):.0f} rpm  •  {extra}")
+        self.lbl_meta.setObjectName("MutedText")
+        lay.addWidget(self.lbl_meta)
+
+    def set_status(self, status: str):
+        pal = get_theme_manager().palette
+        styles = {
+            "queued": ("○ In coda", pal.text_muted, None),
+            "running": ("◉ In corso", pal.accent, pal.accent),
+            "done": ("✓ Fatto", pal.success, pal.success),
+            "cache": ("✓ CFD Cache", pal.success, pal.success),
+            "estimate": ("◐ Stima", pal.warning, pal.warning),
+            "error": ("✕ Errore", pal.error, pal.error),
+        }
+        txt, col, border = styles.get(status, ("○ In coda", pal.text_muted, None))
+        self.lbl_status.setText(txt)
+        self.lbl_status.setStyleSheet(f"color: {col}; font-size: 11px; font-weight: 700;")
+        self.set_accent_border(border)
 
 
 class TabSimulation(QWidget):
@@ -44,97 +104,154 @@ class TabSimulation(QWidget):
         self._matrix = copy.deepcopy(matrix_points)
         self._res_history: list[dict] = []
         self._point_status: dict[str, str] = {}
+        self._point_cards: dict[str, _PointChipCard] = {}
         self._build_ui()
         self.populate_matrix(self._matrix)
         get_theme_manager().theme_changed.connect(lambda _p: self._refresh_icons())
 
     def _build_ui(self):
-        root = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+
+        scroll = AutoFadeScrollArea()
+        content = QWidget()
+        root = QVBoxLayout(content)
         root.setSpacing(12)
-        root.setContentsMargins(0, 4, 0, 4)
+        root.setContentsMargins(2, 2, 8, 6)
 
-        # Compact OpenFOAM VOF notice banner
-        banner = QFrame()
-        banner.setObjectName("WarningBanner")
-        bl = QVBoxLayout(banner)
-        bl.setContentsMargins(16, 10, 16, 10)
-        lbl_b = QLabel(
-            "<b>Nota OpenFOAM (interFoam VOF):</b> Mesh rotante <i>cyclicAMI</i>, turbolenza <i>kOmegaSST</i> e "
-            "<b>foro mozzo sempre chiuso (close_hub_bore=True)</b>. Senza cambio di fase, Q e η assoluti sono più bassi "
-            "della supercavitazione reale: <b>il confronto valido è relativo A/B tra eliche.</b>"
-        )
-        lbl_b.setWordWrap(True)
-        bl.addWidget(lbl_b)
-        root.addWidget(banner)
-
-        # Control Card
-        top_card = GlassCard()
+        # Control Bar Card
+        top_card = FrostedGlassCard(radius=28, elevated=True)
         tc = QVBoxLayout(top_card)
         tc.setContentsMargins(20, 14, 20, 14)
         tc.setSpacing(10)
 
-        mode_row = QHBoxLayout()
-        mode_row.setSpacing(20)
-        self.rb_fast = QRadioButton("Modalità RAPIDA (secondi) — Simulatore calibrato / Stima")
-        self.rb_full = QRadioButton("Modalità COMPLETA (OpenFOAM v2412) — CFD reale sui punti attivi")
-        self.rb_fast.setChecked(True)
-        self.grp_mode = QButtonGroup(self)
-        self.grp_mode.addButton(self.rb_fast)
-        self.grp_mode.addButton(self.rb_full)
-        mode_row.addWidget(self.rb_fast)
-        mode_row.addWidget(self.rb_full)
-        mode_row.addStretch()
-        tc.addLayout(mode_row)
+        row1 = QHBoxLayout()
+        row1.setSpacing(12)
+        row1.addWidget(IconBadge("play", accent_role="accent", size=34))
+        self.seg_mode = PillSegmentedControl(
+            [("Rapida (Secondi)", "bolt"), ("Completa OpenFOAM v2412", "cpu")],
+            pill_style="gradient",
+            height=40,
+        )
+        row1.addWidget(self.seg_mode)
+        row1.addSpacing(8)
+        self.chk_use_cache = GlassSwitch("Usa Cache CFD")
+        self.chk_use_cache.setChecked(True)
+        row1.addWidget(self.chk_use_cache)
+        row1.addStretch()
+        self.btn_env = GlassButton("Ambiente CFD")
+        self.btn_env.clicked.connect(self.open_env_wizard_requested.emit)
+        row1.addWidget(self.btn_env)
+        tc.addLayout(row1)
 
-        act_row = QHBoxLayout()
-        act_row.setSpacing(10)
-        self.btn_start = AppleButton("Avvia Simulazione")
+        row2 = QHBoxLayout()
+        row2.setSpacing(10)
+        self.btn_start = GlassButton("Avvia Simulazione")
         self.btn_start.setObjectName("PrimaryBtn")
         self.btn_start.clicked.connect(self._on_start_clicked)
 
-        self.btn_pause = AppleButton("Pausa (Salva)")
+        self.btn_pause = GlassButton("Pausa (Salva)")
         self.btn_pause.setEnabled(False)
         self.btn_pause.clicked.connect(self.pause_requested.emit)
 
-        self.btn_cancel = AppleButton("Annulla")
+        self.btn_cancel = GlassButton("Annulla")
         self.btn_cancel.setObjectName("DangerBtn")
         self.btn_cancel.setEnabled(False)
         self.btn_cancel.clicked.connect(self.cancel_requested.emit)
 
-        self.chk_use_cache = AppleSwitch("Usa Cache CFD")
-        self.chk_use_cache.setChecked(True)
-        self.chk_use_cache.setToolTip("Deseleziona per forzare il calcolo reale OpenFOAM v2412 da zero.")
+        lbl_note = QLabel(
+            "interFoam VOF · kOmegaSST · cyclicAMI · <b>mozzo chiuso</b> (confronto relativo A/B)"
+        )
+        lbl_note.setObjectName("MutedText")
 
-        self.btn_env = AppleButton("Configura OpenFOAM / WSL2")
-        self.btn_env.clicked.connect(self.open_env_wizard_requested.emit)
-
-        act_row.addWidget(self.btn_start)
-        act_row.addWidget(self.btn_pause)
-        act_row.addWidget(self.btn_cancel)
-        act_row.addSpacing(8)
-        act_row.addWidget(self.chk_use_cache)
-        act_row.addStretch()
-        act_row.addWidget(self.btn_env)
-        tc.addLayout(act_row)
+        row2.addWidget(self.btn_start)
+        row2.addWidget(self.btn_pause)
+        row2.addWidget(self.btn_cancel)
+        row2.addSpacing(10)
+        row2.addWidget(lbl_note, 1)
+        tc.addLayout(row2)
         root.addWidget(top_card)
 
-        splitter = QSplitter(Qt.Vertical)
-        root.addWidget(splitter, 1)
+        # Selectable Operating-Point Cards (A..E)
+        self._cards_row = QHBoxLayout()
+        self._cards_row.setSpacing(10)
+        root.addLayout(self._cards_row)
 
-        # Matrix Table Card (with live Status column!)
-        mat_card = GlassCard()
+        # Center Bento Split: Big Central ProgressRing + Log  |  Live Residuals Card
+        mid_row = QHBoxLayout()
+        mid_row.setSpacing(14)
+
+        prog_card = FrostedGlassCard(radius=28, elevated=True)
+        pl = QVBoxLayout(prog_card)
+        pl.setContentsMargins(20, 16, 20, 16)
+        pl.setSpacing(10)
+
+        ring_hdr = QHBoxLayout()
+        ring_hdr.setSpacing(16)
+        self.ring = ProgressRing(size=96, stroke=9.0)
+        ring_hdr.addWidget(self.ring)
+
+        st_col = QVBoxLayout()
+        st_col.setSpacing(4)
+        self.lbl_stage = QLabel("Pronto per la simulazione")
+        self.lbl_stage.setObjectName("SectionTitle")
+        self.lbl_stage.setWordWrap(True)
+        self.lbl_eta = QLabel("Tempo stimato rimanente: —")
+        self.lbl_eta.setObjectName("MutedText")
+        self.pbar = QProgressBar()
+        self.pbar.setValue(0)
+        st_col.addWidget(self.lbl_stage)
+        st_col.addWidget(self.lbl_eta)
+        st_col.addWidget(self.pbar)
+        ring_hdr.addLayout(st_col, 1)
+        pl.addLayout(ring_hdr)
+
+        self.log_tail = QTextEdit()
+        self.log_tail.setReadOnly(True)
+        self.log_tail.setMinimumHeight(140)
+        self.log_tail.setPlaceholderText("Qui appariranno lo stato dei punti A–E e i log OpenFOAM in tempo reale.")
+        pl.addWidget(self.log_tail, 1)
+
+        res_card = FrostedGlassCard(radius=28, elevated=True)
+        rl = QVBoxLayout(res_card)
+        rl.setContentsMargins(16, 14, 16, 14)
+        rl.setSpacing(6)
+        rh = QHBoxLayout()
+        rh.setSpacing(10)
+        rh.addWidget(IconBadge("chart", accent_role="indigo", size=32))
+        rt = QLabel("Residui OpenFOAM Live")
+        rt.setObjectName("SectionTitle")
+        rh.addWidget(rt)
+        rh.addStretch()
+        rl.addLayout(rh)
+        self.res_chart = DarkChartWidget(width=5.4, height=3.4)
+        self.res_chart.plot_residuals([], self.lang)
+        rl.addWidget(self.res_chart, 1)
+
+        mid_row.addWidget(prog_card, 5)
+        mid_row.addWidget(res_card, 6)
+        root.addLayout(mid_row, 1)
+
+        # Expandable Matrix Editor Card (for custom points — clean 38px header, NEVER clipped!)
+        mat_card = FrostedGlassCard(radius=26, elevated=True)
         ml = QVBoxLayout(mat_card)
-        ml.setContentsMargins(18, 14, 18, 14)
+        ml.setContentsMargins(18, 12, 18, 14)
         ml.setSpacing(8)
 
         m_hdr = QHBoxLayout()
-        m_title = QLabel("Matrice Punti Operativi CFD (A–E Estendibile)")
+        m_title = QLabel("Editor Matrice Punti Operativi CFD (A–E Estendibile)")
         m_title.setObjectName("SectionTitle")
-        btn_add = AppleButton("Aggiungi Punto")
+        self.btn_toggle_mat = GlassButton("Modifica Tabella")
+        self.btn_toggle_mat.setObjectName("GhostBtn")
+        self.btn_toggle_mat.setCheckable(True)
+        self.btn_toggle_mat.setChecked(False)
+        self.btn_toggle_mat.toggled.connect(self._toggle_matrix_editor)
+
+        btn_add = GlassButton("Aggiungi")
         btn_add.clicked.connect(self._add_custom_point)
-        btn_rem = AppleButton("Rimuovi")
+        btn_rem = GlassButton("Rimuovi")
         btn_rem.clicked.connect(self._remove_selected_point)
-        btn_rst = AppleButton("Ripristina A–E")
+        btn_rst = GlassButton("Ripristina A–E")
         btn_rst.setObjectName("GhostBtn")
         btn_rst.clicked.connect(lambda: self.populate_matrix(copy.deepcopy(STANDARD_CFD_MATRIX)))
         m_hdr.addWidget(m_title)
@@ -142,6 +259,7 @@ class TabSimulation(QWidget):
         m_hdr.addWidget(btn_add)
         m_hdr.addWidget(btn_rem)
         m_hdr.addWidget(btn_rst)
+        m_hdr.addWidget(self.btn_toggle_mat)
         ml.addLayout(m_hdr)
 
         self.tbl_matrix = QTableWidget(0, 8)
@@ -152,79 +270,63 @@ class TabSimulation(QWidget):
         self.tbl_matrix.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
         self.tbl_matrix.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
         self.tbl_matrix.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
-        style_modern_table(self.tbl_matrix, editable=True, row_height=34)
+        style_modern_table(self.tbl_matrix, editable=True, row_height=36)
+        self.tbl_matrix.setMinimumHeight(230)
+        self.tbl_matrix.setVisible(False)
         ml.addWidget(self.tbl_matrix)
-        splitter.addWidget(mat_card)
+        root.addWidget(mat_card)
 
-        # Bottom Monitor Split: Ring + Smooth Progress + Log | Live Residuals Chart
-        mon_w = QWidget()
-        mon_l = QHBoxLayout(mon_w)
-        mon_l.setContentsMargins(0, 4, 0, 0)
-        mon_l.setSpacing(14)
-
-        left_mon = GlassCard()
-        lml = QVBoxLayout(left_mon)
-        lml.setContentsMargins(18, 14, 18, 14)
-        lml.setSpacing(10)
-
-        ring_row = QHBoxLayout()
-        ring_row.setSpacing(14)
-        self.ring = ProgressRing(size=54, stroke=5.0)
-        ring_row.addWidget(self.ring)
-
-        st_col = QVBoxLayout()
-        st_col.setSpacing(2)
-        self.lbl_stage = QLabel("Pronto.")
-        self.lbl_stage.setObjectName("SectionTitle")
-        self.lbl_eta = QLabel("Tempo stimato rimanente: —")
-        self.lbl_eta.setObjectName("MutedText")
-        self.pbar = QProgressBar()
-        self.pbar.setValue(0)
-        st_col.addWidget(self.lbl_stage)
-        st_col.addWidget(self.lbl_eta)
-        st_col.addWidget(self.pbar)
-        ring_row.addLayout(st_col, 1)
-        lml.addLayout(ring_row)
-
-        self.log_tail = QTextEdit()
-        self.log_tail.setReadOnly(True)
-        self.log_tail.setPlaceholderText("Qui appariranno in tempo reale lo stato della simulazione, i punti completati e i log OpenFOAM.")
-        lml.addWidget(self.log_tail, 1)
-
-        right_mon = GlassCard()
-        rml = QVBoxLayout(right_mon)
-        rml.setContentsMargins(12, 12, 12, 12)
-        self.res_chart = DarkChartWidget(width=5.4, height=3.2)
-        self.res_chart.plot_residuals([], self.lang)
-        rml.addWidget(self.res_chart, 1)
-
-        mon_l.addWidget(left_mon, 5)
-        mon_l.addWidget(right_mon, 6)
-        splitter.addWidget(mon_w)
-        splitter.setSizes([240, 310])
+        scroll.setWidget(content)
+        outer.addWidget(scroll)
         self._refresh_icons()
+
+    def _toggle_matrix_editor(self, checked: bool):
+        self.tbl_matrix.setVisible(checked)
+        self.btn_toggle_mat.setText("Chiudi Tabella" if checked else "Modifica Tabella")
 
     def _refresh_icons(self):
         pal = get_theme_manager().palette
-        self.btn_start.setIcon(svg_icon("play", pal.text_on_accent, 14))
+        self.btn_start.setIcon(svg_icon("play", "#FFFFFF", 14))
         self.btn_pause.setIcon(svg_icon("pause", pal.text_primary, 14))
         self.btn_cancel.setIcon(svg_icon("stop", pal.error, 14))
-        self.btn_env.setIcon(svg_icon("cpu", pal.accent, 15))
+        self.btn_env.setIcon(svg_icon("cpu", pal.indigo, 15))
+
+    def _on_chip_toggled(self, pt_id: str, enabled: bool):
+        for r in range(self.tbl_matrix.rowCount()):
+            it_n = self.tbl_matrix.item(r, 1)
+            if it_n and str(it_n.data(Qt.UserRole)) == pt_id:
+                self.tbl_matrix.item(r, 0).setCheckState(Qt.Checked if enabled else Qt.Unchecked)
+                break
 
     def populate_matrix(self, pts: list[dict]):
         self._matrix = copy.deepcopy(pts)
+
+        # Rebuild selectable frosted cards row
+        while self._cards_row.count():
+            it = self._cards_row.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        self._point_cards.clear()
+
         self.tbl_matrix.setRowCount(len(pts))
         for r, pt in enumerate(pts):
+            pid = str(pt["id"])
+            if r < 6:
+                card = _PointChipCard(pt)
+                card.toggled_point.connect(self._on_chip_toggled)
+                self._cards_row.addWidget(card, 1)
+                self._point_cards[pid] = card
+
             chk = QTableWidgetItem()
             chk.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
             chk.setCheckState(Qt.Checked if pt.get("enabled", True) else Qt.Unchecked)
             self.tbl_matrix.setItem(r, 0, chk)
 
-            it_name = QTableWidgetItem(str(pt.get("name_it", pt["id"])))
-            it_name.setData(Qt.UserRole, pt["id"])
+            it_name = QTableWidgetItem(str(pt.get("name_it", pid)))
+            it_name.setData(Qt.UserRole, pid)
             self.tbl_matrix.setItem(r, 1, it_name)
 
-            st_item = QTableWidgetItem("In coda")
+            st_item = QTableWidgetItem("○ In coda")
             st_item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
             st_item.setTextAlignment(Qt.AlignCenter)
             self.tbl_matrix.setItem(r, 2, st_item)
@@ -238,14 +340,15 @@ class TabSimulation(QWidget):
             ]
             for ci, txt in enumerate(cols, start=3):
                 it = QTableWidgetItem(txt)
-                it.setData(Qt.UserRole, pt["id"])
+                it.setData(Qt.UserRole, pid)
                 it.setTextAlignment(Qt.AlignCenter)
                 self.tbl_matrix.setItem(r, ci, it)
         self._refresh_point_badges()
 
     def set_point_status(self, pt_id: str, status: str):
-        """Update per-point status pill: 'queued' | 'running' | 'done' | 'cache' | 'estimate' | 'error'."""
         self._point_status[pt_id] = status
+        if pt_id in self._point_cards:
+            self._point_cards[pt_id].set_status(status)
         self._refresh_point_badges()
 
     def reset_all_point_statuses(self, status: str = "queued"):
@@ -253,7 +356,10 @@ class TabSimulation(QWidget):
         for r in range(self.tbl_matrix.rowCount()):
             it_n = self.tbl_matrix.item(r, 1)
             if it_n:
-                self._point_status[str(it_n.data(Qt.UserRole) or f"PT_{r+1}")] = status
+                pid = str(it_n.data(Qt.UserRole) or f"PT_{r+1}")
+                self._point_status[pid] = status
+                if pid in self._point_cards:
+                    self._point_cards[pid].set_status(status)
         self._refresh_point_badges()
 
     def _refresh_point_badges(self):
@@ -320,23 +426,22 @@ class TabSimulation(QWidget):
             "enabled": True,
         })
         self.populate_matrix(pts)
+        self.btn_toggle_mat.setChecked(True)
 
     def _remove_selected_point(self):
         row = self.tbl_matrix.currentRow()
         if row >= 0 and self.tbl_matrix.rowCount() > 1:
             self.tbl_matrix.removeRow(row)
+            self.populate_matrix(self.get_matrix_points())
 
     def set_mode(self, mode: str):
-        if mode == "completa":
-            self.rb_full.setChecked(True)
-        else:
-            self.rb_fast.setChecked(True)
+        self.seg_mode.set_current_index(1 if mode == "completa" else 0, animate=False, emit_signal=False)
 
     def _on_start_clicked(self):
         self._res_history.clear()
         self.log_tail.clear()
         self.reset_all_point_statuses("queued")
-        mode = "completa" if self.rb_full.isChecked() else "rapida"
+        mode = "completa" if self.seg_mode.current_index() == 1 else "rapida"
         if mode == "completa":
             self.res_chart.plot_residuals([], self.lang, "Avvio OpenFOAM v2412 in corso…")
             self.ring.set_indeterminate(True)
@@ -352,11 +457,6 @@ class TabSimulation(QWidget):
             self.ring.set_indeterminate(False)
 
     def record_fast_simulation_summary(self, prop_name: str, sim_res: dict):
-        """
-        FIXED BUG: Never leave log_tail or res_chart blank after Rapid/Cached simulation completes!
-        Updates all point A-E statuses, writes concise engineering summary to log_tail,
-        and renders a clean status card in res_chart if no live OpenFOAM residuals ran.
-        """
         self.pbar.setValue(100)
         self.ring.set_value(100)
         lap = sim_res.get("lap", {})
@@ -396,7 +496,6 @@ class TabSimulation(QWidget):
         eta = info.get("eta_min")
         self.lbl_eta.setText(f"Tempo stimato rimanente: ~{eta} min" if eta is not None else "Tempo stimato rimanente: —")
 
-        # Update point status pill cleanly
         pt_idx = int(info.get("point_idx", 0)) - 1
         stage = str(info.get("stage", ""))
         if 0 <= pt_idx < self.tbl_matrix.rowCount():
