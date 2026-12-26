@@ -19,6 +19,8 @@ from .controls import (
     LoadingSheet,
     ToastManager,
     CompletionCheckmark,
+    AnimatedStatusGlyph,
+    StatusDotWidget,
     apply_soft_shadow,
     stagger_reveal,
 )
@@ -51,6 +53,8 @@ __all__ = [
     "LoadingSheet",
     "ToastManager",
     "CompletionCheckmark",
+    "AnimatedStatusGlyph",
+    "StatusDotWidget",
     "apply_soft_shadow",
     "stagger_reveal",
     "FloatingPillSidebar",

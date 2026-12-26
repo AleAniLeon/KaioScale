@@ -16,7 +16,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QProgressBar,
     QFrame,
-    QMessageBox,
     QApplication,
 )
 
@@ -29,6 +28,7 @@ from src.core.updater import (
 )
 from src.ui.design_tokens import get_theme_manager
 from src.ui.mica import apply_window_backdrop
+from src.ui.widgets.glass_dialog import GlassDialog
 
 
 class UpdateDialog(QDialog):
@@ -54,8 +54,12 @@ class UpdateDialog(QDialog):
         card.setObjectName("CardAccent")
         cl = QVBoxLayout(card)
         pal = get_theme_manager().palette
-        cl.addWidget(QLabel(f"<b>Nuova versione disponibile:</b> <span style='color:{pal.accent}'>v{self.remote_ver}</span> &nbsp; (attuale: v{APP_VERSION})"))
-        rel_date = self.manifest.get("released_at", "-")
+        import html as _html
+        from src.core.config import is_compiled_app
+        self._is_compiled = is_compiled_app()
+        esc_ver = _html.escape(str(self.remote_ver), quote=True)
+        cl.addWidget(QLabel(f"<b>Nuova versione disponibile:</b> <span style='color:{pal.accent}'>v{esc_ver}</span> &nbsp; (attuale: v{APP_VERSION})"))
+        rel_date = _html.escape(str(self.manifest.get("released_at", "-")), quote=True)
         setup_mb = round(float((self.manifest.get("setup") or {}).get("size", 0)) / (1024 ** 2), 1)
         patch_mb = round(float((self.manifest.get("patch") or {}).get("size", 0)) / (1024 ** 2), 1)
         cl.addWidget(QLabel(
@@ -114,13 +118,18 @@ class UpdateDialog(QDialog):
             self.btn_install.setEnabled(True)
             self.btn_later.setEnabled(True)
             self.btn_later.setText("Chiudi")
-            QMessageBox.critical(self, "Errore Aggiornamento OTA", info.get("error", "Errore sconosciuto."))
+            GlassDialog.show_error(
+                self,
+                "Errore Aggiornamento OTA",
+                "Il download o la verifica crittografica dell'aggiornamento non è riuscita.",
+                details=info.get("error", "Errore sconosciuto."),
+            )
             return
 
         pkg_type = info["pkg_type"]
         pkg_path = Path(info["path"])
         install_dir = get_app_root()
-        exe_target = Path(sys.executable) if getattr(sys, "frozen", False) else (install_dir / "KaioScale.exe")
+        exe_target = Path(sys.executable) if self._is_compiled else (install_dir / "KaioScale.exe")
 
         self.lbl_status.setText("Verifica superata! Riavvio app e applicazione aggiornamento in corso...")
         ps = build_apply_update_script(pkg_type, pkg_path, install_dir, os.getpid(), relaunch_exe=exe_target)

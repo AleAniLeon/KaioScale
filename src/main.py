@@ -18,6 +18,7 @@ else:
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+from src.core.proc_launcher import ensure_valid_stdio
 from src.core.config import setup_logging, get_exports_dir, get_data_root, get_app_root
 
 
@@ -73,7 +74,7 @@ def _run_smoke_test(log) -> int:
     from src.geometry.stl_export import export_aligned_stl
 
     app = QApplication.instance() or QApplication(sys.argv)
-    tm = _init_theme_for_app(app)
+    _init_theme_for_app(app)
 
     win = KaioScaleMainWindow(lang="it", autoload_default=True)
     win._load_all_3_examples_into_comparison()
@@ -101,6 +102,7 @@ def _run_smoke_test(log) -> int:
 
 
 def main() -> int:
+    ensure_valid_stdio()
     log = setup_logging()
     _install_exception_hook(log)
     _cleanup_legacy_state()

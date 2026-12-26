@@ -8,22 +8,22 @@
 
 ---
 
-## Highlights (v2.0.1)
+## Highlights (v2.1.0)
 
+- **Real Desktop Transparency (Windows 10/11):** Frameless translucent window (`DWMWA_SYSTEMBACKDROP_TYPE` on Windows 11 22H2+ / Acrylic on Windows 10 with drag/resize suspension), custom titlebar with Windows 11 Snap Layouts, 8-edge resize, live **Transparency / Desktop Blur / Tint** sliders, adaptive foreground contrast from exterior desktop luminance, and automatic opaque fallback when OS transparency effects are disabled or High Contrast is active.
+- **Hardware-Accelerated Transparent 3D Viewport & Charts:** 4× MSAA OpenGL Offscreen-FBO propeller viewport (`alpha = 0`) and transparent `pyqtgraph` plots keeping frame times comfortably under `16.6 ms` (60 fps) even with heavy STEP meshes and 3-prop comparisons loaded.
+- **Hardened OpenFOAM v2412 Runner (Fixed `[WinError 6]`):** Centralized external process launcher (`src/core/proc_launcher.py`) with safe stdio sanitization for console-less Windows GUI builds, UTF-8/UTF-16 decoding, literal WSL process-tree cleanup, strict write isolation inside `%LOCALAPPDATA%\KaioScale\runs`, interactive pre-flight checklist dialog, and non-blocking async cancel/pause.
 - **Easy & Pro Modes (`Easy | Pro`):** First-launch welcome flow and a 3-step guided **Easy Mode** (*Choose Propeller → UIM F125 Scenario → Simplified Results*) alongside full **Pro Mode**, sharing the exact same calibrated physics engine while preserving custom Pro parameters.
-- **Liquid Glass UI & 3 Curated Themes (`src/ui/design_tokens.py`, `src/ui/glass_engine.py`):** Default warm **Pietra & Salvia** (stone + sea-glass sage) plus **Oceano** and **Grafite** themes (Light & Dark, WCAG AA verified). Live top-bar **Liquid Glass** popover with Transparency (`0–100%`), Blur, Effects Intensity, Auto-60fps Quality governor, adaptive high-transparency contrast, optical `≤ 1 px` centering across `100–200%` DPI, and `Riduci movimento`.
-- **3D CAD Import, GPU Viewport & Metrology (`src/geometry/`, `src/ui/widgets/prop_3d_viewer.py`):** Reads `.stp` / `.step` / `.stl` via OpenCascade (`OCP`), canonicalizes orientation (`+Z` forward, LH `ω < 0`), extracts `D`, `EAR`, `0.7R` entry/chord/cup pitch, rake, TE thickness, and unconditionally plugs the hub bore (`close_hub_bore=True`) before CFD meshing. Native Windows OpenGL viewport with orbit inertia, pan, cursor-centered zoom, touchpad gestures, and mouse-reactive ambient lighting.
-- **Automated OpenFOAM v2412 Multiphase CFD (`src/cfd/`):** Transient `interFoam` VOF air/water + `kOmegaSST` + dynamically sized `cyclicAMI` + MPI `scotch` across customizable A–E operating matrices with SHA-256 cache, live residuals, and pause/resume.
-- **Calibrated Race-Lap & Hydraulic Lift Simulator (`src/physics/`):** Full UIM F125 `1171.2 m` oval lap (two left buoys up to `1.52 g` or custom ovals), `0–120 km/h` and `65–120 km/h` launch with vs. without `-45 mm` hydraulic lift, choppy-water aeration losses, and automatic engineering diagnosis.
+- **Refined Liquid Glass UI & 3 Themes:** Default warm **Pietra & Salvia** plus **Oceano** and **Grafite** themes (Light & Dark, WCAG AA verified). Animated vector status glyphs on operating points A–E, uniform geometry mini-card baselines, zero clipping at `1280×720`, optical `≤ 1 px` centering across `100–200%` DPI, custom frosted dialogs throughout, and `Riduci movimento`.
 - **100% Free & Offline-Ready:** Zero registration, zero local keys, zero activation locks. All exports (`.stl`, A4 `.pdf`, `.csv`, `.json`) are unlocked out of the box.
 
 ---
 
 ## Download Prebuilt Windows Installer
 
-Download the latest signed Windows installer (`KaioScale_Setup.exe`) from [**GitHub Releases**](https://github.com/AleAniLeon/KaioScale/releases/latest).
+Download the latest Windows installer (`KaioScale_Setup.exe`) from [**GitHub Releases**](https://github.com/AleAniLeon/KaioScale/releases/latest).
 
-> Optional OTA updates are cryptographically verified via Ed25519 + SHA-256 and never block offline startup.
+> **Windows SmartScreen note:** The installer is not Authenticode EV-signed, so Windows may display *"Windows protected your PC"* on first launch (*More info → Run anyway*). Verify the published SHA-256 checksum on the release page before running. Optional OTA updates are cryptographically verified via Ed25519 + SHA-256 and never block offline startup.
 
 ---
 

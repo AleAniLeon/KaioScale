@@ -12,11 +12,10 @@ Security & Integrity Model:
     for current KaioScale.exe PID exit, applies `KaioScale_Setup.exe` (`/VERYSILENT /TASKS=""`)
     or extracts delta patch files, preserves user settings/cache/presets, and relaunches KaioScale.exe.
 """
-import sys
 import json
 import base64
 import hashlib
-import subprocess
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -24,8 +23,20 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from PySide6.QtCore import QThread, Signal
 
-from .config import get_app_root, get_assets_dir, get_logs_dir, get_updates_dir, _is_writable_dir
+from .config import get_app_root, get_assets_dir, get_logs_dir, get_updates_dir, _is_writable_dir, is_compiled_app
+from .proc_launcher import spawn_detached_powershell
 from .version import APP_VERSION, get_ota_manifest_url, is_ota_configured, is_newer_version
+
+
+def _validate_ota_url(url: str) -> None:
+    parsed = urllib.parse.urlparse(str(url).strip())
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    if scheme == "https" and host:
+        return
+    if scheme == "http" and host in ("127.0.0.1", "localhost"):
+        return
+    raise ValueError(f"URL OTA non sicuro o schema non consentito: {url!r}")
 
 
 def build_signing_payload(manifest: dict) -> bytes:
@@ -81,10 +92,14 @@ def fetch_update_manifest(manifest_url: str | None = None, timeout_s: float = 8.
             "error": "Repository OTA GitHub Releases non ancora configurato.",
         }
 
-    req = urllib.request.Request(url, headers={"User-Agent": f"KaioScale/{APP_VERSION}"})
     try:
+        _validate_ota_url(url)
+        req = urllib.request.Request(url, headers={"User-Agent": f"KaioScale/{APP_VERSION}"})
         with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-            raw = resp.read().decode("utf-8")
+            raw_bytes = resp.read(1_048_576 + 1)
+            if len(raw_bytes) > 1_048_576:
+                raise ValueError("Manifest OTA supera il limite di sicurezza (1 MB).")
+            raw = raw_bytes.decode("utf-8")
         manifest = json.loads(raw)
     except Exception as e:
         return {
@@ -118,7 +133,7 @@ def select_best_package(manifest: dict) -> tuple[str, dict]:
     otherwise select full KaioScale_Setup.exe installer (supports Program Files elevation).
     """
     app_dir = get_app_root()
-    frozen = bool(getattr(sys, "frozen", False))
+    frozen = is_compiled_app()
     patch = manifest.get("patch") or {}
     setup = manifest.get("setup") or {}
 
@@ -139,10 +154,13 @@ def select_best_package(manifest: dict) -> tuple[str, dict]:
 
 def download_and_verify_package(pkg_info: dict, dest_dir: Path | None = None, progress_cb=None, cancel_check=None) -> Path:
     """Stream package from HTTPS URL, verify byte count and SHA-256 digest before returning Path."""
-    url = pkg_info["url"]
+    url = str(pkg_info["url"])
+    _validate_ota_url(url)
     expected_sha = str(pkg_info["sha256"]).lower().strip()
     expected_size = int(pkg_info.get("size", 0) or 0)
-    filename = pkg_info.get("filename") or "KaioScale_Update.bin"
+    filename = str(pkg_info.get("filename") or "KaioScale_Update.bin")
+    if Path(filename).name != filename or "/" in filename or "\\" in filename or ".." in filename:
+        raise ValueError(f"Nome file pacchetto OTA non valido: {filename!r}")
 
     out_dir = dest_dir or get_updates_dir()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -152,6 +170,7 @@ def download_and_verify_package(pkg_info: dict, dest_dir: Path | None = None, pr
     req = urllib.request.Request(url, headers={"User-Agent": f"KaioScale/{APP_VERSION}"})
     hasher = hashlib.sha256()
     received = 0
+    max_allowed = expected_size if expected_size > 0 else (750 * 1024 * 1024)
 
     with urllib.request.urlopen(req, timeout=30.0) as resp:
         total = expected_size or int(resp.headers.get("Content-Length") or 0)
@@ -162,9 +181,11 @@ def download_and_verify_package(pkg_info: dict, dest_dir: Path | None = None, pr
                 chunk = resp.read(65536)
                 if not chunk:
                     break
+                received += len(chunk)
+                if received > max_allowed:
+                    raise ValueError(f"Pacchetto OTA eccede la dimensione attesa ({received} > {max_allowed} byte).")
                 f.write(chunk)
                 hasher.update(chunk)
-                received += len(chunk)
                 if progress_cb and total > 0:
                     progress_cb(min(99, int(100 * received / total)), received, total)
 
@@ -328,30 +349,8 @@ try {{
 
 
 def launch_detached_updater(ps_script: Path) -> None:
-    """
-    Spawn PowerShell detached cleanly on Windows.
-    IMPORTANT: Never combine DETACHED_PROCESS and CREATE_NO_WINDOW on Windows —
-    doing so causes powershell.exe to terminate immediately with 0 lines executed.
-    """
-    creation = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
-    subprocess.Popen(
-        [
-            "powershell.exe",
-            "-NoProfile",
-            "-WindowStyle",
-            "Hidden",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            str(ps_script),
-        ],
-        creationflags=creation,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        cwd=str(ps_script.parent),
-        close_fds=True,
-    )
+    """Spawn PowerShell detached cleanly via centralized process launcher."""
+    spawn_detached_powershell(ps_script)
 
 
 class UpdateCheckWorker(QThread):

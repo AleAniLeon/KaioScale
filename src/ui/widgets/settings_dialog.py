@@ -202,13 +202,21 @@ class SettingsDialog(QDialog):
         gh.addWidget(self.btn_reset_glass)
         gl.addLayout(gh)
 
-        self.sld_trans = self._make_slider_row(gl, "Trasparenza vetro", 0, 100, tm.transparency, "%")
-        self.sld_blur = self._make_slider_row(gl, "Sfocatura sfondo", 0, 100, tm.blur_amount, "%")
+        self.sld_trans = self._make_slider_row(gl, "Trasparenza", 0, 100, tm.transparency, "%")
+        self.sld_desktop_blur = self._make_slider_row(gl, "Sfocatura desktop", 0, 100, tm.desktop_blur, "%")
+        self.sld_blur = self.sld_desktop_blur
+        self.sld_tint = self._make_slider_row(gl, "Tinta vetro", 0, 100, tm.glass_tint, "%")
         self.sld_fx = self._make_slider_row(gl, "Intensità effetti & riflessi", 0, 100, tm.fx_intensity, "%")
 
         self.sld_trans.valueChanged.connect(lambda v: tm.set_transparency(v, persist=True))
-        self.sld_blur.valueChanged.connect(lambda v: tm.set_blur_amount(v, persist=True))
+        self.sld_desktop_blur.valueChanged.connect(lambda v: tm.set_desktop_blur(v, persist=True))
+        self.sld_tint.valueChanged.connect(lambda v: tm.set_glass_tint(v, persist=True))
         self.sld_fx.valueChanged.connect(lambda v: tm.set_fx_intensity(v, persist=True))
+
+        self.lbl_os_notice = QLabel("")
+        self.lbl_os_notice.setObjectName("MutedText")
+        self.lbl_os_notice.setWordWrap(True)
+        gl.addWidget(self.lbl_os_notice)
 
         q_row = QHBoxLayout()
         ql = QLabel("Qualità grafica")
@@ -272,13 +280,19 @@ class SettingsDialog(QDialog):
         tm = get_theme_manager()
         for sld, v in (
             (self.sld_trans, tm.transparency),
-            (self.sld_blur, tm.blur_amount),
+            (self.sld_desktop_blur, tm.desktop_blur),
+            (self.sld_tint, tm.glass_tint),
             (self.sld_fx, tm.fx_intensity),
         ):
             if sld.value() != v:
                 sld.blockSignals(True)
                 sld.setValue(v)
                 sld.blockSignals(False)
+        if tm.is_forced_opaque:
+            self.lbl_os_notice.setText("● Vetro opaco automatico attivo (Trasparenza disattivata o Alto Contrasto attivo in Windows).")
+            self.lbl_os_notice.show()
+        else:
+            self.lbl_os_notice.hide()
         qi = self.cmb_quality.findData(tm.quality)
         if qi >= 0 and self.cmb_quality.currentIndex() != qi:
             self.cmb_quality.blockSignals(True)

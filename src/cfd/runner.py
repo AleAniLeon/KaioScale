@@ -8,18 +8,50 @@ import json
 import time
 import copy
 import hashlib
-import subprocess
+import logging
+import threading
+import traceback
 from pathlib import Path
 from PySide6.QtCore import QThread, Signal
 
 from src.core.constants import STANDARD_CFD_MATRIX, MESH_QUALITY_PRESETS
-from src.core.config import get_assets_dir, get_cache_dir, get_cfd_work_dir, detect_default_mpi_cores
+from src.core.config import (
+    get_assets_dir,
+    get_cache_dir,
+    get_logs_dir,
+    get_runs_dir,
+    cleanup_old_runs,
+    detect_default_mpi_cores,
+)
+from src.core.proc_launcher import ManagedProcess, windows_to_wsl_path
 from .case_generator import create_openfoam_v2412_case, parse_openfoam_forces
 from .environment import get_system_requirements_status, write_case_runner_script
+
+log = logging.getLogger("KaioScale")
 
 
 def default_matrix() -> list[dict]:
     return copy.deepcopy(STANDARD_CFD_MATRIX)
+
+
+def _atomic_write_text(target: Path, content: str) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(f".{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp.write_text(content, encoding="utf-8")
+    os.replace(tmp, target)
+
+
+def _resolve_safe_case_dir(prop_name: str, geom_hash: str, pt_id: str, mesh_q: str) -> str:
+    """Resolve an isolated case directory guaranteed to remain strictly inside `get_runs_dir()`."""
+    safe_prop = re.sub(r"[^A-Za-z0-9_-]", "_", str(prop_name or "Prop"))[:48] or "Prop"
+    safe_hash = re.sub(r"[^A-Za-z0-9]", "", str(geom_hash or "00000000"))[:8] or "00000000"
+    safe_pt = re.sub(r"[^A-Za-z0-9_-]", "_", str(pt_id or "PT"))[:48] or "PT"
+    safe_mesh = str(mesh_q) if str(mesh_q) in MESH_QUALITY_PRESETS else "standard"
+    runs_root = get_runs_dir().resolve()
+    case_path = (runs_root / f"{safe_prop}_{safe_hash}_{safe_pt}_{safe_mesh}").resolve()
+    if not case_path.is_relative_to(runs_root) or case_path == runs_root:
+        raise ValueError("Percorso caso CFD non valido fuori dalla cartella isolata.")
+    return str(case_path)
 
 
 class CFDCacheManager:
@@ -29,6 +61,7 @@ class CFDCacheManager:
       2) User writable SHA-256 disk cache in cache/user_cfd_cache.json
     """
     def __init__(self):
+        self._lock = threading.Lock()
         self._known = {}
         kp = get_assets_dir() / "known_cfd_cache.json"
         if kp.exists():
@@ -63,10 +96,11 @@ class CFDCacheManager:
     def lookup(self, prop_data: dict, pt: dict, mesh_quality: str = "standard") -> dict | None:
         # 1. User cache check first
         ck = self.make_point_cache_key(prop_data["geom_hash"], pt, mesh_quality)
-        if ck in self._user:
-            res = dict(self._user[ck])
-            res["cache_hit"] = "user"
-            return res
+        with self._lock:
+            if ck in self._user:
+                res = dict(self._user[ck])
+                res["cache_hit"] = "user"
+                return res
 
         # 2. Known bundled 15-point verified OpenFOAM database check (only for matching standard conditions)
         known_key = self.resolve_known_prop_key(prop_data)
@@ -101,8 +135,10 @@ class CFDCacheManager:
         ck = self.make_point_cache_key(prop_data["geom_hash"], pt, mesh_quality)
         rec = dict(result)
         rec["source"] = "cfd_real"
-        self._user[ck] = rec
-        self._user_path.write_text(json.dumps(self._user, indent=2), encoding="utf-8")
+        with self._lock:
+            self._user[ck] = rec
+            payload = json.dumps(self._user, indent=2)
+        _atomic_write_text(self._user_path, payload)
 
 
 def _parse_latest_residuals(log_path: str) -> dict:
@@ -247,40 +283,46 @@ class CFDBatchWorker(QThread):
         self.cache = cache
         self._cancel_requested = False
         self._pause_requested = False
-        self._active_proc = None
-        self._active_case_dir = None
+        self._cancel_event = threading.Event()
+        self._proc_lock = threading.Lock()
+        self._active_proc: ManagedProcess | None = None
+        self._active_case_dir: str | None = None
+        self._active_point_id: str | None = None
 
     def request_cancel(self):
+        """Non-blocking cancel signal safe to invoke from the Qt GUI thread (< 1 ms)."""
         self._cancel_requested = True
-        self._terminate_active()
+        self._cancel_event.set()
+        with self._proc_lock:
+            mp = self._active_proc
+        if mp is not None:
+            threading.Thread(
+                target=self._terminate_proc_safely,
+                args=(mp,),
+                name="KaioScaleAsyncCancel",
+                daemon=True,
+            ).start()
+
+    @staticmethod
+    def _terminate_proc_safely(mp: ManagedProcess):
+        try:
+            mp.terminate_tree()
+        except Exception:
+            pass
 
     def request_pause(self):
         self._pause_requested = True
-        # Signal OpenFOAM cleanly to write & exit after current step via stopAt writeNow
-        if self._active_case_dir:
-            cd_path = os.path.join(self._active_case_dir, "system", "controlDict")
-            if os.path.exists(cd_path):
+        # Signal OpenFOAM cleanly to write & exit after current step via atomic stopAt writeNow
+        case_d = self._active_case_dir
+        if case_d:
+            cd_path = Path(case_d) / "system" / "controlDict"
+            if cd_path.exists():
                 try:
-                    txt = Path(cd_path).read_text(encoding="utf-8", errors="ignore")
+                    txt = cd_path.read_text(encoding="utf-8", errors="ignore")
                     txt = re.sub(r"stopAt\s+\w+;", "stopAt          writeNow;", txt)
-                    Path(cd_path).write_text(txt, encoding="utf-8")
+                    _atomic_write_text(cd_path, txt)
                 except Exception:
                     pass
-
-    def _terminate_active(self):
-        if self._active_proc and self._active_proc.poll() is None:
-            try:
-                if os.name == "nt":
-                    subprocess.run(
-                        ["taskkill", "/F", "/T", "/PID", str(self._active_proc.pid)],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        creationflags=subprocess.CREATE_NO_WINDOW,
-                    )
-                else:
-                    self._active_proc.terminate()
-            except Exception:
-                pass
 
     def run(self):
         results = {}
@@ -288,11 +330,20 @@ class CFDBatchWorker(QThread):
             self._run_batch_inner(results)
         except Exception as exc:
             self._active_proc = None
+            tb_str = traceback.format_exc()
+            log.error("Errore inatteso nel worker CFD (punto=%s):\n%s", self._active_point_id, tb_str)
+            try:
+                err_file = get_logs_dir() / "cfd_last_error.log"
+                err_file.write_text(tb_str, encoding="utf-8")
+            except Exception:
+                pass
             self.batch_finished.emit({
                 "ok": False,
                 "results_by_id": results,
                 "cancelled": False,
+                "failed_point_id": self._active_point_id,
                 "error": f"Errore inatteso nel worker CFD: {exc}",
+                "traceback": tb_str,
             })
 
     def _run_batch_inner(self, results: dict):
@@ -311,6 +362,9 @@ class CFDBatchWorker(QThread):
         req = None
         base_mesh_by_sig = {}
         D_m = float(self.prop_data["metrology"]["D_mm"]) * 1e-3
+        avail_threads = max(1, os.cpu_count() or 2)
+        n_procs = min(n_procs, avail_threads)
+        cleanup_old_runs(max_keep=12)
 
         for idx, pt in enumerate(self.matrix_points):
             if self._cancel_requested or self._pause_requested:
@@ -318,6 +372,7 @@ class CFDBatchWorker(QThread):
 
             pt_id = pt["id"]
             pt_name = pt.get("name_it", pt_id)
+            self._active_point_id = pt_id
 
             # 1. Cache check
             if use_cache:
@@ -352,8 +407,12 @@ class CFDBatchWorker(QThread):
                 })
                 return
 
-            safe_prop = re.sub(r"[^A-Za-z0-9_-]", "_", self.prop_data["name"])
-            case_dir = str(get_cfd_work_dir() / f"{safe_prop}_{self.prop_data['geom_hash'][:8]}_{pt_id}_{mesh_q}")
+            case_dir = _resolve_safe_case_dir(
+                self.prop_data["name"],
+                self.prop_data["geom_hash"],
+                str(pt_id),
+                str(mesh_q),
+            )
             self._active_case_dir = case_dir
 
             cd_path = os.path.join(case_dir, "system", "controlDict")
@@ -406,37 +465,39 @@ class CFDBatchWorker(QThread):
 
             t0 = time.time()
             runner_log_path = os.path.join(case_dir, "log.runner")
-            runner_log_pos = 0
             last_stage_logged = ""
             end_t = float(pt.get("end_time_s", 0.0056))
             log_inter = os.path.join(case_dir, "log.interFoam")
 
-            # Redirect stdout+stderr to file (NEVER unread PIPE!) so child process can never deadlock
-            with open(runner_log_path, "w", encoding="utf-8", errors="replace") as runner_fh:
-                self._active_proc = subprocess.Popen(
-                    cmd,
-                    stdout=runner_fh,
-                    stderr=subprocess.STDOUT,
-                    creationflags=subprocess.CREATE_NO_WINDOW,
-                )
+            wsl_info = (req or {}).get("wsl_openfoam") or {}
+            is_wsl = btype == "wsl2"
+            wsl_case_p = (
+                windows_to_wsl_path(case_dir, distro=wsl_info.get("distro"), wsl_exe=wsl_info.get("wsl_exe"))
+                if is_wsl
+                else None
+            )
 
-                while self._active_proc.poll() is None:
+            if self._cancel_requested:
+                break
+
+            with ManagedProcess(
+                cmd,
+                cwd=case_dir,
+                log_file=runner_log_path,
+                wsl_exe=wsl_info.get("wsl_exe") if is_wsl else None,
+                wsl_distro=wsl_info.get("distro") if is_wsl else None,
+                wsl_user=wsl_info.get("wsl_user", "root") if is_wsl else "root",
+                wsl_case_path=wsl_case_p,
+            ) as mp:
+                with self._proc_lock:
+                    self._active_proc = mp
+
+                while mp.poll() is None:
                     if self._cancel_requested:
-                        self._terminate_active()
+                        mp.terminate_tree()
                         break
 
-                    # Read any new wrapper lines from log.runner live
-                    new_lines = []
-                    try:
-                        if os.path.isfile(runner_log_path):
-                            txt_r = Path(runner_log_path).read_text(encoding="utf-8", errors="replace")
-                            if len(txt_r) > runner_log_pos:
-                                chunk = txt_r[runner_log_pos:]
-                                runner_log_pos = len(txt_r)
-                                new_lines = [ln.strip() for ln in chunk.splitlines() if ln.strip()]
-                    except Exception:
-                        pass
-
+                    new_lines = mp.drain_lines()
                     stage_str, frac_pt, res = _detect_current_stage(case_dir, end_t)
                     if not new_lines and stage_str != last_stage_logged and not stage_str.startswith("interFoam t="):
                         new_lines = [f"[CFD] {stage_str}"]
@@ -460,27 +521,37 @@ class CFDBatchWorker(QThread):
                         "residuals": res,
                         "log_line": "\n".join(new_lines) if new_lines else None,
                     })
-                    self.msleep(1000)
+                    self._cancel_event.wait(0.8)
 
-                rc = self._active_proc.returncode if self._active_proc else -1
-                self._active_proc = None
+                rc = mp.returncode
+                with self._proc_lock:
+                    self._active_proc = None
 
             if self._cancel_requested:
                 self.batch_finished.emit({"ok": False, "results_by_id": results, "cancelled": True})
                 return
 
-            if self._pause_requested:
-                self.batch_finished.emit({"ok": False, "results_by_id": results, "cancelled": False, "paused": True})
-                return
-
             if rc != 0:
                 diag_tail = _collect_failure_diagnostics(case_dir)
+                short_err = f"OpenFOAM terminato con codice di errore {rc} sul punto '{pt_name}'."
+                full_err = f"{short_err}\n{diag_tail}"
+                log.error("%s", full_err)
+                try:
+                    (get_logs_dir() / "cfd_last_error.log").write_text(full_err, encoding="utf-8")
+                except Exception:
+                    pass
                 self.batch_finished.emit({
                     "ok": False,
                     "results_by_id": results,
                     "cancelled": False,
-                    "error": f"OpenFOAM errore (rc={rc}) su '{pt_name}':\n{diag_tail}",
+                    "failed_point_id": pt_id,
+                    "error": short_err,
+                    "traceback": diag_tail,
                 })
+                return
+
+            if self._pause_requested:
+                self.batch_finished.emit({"ok": False, "results_by_id": results, "cancelled": False, "paused": True})
                 return
 
             if _has_complete_mesh(case_dir):

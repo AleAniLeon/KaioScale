@@ -2,6 +2,24 @@
 
 Tutte le modifiche rilevanti a **KaioScale** sono documentate in questo file.
 
+## [2.1.0] — Trasparenza Desktop Reale, Fix CFD `[WinError 6]` & Rifinitura Completa UI
+
+### Corretto
+- **Fix definitivo di `[WinError 6] The handle is invalid` in Simulazione Completa OpenFOAM:** ho individuato il bug nei processi GUI senza console (dove `stdin=None` con pipe `stdout`/`stderr` causava un handle Win32 invalido in `subprocess`) e ho riscritto tutta l'esecuzione dei comandi esterni in un unico launcher centralizzato (`src/core/proc_launcher.py`) con sanificazione degli handle stdio, `CREATE_NO_WINDOW`, decodifica robusta UTF-8/UTF-16 (`wsl.exe`), lettura in thread dedicato e terminazione pulita dell'albero di processi (incluso cleanup letterale in WSL sicuro con percorsi contenenti parentesi).
+- **Isolamento completo delle scritture utente (`%LOCALAPPDATA%\KaioScale`):** i casi OpenFOAM, mesh, log, cache e preset non vengono più scritti nella cartella di installazione nemmeno su installazioni Nuitka in percorsi personalizzati.
+- **UI & Layout:** eliminati tutti i troncamenti e le sovrapposizioni nella barra superiore anche a `1280×720`, sistemati gli overlap tra stato/ETA/barra/log nella scheda Simulazione, allineate al pixel le baseline a 3 righe sulle 8 card geometriche, eliminati i tagli su *Distribuzione Radiale* e sulla terza riga di *Confronto*, rimosse le tracce residue di arancione e sostituite tutte le `QMessageBox` native con dialoghi *Liquid Glass* coerenti col tema.
+
+### Aggiunto
+- **Trasparenza reale dell'intera finestra su Windows 10/11:** finestra frameless trasparente con barra del titolo integrata, ridimensionamento su 8 bordi, **Windows 11 Snap Layouts**, backdrop `DWMWA_SYSTEMBACKDROP_TYPE` (Win11 22H2+) / Acrylic (Win10 sospeso durante drag e resize), slider live **Trasparenza**, **Sfocatura desktop** e **Tinta**, contrasto del testo adattivo calcolato sull'alone desktop esterno in background e fallback automatico opaco se *Effetti di trasparenza* o *Alto Contrasto* sono attivi.
+- **Viewer 3D OpenGL Offscreen-FBO & Grafici trasparenti a 60 fps:** il rendering 3D passa da un framebuffer MSAA 4× con canale alpha trasparente puro (`alpha = 0`), e le curve `pyqtgraph` vengono disegnate con sfondo trasparente e decimazione solo a schermo (mai nei dati salvati), mantenendo tutte le pagine ampiamente sotto i `16.6 ms`.
+- **Pre-flight Ambiente CFD animato:** prima di avviare una simulazione Completa controllo automaticamente backend OpenFOAM/WSL, versione v2412, core MPI, spazio disco, permessi e traduzione `wslpath`, con azioni rapide (*Configura*, *Passa a Rapida*, *Riprova*, *Copia dettagli*).
+- **Icone vettoriali animate di stato (`AnimatedStatusGlyph`)** sulle card punti A–E, barra di stato a vetro integrata e tooltip animati sulla barra laterale.
+- **Golden baseline & suite di hardening:** test automatici su parità numerica Rapida/Cache/Easy==Pro, launcher console-less, trasparenza/alpha, multi-DPI (`100/125/150/200%`), sicurezza path/WSL, firme Win32 `ctypes` a 64 bit e validazione OTA.
+
+### Sicurezza & Stabilità
+- Firme `ctypes` GDI a 64 bit esplicite con rilascio garantito degli handle, contenimento path-traversal nei nomi dei casi OpenFOAM, sanitizzazione `of_root`, lock + scrittura atomica `os.replace()` per cache CFD e `controlDict`, annullamento asincrono non bloccante, `html.escape()` sui report/dialoghi e limiti stringenti di HTTPS/dimensione/filename nell'updater OTA Ed25519.
+- Verifica end-to-end completata su installazione pulita silenziosa, profilo Windows isolato offline, `--smoke-test` e `--self-check` OpenFOAM v2412 MPI reale dall'eseguibile compilato senza console (`0` modifiche nella cartella di installazione).
+
 ## [2.0.1] — Liquid Glass Polish, Pietra & Salvia, Easy/Pro Mode & Zero-License Edition
 
 ### Aggiunto

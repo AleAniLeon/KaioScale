@@ -42,3 +42,5 @@ license.json
 assets/examples/USA.stp
 assets/examples/B-004-2.stp
 release/OTA_CHAT_WORKFLOW.md
+.agents/
+PRODUCT.md

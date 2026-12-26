@@ -197,7 +197,7 @@ class GlassBackdropWidget(QWidget):
         w, h = max(32, self.width()), max(32, self.height())
         tm = get_theme_manager()
         pal = tm.palette
-        blur_pct = tm.blur_amount
+        blur_pct = tm.desktop_blur
         fx_pct = tm.fx_intensity
         qual = tm.effective_quality
         key = (w, h, pal.theme_id, pal.name, blur_pct, fx_pct, qual)
@@ -294,13 +294,23 @@ class GlassBackdropWidget(QWidget):
         return self._noise_tile
 
     def paintEvent(self, event):
+        tm = get_theme_manager()
+        eff_trans = tm.effective_transparency / 100.0
+        tint_f = tm.glass_tint / 100.0
+
+        # At 100% window transparency, leave the outer window canvas 100% see-through (alpha=0)
+        # so the real Windows desktop & windows behind KaioScale shine directly through!
+        bg_opacity = max(0.0, min(1.0, (1.0 - eff_trans) * (0.28 + 0.72 * tint_f)))
+        if bg_opacity <= 0.004:
+            return
+
         pm = self.backdrop_pixmap()
         p = QPainter(self)
+        p.setOpacity(bg_opacity)
         p.drawPixmap(0, 0, pm)
 
         # Ultra-subtle ambient light motes (Alta/Media quality, respects Reduce Motion)
-        tm = get_theme_manager()
-        if not tm.reduce_motion and tm.effective_quality == "high" and tm.fx_intensity > 25:
+        if not tm.reduce_motion and tm.effective_quality == "high" and tm.fx_intensity > 25 and bg_opacity > 0.08:
             pal = tm.palette
             p.setRenderHint(QPainter.Antialiasing, True)
             p.setPen(Qt.NoPen)
@@ -327,6 +337,57 @@ def find_backdrop(widget: QWidget) -> GlassBackdropWidget | None:
     return None
 
 
+def _paint_card_aura_underlay(
+    p: QPainter,
+    widget: QWidget,
+    rect: QRectF,
+    radius: float,
+    transparent_glass: bool,
+) -> None:
+    """Blit the pre-blurred + vibrant internal backdrop crop beneath a frosted glass card (< 0.1 ms)."""
+    if transparent_glass:
+        return
+    tm = get_theme_manager()
+    trans_f = tm.effective_transparency / 100.0
+    tint_f = tm.glass_tint / 100.0
+    fx_f = tm.fx_intensity / 100.0
+    qual = tm.effective_quality
+    aura_opacity = max(0.0, min(1.0, (1.0 - trans_f) * tint_f))
+    backdrop = find_backdrop(widget)
+    if backdrop is None:
+        return
+    need_aura = aura_opacity > 0.008
+    need_noise = qual != "low" and fx_f > 0.1 and trans_f < 0.92
+    if not need_aura and not need_noise:
+        return
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing, True)
+    clip_path = QPainterPath()
+    clip_path.addRoundedRect(rect, radius, radius)
+    p.setClipPath(clip_path)
+    if need_aura:
+        origin = widget.mapTo(backdrop, QPoint(0, 0))
+        pm = backdrop.backdrop_glass_pixmap()
+        bd_rect = QRectF(origin.x() + rect.x(), origin.y() + rect.y(), rect.width(), rect.height())
+        refract = 0.018 * fx_f if qual != "low" else 0.0
+        if refract > 0.001:
+            dx_r = bd_rect.width() * refract
+            dy_r = bd_rect.height() * refract
+            src = bd_rect.adjusted(dx_r, dy_r, -dx_r, -dy_r)
+        else:
+            src = bd_rect
+        p.save()
+        p.setOpacity(aura_opacity)
+        p.drawPixmap(rect, pm, src)
+        p.restore()
+    if need_noise:
+        p.save()
+        p.setOpacity(1.0 - trans_f)
+        p.drawTiledPixmap(rect.toRect(), backdrop.noise_tile())
+        p.restore()
+    p.restore()
+
+
 def paint_frosted_surface(
     p: QPainter,
     widget: QWidget,
@@ -340,6 +401,7 @@ def paint_frosted_surface(
     transparent_glass: bool = False,
     tilt_x: float = 0.0,
     tilt_y: float = 0.0,
+    skip_aura_underlay: bool = False,
 ) -> None:
     """
     Paint an authentic multi-layer Apple Liquid Glass surface directly in QPainter:
@@ -352,112 +414,99 @@ def paint_frosted_surface(
     t0 = time.perf_counter()
     tm = get_theme_manager()
     pal = tm.palette
-    trans_f = tm.transparency / 100.0       # 0.0 (opaque) .. 1.0 (pure crystal transparent)
+    trans_f = tm.effective_transparency / 100.0  # 0.0 (opaque) .. 1.0 (pure crystal desktop see-through)
+    tint_f = tm.glass_tint / 100.0               # 0.0 (zero tint) .. 1.0 (full theme tint)
     fx_f = tm.fx_intensity / 100.0
     qual = tm.effective_quality
     dpr = float(widget.devicePixelRatioF()) if hasattr(widget, "devicePixelRatioF") else 1.0
     hl_w = hairline_width(dpr)
     hl_rect = snap_hairline_rect(rect, dpr)
 
+    if not skip_aura_underlay:
+        _paint_card_aura_underlay(p, widget, rect, radius, transparent_glass)
+
     p.save()
     p.setRenderHint(QPainter.Antialiasing, True)
 
-    # 1. Dual-layer soft shadow inside reserved card margin (shifts gently with 3D hover tilt!)
+    # 1. Dual-layer soft shadow outside card clip (never inside transparent interior at 100%!)
     if draw_shadow:
         sh_out = parse_color(pal.glass_shadow_outer)
         sh_in = parse_color(pal.glass_shadow_inner)
-        # Keep shadows crisp even at 100% transparency so glass planes float cleanly
-        sh_boost = 1.0 + 0.35 * trans_f
+        sh_boost = 1.0 + 0.25 * (1.0 - trans_f)
         sx_off = -tilt_x * 1.4
         sy_off = -tilt_y * 1.1
+        p.save()
+        ring_clip = QPainterPath()
+        ring_clip.addRect(QRectF(widget.rect()).adjusted(-12.0, -12.0, 12.0, 12.0))
+        inner_hole = QPainterPath()
+        inner_hole.addRoundedRect(rect, radius, radius)
+        p.setClipPath(ring_clip.subtracted(inner_hole))
         for dy, spread, col in ((4.5, 2.5, sh_out), (2.0, 1.0, sh_in)):
             c = QColor(col.red(), col.green(), col.blue(), min(145, int(col.alpha() * sh_boost)))
             p.setPen(Qt.NoPen)
             p.setBrush(c)
             sr = rect.adjusted(-spread + sx_off, dy - spread * 0.3 + sy_off, spread + sx_off, dy + spread * 0.4 + sy_off)
             p.drawRoundedRect(sr, radius + 1.5, radius + 1.5)
+        p.restore()
 
     clip_path = QPainterPath()
     clip_path.addRoundedRect(rect, radius, radius)
-
-    # 2. Pre-blurred + saturated backdrop crop with slight liquid lens refraction (1.022x)
     p.save()
     p.setClipPath(clip_path)
-    backdrop = find_backdrop(widget)
-    bd_lum = 0.12 if pal.is_dark else 0.88
-    if backdrop is not None:
-        origin = widget.mapTo(backdrop, QPoint(0, 0))
-        pm = backdrop.backdrop_glass_pixmap()
-        bd_rect = QRectF(origin.x() + rect.x(), origin.y() + rect.y(), rect.width(), rect.height())
-        # Subtle liquid-lens magnification toward edges scaled by fx_intensity
-        refract = 0.018 * fx_f if qual != "low" else 0.0
-        if refract > 0.001:
-            dx_r = bd_rect.width() * refract
-            dy_r = bd_rect.height() * refract
-            src = bd_rect.adjusted(dx_r, dy_r, -dx_r, -dy_r)
-        else:
-            src = bd_rect
-        p.drawPixmap(rect, pm, src)
-        if qual != "low" and fx_f > 0.1:
-            p.drawTiledPixmap(rect.toRect(), backdrop.noise_tile())
-        if trans_f > 0.55:
-            bd_lum = backdrop.sample_region_luminance(bd_rect)
 
-    # 3. Transparency-driven glass body tint
-    #    0% transparency -> ~95% crisp opaque frosting
-    #   36% default      -> balanced airy frosted glass
-    #  100% transparency -> ~3% pure refractive clear glass (only rims, sheen & shadows!)
+    # 3. Transparency & Tint-driven glass body fill
+    #    0% transparency -> ~96% crisp opaque frosting
+    #  100% transparency -> 0..14 alpha (0 when Tint=0% -> pure crystal desktop behind!)
     if not transparent_glass:
         c_top = QColor(fill_override_top or parse_color(pal.glass_fill_top))
         c_bot = QColor(fill_override_bottom or parse_color(pal.glass_fill_bottom))
-        # Smooth perceptual curve from 0% (alpha ~244) through 36% (token default) to 100% (alpha ~8)
         if trans_f <= 0.36:
             k = (0.36 - trans_f) / 0.36
             a_top = int(round(c_top.alpha() + (246 - c_top.alpha()) * k))
             a_bot = int(round(c_bot.alpha() + (238 - c_bot.alpha()) * k))
         else:
             k = (trans_f - 0.36) / 0.64
-            a_top = int(round(c_top.alpha() * ((1.0 - k) ** 1.35) + 6.0 * k))
-            a_bot = int(round(c_bot.alpha() * ((1.0 - k) ** 1.45) + 4.0 * k))
-        c_top.setAlpha(max(4, min(250, a_top)))
-        c_bot.setAlpha(max(3, min(246, a_bot)))
-        grad = QLinearGradient(rect.left(), rect.top(), rect.left(), rect.bottom())
-        grad.setColorAt(0.0, c_top)
-        grad.setColorAt(1.0, c_bot)
-        p.fillRect(rect, QBrush(grad))
+            floor_a = 16.0 * tint_f
+            a_top = int(round(c_top.alpha() * ((1.0 - k) ** 1.45) + floor_a * k * (1.0 - 0.65 * k)))
+            a_bot = int(round(c_bot.alpha() * ((1.0 - k) ** 1.55) + (floor_a * 0.7) * k * (1.0 - 0.75 * k)))
+            if trans_f >= 0.995 and tint_f <= 0.02:
+                a_top, a_bot = 0, 0
+        c_top.setAlpha(max(0, min(250, a_top)))
+        c_bot.setAlpha(max(0, min(246, a_bot)))
+        if c_top.alpha() > 0 or c_bot.alpha() > 0:
+            grad = QLinearGradient(rect.left(), rect.top(), rect.left(), rect.bottom())
+            grad.setColorAt(0.0, c_top)
+            grad.setColorAt(1.0, c_bot)
+            p.fillRect(rect, QBrush(grad))
 
-        # 3b. Adaptive contrast readability scrim at high transparency (> 60%)
-        #     Ensures text stays effortlessly readable even at 100% crystal glass!
-        if trans_f > 0.60:
-            scrim_k = (trans_f - 0.60) / 0.40
-            if pal.is_dark:
-                # If dark theme sits over a brighter blob, add subtle graphite readability wash
-                a_scrim = int(round((24 + 34 * bd_lum) * scrim_k))
-                scrim_c = QColor(14, 18, 22, min(68, a_scrim))
-            else:
-                # If light theme sits over a darker sage/stone blob, add soft ivory readability veil
-                a_scrim = int(round((22 + 34 * (1.0 - bd_lum)) * scrim_k))
-                scrim_c = QColor(250, 249, 246, min(64, a_scrim))
-            p.fillRect(rect, scrim_c)
+        # 3b. Real-desktop adaptive readability scrim (activates only when desktop luminance threatens contrast)
+        if trans_f > 0.45 and not (trans_f >= 0.995 and tint_f <= 0.02 and tm._sampled_desktop_lum is None):
+            scrim_c = tm.compute_adaptive_scrim()
+            if scrim_c.alpha() > 0:
+                p.fillRect(rect, scrim_c)
     else:
         c_shell = QColor(parse_color(pal.bg_shell_fill))
-        c_shell.setAlpha(max(4, int(round(c_shell.alpha() * (1.0 - 0.72 * trans_f)))))
-        p.fillRect(rect, c_shell)
+        shell_a = int(round(c_shell.alpha() * max(0.0, 1.0 - trans_f) * (0.35 + 0.65 * tint_f)))
+        if shell_a > 0:
+            c_shell.setAlpha(shell_a)
+            p.fillRect(rect, c_shell)
 
-    # 4. Top-left Liquid Glass specular reflection sweep (moves gently with 3D hover tilt!)
-    if fx_f > 0.05:
+    # 4. Top-left Liquid Glass specular reflection sweep
+    if fx_f > 0.05 and not (trans_f >= 0.98 and tint_f <= 0.02):
         inner_col = parse_color(pal.glass_inner_light)
-        spec_a = int(round(inner_col.alpha() * (0.28 + 0.20 * trans_f) * fx_f))
-        spec_grad = QLinearGradient(
-            rect.left() + tilt_x * 14.0,
-            rect.top() + tilt_y * 10.0,
-            rect.left() + rect.width() * 0.62,
-            rect.top() + rect.height() * 0.48,
-        )
-        spec_grad.setColorAt(0.0, QColor(inner_col.red(), inner_col.green(), inner_col.blue(), min(220, spec_a)))
-        spec_grad.setColorAt(0.35, QColor(inner_col.red(), inner_col.green(), inner_col.blue(), int(spec_a * 0.28)))
-        spec_grad.setColorAt(1.0, QColor(inner_col.red(), inner_col.green(), inner_col.blue(), 0))
-        p.fillRect(rect, QBrush(spec_grad))
+        spec_scale = 1.0 - 0.65 * trans_f
+        spec_a = int(round(inner_col.alpha() * 0.28 * spec_scale * fx_f))
+        if spec_a > 1:
+            spec_grad = QLinearGradient(
+                rect.left() + tilt_x * 14.0,
+                rect.top() + tilt_y * 10.0,
+                rect.left() + rect.width() * 0.62,
+                rect.top() + rect.height() * 0.48,
+            )
+            spec_grad.setColorAt(0.0, QColor(inner_col.red(), inner_col.green(), inner_col.blue(), min(220, spec_a)))
+            spec_grad.setColorAt(0.35, QColor(inner_col.red(), inner_col.green(), inner_col.blue(), int(spec_a * 0.28)))
+            spec_grad.setColorAt(1.0, QColor(inner_col.red(), inner_col.green(), inner_col.blue(), 0))
+            p.fillRect(rect, QBrush(spec_grad))
     p.restore()
 
     # 5. Subtle rim refraction & minimal chromatic aberration (Alta/Media quality)
@@ -508,7 +557,7 @@ class FrostedGlassCard(QFrame):
     """
     Signature Liquid Glass Bento Card with concentric radius, device-aligned 1px hairline,
     adaptive transparency contrast, specular cursor border glow, and subtle 3D hover tilt (<= 3°).
-    100% OpenGL-safe (zero QGraphicsEffect!), 60 fps.
+    100% OpenGL-safe (zero QGraphicsEffect!), 60 fps with cached static glass shell pixmap.
     """
 
     def __init__(
@@ -530,6 +579,8 @@ class FrostedGlassCard(QFrame):
         self._tilt_x = 0.0  # normalized -1..+1 (maps to <= 3 deg optical shift)
         self._tilt_y = 0.0
         self._accent_border_hex: str | None = None
+        self._shell_pm: QPixmap | None = None
+        self._shell_key: tuple | None = None
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setMouseTracking(True)
         self.setObjectName("CardAccent" if accent else "Card")
@@ -539,7 +590,17 @@ class FrostedGlassCard(QFrame):
 
     def set_accent_border(self, color_hex: str | None):
         self._accent_border_hex = color_hex
+        self._shell_key = None
         self.update()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._shell_key = None
+
+    def hideEvent(self, event):
+        self._shell_pm = None
+        self._shell_key = None
+        super().hideEvent(event)
 
     def mouseMoveEvent(self, event):
         pos = event.position()
@@ -569,15 +630,12 @@ class FrostedGlassCard(QFrame):
         super().leaveEvent(event)
 
     def paintEvent(self, event):
-        pal = get_theme_manager().palette
+        w, h = self.width(), self.height()
+        if w <= 2 or h <= 2:
+            return
+        tm = get_theme_manager()
+        pal = tm.palette
         p = QPainter(self)
-        if self._elevated:
-            # Subtle 3D tilt edge shift (max 1.5px visual lean ~<= 3 deg perspective cue!)
-            tx = self._tilt_x * 1.2
-            ty = self._tilt_y * 0.9
-            r = QRectF(self.rect()).adjusted(5.0 + tx * 0.4, 3.0 + ty * 0.4, -5.0 + tx * 0.4, -8.0 + ty * 0.4)
-        else:
-            r = QRectF(self.rect()).adjusted(1.0, 1.0, -1.0, -1.0)
         border = None
         if self._accent_border_hex:
             c = parse_color(self._accent_border_hex)
@@ -587,6 +645,67 @@ class FrostedGlassCard(QFrame):
             c = parse_color(pal.accent)
             c.setAlpha(145)
             border = c
+
+        # Fast-path: when card is at rest (not hovered / tilted), blit complete cached glass card (< 0.08 ms)!
+        if self._hover_pos is None and self._tilt_x == 0.0 and self._tilt_y == 0.0:
+            r = QRectF(self.rect()).adjusted(5.0, 3.0, -5.0, -8.0) if self._elevated else QRectF(self.rect()).adjusted(1.0, 1.0, -1.0, -1.0)
+            dpr = max(1.0, float(self.devicePixelRatioF()))
+            lum_b = None if tm._sampled_desktop_lum is None else round(float(tm._sampled_desktop_lum), 2)
+            bd = find_backdrop(self) if not self._transparent_shell else None
+            if bd is not None and tm.effective_transparency < 100 and tm.glass_tint > 0:
+                orig_pt = self.mapTo(bd, QPoint(0, 0))
+                bd_sig = (orig_pt.x(), orig_pt.y(), int(bd.backdrop_glass_pixmap().cacheKey()))
+            else:
+                bd_sig = None
+            skey = (
+                w,
+                h,
+                round(dpr, 2),
+                self._radius,
+                self._elevated,
+                self._transparent_shell,
+                self._accent,
+                self._accent_border_hex,
+                pal.theme_id,
+                pal.name,
+                tm.effective_transparency,
+                tm.glass_tint,
+                tm.fx_intensity,
+                tm.effective_quality,
+                lum_b,
+                bd_sig,
+            )
+            if self._shell_pm is None or self._shell_key != skey:
+                pm = QPixmap(max(1, int(round(w * dpr))), max(1, int(round(h * dpr))))
+                pm.setDevicePixelRatio(dpr)
+                pm.fill(Qt.transparent)
+                sp = QPainter(pm)
+                paint_frosted_surface(
+                    sp,
+                    self,
+                    r,
+                    radius=self._radius,
+                    hover_pos=None,
+                    border_override=border,
+                    draw_shadow=self._elevated,
+                    transparent_glass=self._transparent_shell,
+                    tilt_x=0.0,
+                    tilt_y=0.0,
+                    skip_aura_underlay=False,
+                )
+                sp.end()
+                self._shell_pm = pm
+                self._shell_key = skey
+            p.drawPixmap(0, 0, self._shell_pm)
+            p.end()
+            return
+
+        if self._elevated:
+            tx = self._tilt_x * 1.2
+            ty = self._tilt_y * 0.9
+            r = QRectF(self.rect()).adjusted(5.0 + tx * 0.4, 3.0 + ty * 0.4, -5.0 + tx * 0.4, -8.0 + ty * 0.4)
+        else:
+            r = QRectF(self.rect()).adjusted(1.0, 1.0, -1.0, -1.0)
         paint_frosted_surface(
             p,
             self,

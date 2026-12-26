@@ -17,12 +17,12 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QComboBox,
     QFileDialog,
-    QMessageBox,
     QLineEdit,
 )
 
 from src.core.constants import DEFAULT_SIM_CONFIG
 from src.core.config import detect_default_mpi_cores, save_preset_json, load_preset_json
+from src.ui.widgets.glass_dialog import GlassDialog
 from src.ui.components import (
     FrostedGlassCard,
     IconBadge,
@@ -390,7 +390,7 @@ class TabParameters(QWidget):
         fp, _ = QFileDialog.getSaveFileName(self, "Salva Preset JSON", "preset_f125.json", "JSON (*.json)")
         if fp:
             save_preset_json(fp, self.get_config())
-            QMessageBox.information(self, "Preset Salvato", f"Preset salvato in:\n{fp}")
+            GlassDialog.show_info(self, "Preset Salvato", f"Preset salvato correttamente in:\n{fp}")
 
     def _on_load_preset(self):
         fp, _ = QFileDialog.getOpenFileName(self, "Carica Preset JSON", "", "JSON (*.json)")
@@ -400,7 +400,7 @@ class TabParameters(QWidget):
                 self.apply_config_to_widgets(cfg)
                 self.preset_loaded.emit(cfg, mat)
             except Exception as e:
-                QMessageBox.critical(self, "Errore Preset", str(e))
+                GlassDialog.show_error(self, "Errore Preset", "Impossibile leggere il file preset JSON.", details=str(e))
 
     def _on_reset(self):
         cfg = copy.deepcopy(DEFAULT_SIM_CONFIG)

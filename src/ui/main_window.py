@@ -17,15 +17,14 @@ import copy
 import logging
 from pathlib import Path
 
-from PySide6.QtCore import QTimer, QThread, Signal, QUrl, QEasingCurve, QPropertyAnimation
-from PySide6.QtGui import QIcon, QKeySequence, QShortcut, QDesktopServices
+from PySide6.QtCore import Qt, QTimer, QThread, Signal, QEasingCurve, QPropertyAnimation
+from PySide6.QtGui import QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QMainWindow,
     QVBoxLayout,
     QHBoxLayout,
     QLabel,
     QFileDialog,
-    QMessageBox,
     QStackedWidget,
     QGraphicsOpacityEffect,
 )
@@ -46,7 +45,8 @@ from src.cfd.runner import CFDCacheManager, CFDBatchWorker
 from src.physics import run_full_physics_suite
 from src.export import export_results_csv, export_results_json, export_results_pdf
 
-from .design_tokens import get_theme_manager
+from .design_tokens import STATUS_BAR_HEIGHT, get_theme_manager
+from .frameless_window import FramelessGlassWindowMixin, build_window_caption_buttons
 from .glass_engine import GlassBackdropWidget, FrostedGlassCard
 from .logo import BrandLogoMark, render_logo_icon
 from .mica import apply_window_backdrop
@@ -57,6 +57,7 @@ from .components import (
     PillSegmentedControl,
     LoadingSheet,
     ToastManager,
+    StatusDotWidget,
     svg_icon,
     stagger_reveal,
 )
@@ -75,8 +76,10 @@ from .widgets.about_dialog import AboutDialog
 from .widgets.update_dialog import UpdateDialog
 from .widgets.settings_dialog import SettingsDialog
 from .widgets.glass_popover import GlassQuickPopover
+from .widgets.glass_dialog import GlassDialog
+from .widgets.cfd_preflight_dialog import CfdPreflightDialog
 
-log = logging.getLogger("kaioscale")
+log = logging.getLogger("KaioScale")
 
 _PAGE_TITLES = [
     "Elica & 3D",
@@ -179,11 +182,25 @@ class _CompareLoadWorker(QThread):
             self.finished_items.emit([], str(e))
 
 
-class KaioScaleMainWindow(QMainWindow):
+class _GlassStatusBarProxy:
+    """Lightweight statusBar() adapter routing `.showMessage()` into our integrated glass footer pill."""
+
+    def __init__(self, label: QLabel):
+        self._label = label
+
+    def showMessage(self, text: str, _timeout_ms: int = 0):
+        self._label.setText(str(text))
+
+    def currentMessage(self) -> str:
+        return self._label.text()
+
+
+class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
     prop_load_completed = Signal(bool, str)
 
     def __init__(self, lang: str = "it", autoload_default: bool = True):
         super().__init__()
+        self._init_frameless_glass_window()
         self.lang = lang
         self.setWindowTitle(f"KaioScale v{APP_VERSION} — UIM Formula 125 Hydro GP")
         self.resize(1380, 880)
@@ -230,6 +247,7 @@ class KaioScaleMainWindow(QMainWindow):
         tm = get_theme_manager()
         self._apply_window_theme(tm.palette)
         tm.theme_changed.connect(self._apply_window_theme)
+        tm.glass_changed.connect(self._on_glass_settings_changed)
 
         if autoload_default:
             self._load_example_prop("F125_OPT_V2.step", auto_sim=True, sync_override=True)
@@ -251,10 +269,10 @@ class KaioScaleMainWindow(QMainWindow):
         # =====================================================================
         hdr = FrostedGlassCard(radius=24, elevated=True)
         hl = QHBoxLayout(hdr)
-        hl.setContentsMargins(14, 8, 14, 8)
-        hl.setSpacing(8)
+        hl.setContentsMargins(12, 7, 10, 7)
+        hl.setSpacing(6)
 
-        self._brand = BrandLogoMark(icon_size=34, show_subtitle=False)
+        self._brand = BrandLogoMark(icon_size=32, show_subtitle=False)
         hl.addWidget(self._brand)
 
         self.lbl_page_title = QLabel("Elica & 3D")
@@ -263,7 +281,8 @@ class KaioScaleMainWindow(QMainWindow):
 
         self.lbl_active_pill = QLabel("Nessuna elica")
         self.lbl_active_pill.setObjectName("StatusPill")
-        self.lbl_active_pill.setMaximumWidth(235)
+        self.lbl_active_pill.setMinimumWidth(148)
+        self.lbl_active_pill.setMaximumWidth(256)
         hl.addWidget(self.lbl_active_pill)
         hl.addStretch(1)
 
@@ -279,13 +298,11 @@ class KaioScaleMainWindow(QMainWindow):
         self.btn_quick_run_top = GlassButton("Simula")
         self.btn_quick_run_top.setObjectName("PrimaryBtn")
         self.btn_quick_run_top.setFixedHeight(36)
-        self.btn_quick_run_top.setMinimumWidth(92)
         self.btn_quick_run_top.setToolTip("Esegue la simulazione fisica rapida aggiornata.")
         self.btn_quick_run_top.clicked.connect(lambda: self._run_fast_physics(switch_tab=True))
 
         self.btn_env_top = GlassButton("CFD")
         self.btn_env_top.setFixedHeight(36)
-        self.btn_env_top.setMinimumWidth(78)
         self.btn_env_top.setToolTip("Stato e installazione OpenFOAM v2412 (Windows Nativo o WSL2).")
         self.btn_env_top.clicked.connect(self._open_env_wizard)
 
@@ -314,10 +331,10 @@ class KaioScaleMainWindow(QMainWindow):
         self.btn_settings_top.setToolTip("Impostazioni, Temi Colore e Riduci movimento (Ctrl+,)")
         self.btn_settings_top.clicked.connect(self._open_settings_dialog)
 
-        self.btn_about_top = GlassButton("Informazioni")
+        self.btn_about_top = GlassButton("Info")
         self.btn_about_top.setObjectName("GhostBtn")
         self.btn_about_top.setFixedHeight(34)
-        self.btn_about_top.setToolTip("Versione, crediti, cartella log e note open source")
+        self.btn_about_top.setToolTip("Informazioni su KaioScale, versione, crediti, cartella log e note open source")
         self.btn_about_top.clicked.connect(self._open_about_dialog)
 
         hl.addWidget(self.mode_switch)
@@ -328,6 +345,10 @@ class KaioScaleMainWindow(QMainWindow):
         hl.addWidget(self.btn_upd_top)
         hl.addWidget(self.btn_settings_top)
         hl.addWidget(self.btn_about_top)
+
+        cap_box, self.btn_win_min, self.btn_win_max, self.btn_win_close = build_window_caption_buttons(self)
+        hl.addWidget(cap_box)
+        self._bind_header_drag_bar(hdr)
         root.addWidget(hdr)
 
         # =====================================================================
@@ -363,7 +384,42 @@ class KaioScaleMainWindow(QMainWindow):
 
         self.toasts = ToastManager(self)
         self.loading_sheet = LoadingSheet(parent=self)
+
+        # Integrated Frosted-Glass Footer Status Bar (replaces plain native QStatusBar!)
+        self.glass_status_bar = FrostedGlassCard(radius=16, elevated=False, enable_tilt=False)
+        self.glass_status_bar.setFixedHeight(STATUS_BAR_HEIGHT)
+        sbl = QHBoxLayout(self.glass_status_bar)
+        sbl.setContentsMargins(14, 4, 16, 4)
+        sbl.setSpacing(8)
+        self.status_dot = StatusDotWidget(size=12)
+        self.lbl_status_msg = QLabel("KaioScale pronto.")
+        self.lbl_status_msg.setObjectName("MutedText")
+        self.lbl_status_right = QLabel(f"KaioScale v{APP_VERSION}  •  UIM Formula 125 Hydro GP")
+        self.lbl_status_right.setObjectName("MutedText")
+        sbl.addWidget(self.status_dot, 0, Qt.AlignVCenter)
+        sbl.addWidget(self.lbl_status_msg, 1, Qt.AlignVCenter)
+        sbl.addWidget(self.lbl_status_right, 0, Qt.AlignVCenter)
+        root.addWidget(self.glass_status_bar)
+
+        self._status_proxy = _GlassStatusBarProxy(self.lbl_status_msg)
         self.statusBar().showMessage("KaioScale pronto.")
+
+    def statusBar(self):  # type: ignore[override]
+        if hasattr(self, "_status_proxy"):
+            return self._status_proxy
+        return super().statusBar()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._ensure_win32_frame_styles()
+        apply_window_backdrop(self, is_dark=get_theme_manager().palette.is_dark, transient=False)
+        if not _is_headless() and not self._desktop_lum_timer.isActive():
+            self._desktop_lum_timer.start()
+            QTimer.singleShot(150, self._poll_desktop_luminance)
+
+    def _on_glass_settings_changed(self):
+        apply_window_backdrop(self, is_dark=get_theme_manager().palette.is_dark, transient=False)
+        self.update()
 
     def _wire_signals(self):
         self.tabs.currentChanged.connect(self._on_tab_changed)
@@ -577,14 +633,17 @@ class KaioScaleMainWindow(QMainWindow):
             win_info = detect_windows_openfoam()
             wsl_info = detect_wsl_openfoam()
             if win_info.get("available"):
-                self.btn_env_top.setText("● OpenFOAM Win")
-                self.btn_env_top.setStyleSheet(f"border-color: {pal.success}; color: {pal.success};")
+                self.btn_env_top.setText("● CFD Win")
+                self.btn_env_top.setToolTip("OpenFOAM v2412 Windows Nativo attivo e pronto.")
+                self.btn_env_top.setStyleSheet(f"border-color: {pal.success}; color: {pal.success}; padding: 6px 12px;")
             elif wsl_info.get("available"):
-                self.btn_env_top.setText("● OpenFOAM WSL2")
-                self.btn_env_top.setStyleSheet(f"border-color: {pal.success}; color: {pal.success};")
+                self.btn_env_top.setText("● CFD WSL2")
+                self.btn_env_top.setToolTip("OpenFOAM v2412 WSL2 attivo e pronto.")
+                self.btn_env_top.setStyleSheet(f"border-color: {pal.success}; color: {pal.success}; padding: 6px 12px;")
             else:
-                self.btn_env_top.setText("● Configura CFD")
-                self.btn_env_top.setStyleSheet(f"border-color: {pal.warning}; color: {pal.warning};")
+                self.btn_env_top.setText("● CFD Setup")
+                self.btn_env_top.setToolTip("OpenFOAM non ancora configurato: clicca per configurarlo.")
+                self.btn_env_top.setStyleSheet(f"border-color: {pal.indigo}; color: {pal.indigo}; padding: 6px 12px;")
         except Exception:
             pass
 
@@ -650,19 +709,15 @@ class KaioScaleMainWindow(QMainWindow):
         self.prop_load_completed.emit(False, err)
         if _is_headless():
             return
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Critical)
-        box.setWindowTitle("Errore Caricamento Elica")
-        box.setText(f"Impossibile caricare '{Path(path).name}'.")
-        box.setInformativeText(f"Dettaglio: {err}\n\nLog diagnostico salvato in:\n{log_file}")
-        btn_retry = box.addButton("Riprova", QMessageBox.AcceptRole)
-        btn_log = box.addButton("Apri Cartella Log", QMessageBox.ActionRole)
-        box.addButton("Chiudi", QMessageBox.RejectRole)
-        box.exec()
-        if box.clickedButton() is btn_retry:
+        act = GlassDialog.show_error(
+            self,
+            "Errore Caricamento Elica",
+            f"Impossibile caricare '{Path(path).name}'.",
+            details=f"{err}\n\nLog diagnostico salvato in:\n{log_file}",
+            allow_retry=True,
+        )
+        if act == "retry":
             self._load_prop_path(path, auto_sim=auto_sim)
-        elif box.clickedButton() is btn_log:
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(get_logs_dir())))
 
     def _load_example_prop(self, filename: str, auto_sim: bool = True, sync_override: bool = False):
         ep = get_examples_dir() / filename
@@ -755,9 +810,13 @@ class KaioScaleMainWindow(QMainWindow):
         self.tabs.bottom_bar.sync_active_propeller(pd["name"], pd.get("source_path", ""))
         self.easy_view.sync_propeller(pd)
         badge_src = "CFD Reale" if known_cfd else "Stima"
-        self.lbl_active_pill.setText(
-            f"● {pd['name']} · {pd['metrology']['pitch_chord_07_in']:.2f}\""
-        )
+        pill_txt = f"● {pd['name']} · {pd['metrology']['pitch_chord_07_in']:.2f}\""
+        self.lbl_active_pill.setText(pill_txt)
+        self.lbl_active_pill.ensurePolished()
+        from PySide6.QtGui import QFontMetricsF
+        fm_pill = QFontMetricsF(self.lbl_active_pill.font())
+        need_w = min(220, max(148, int(round(fm_pill.horizontalAdvance(pill_txt) + 28.0))))
+        self.lbl_active_pill.setFixedWidth(need_w)
         self.lbl_active_pill.setToolTip(
             f"{pd['name']} — D {pd['metrology']['D_mm']:.1f} mm • Passo 0.7R {pd['metrology']['pitch_chord_07_in']:.2f}\" ({badge_src})"
         )
@@ -796,6 +855,31 @@ class KaioScaleMainWindow(QMainWindow):
 
         if self._worker and self._worker.isRunning():
             return
+
+        # Pre-flight CFD environment checklist whenever at least one enabled point requires OpenFOAM
+        mesh_q = self._sim_config.get("mesh_quality", "standard")
+        use_cache = bool(self._sim_config.get("use_cfd_cache", True))
+        needs_solver = any(
+            pt.get("enabled", True) and not (use_cache and self._cache.lookup(self._prop_data, pt, mesh_q))
+            for pt in self._matrix
+        )
+        if needs_solver and not _is_headless():
+            req_cores = int(self._sim_config.get("cpu_cores") or detect_default_mpi_cores())
+            pf = CfdPreflightDialog(requested_cores=req_cores, parent=self, auto_accept_on_ready=True)
+            pf.exec()
+            if pf.chosen_action == "open_wizard":
+                self.tab_sim.set_running_state(False, is_cfd=False)
+                self._open_env_wizard()
+                return
+            if pf.chosen_action == "switch_fast":
+                self.tab_sim.set_running_state(False, is_cfd=False)
+                self.tab_sim.set_mode("rapida")
+                self._run_fast_physics(switch_tab=True)
+                return
+            if pf.chosen_action != "proceed":
+                self.tab_sim.set_running_state(False, is_cfd=False)
+                return
+
         self.tab_sim.set_running_state(True, is_cfd=True)
         self._worker = CFDBatchWorker(self._prop_data, self._matrix, self._sim_config, self._cache)
         self._worker.progress_updated.connect(self.tab_sim.update_progress)
@@ -822,7 +906,20 @@ class KaioScaleMainWindow(QMainWindow):
             self._last_cfd_results[k] = v
 
         if info.get("error"):
-            QMessageBox.warning(self, "Errore OpenFOAM", info["error"])
+            self.tab_sim.mark_active_point_error(info["error"], info.get("failed_point_id"))
+            act = GlassDialog.show_error(
+                self,
+                "Errore Simulazione OpenFOAM",
+                info["error"],
+                details=info.get("traceback", ""),
+                allow_retry=True,
+                allow_switch_fast=True,
+            )
+            if act == "retry":
+                QTimer.singleShot(0, lambda: self._start_simulation("completa"))
+            elif act == "switch_fast":
+                self.tab_sim.set_mode("rapida")
+                self._run_fast_physics(switch_tab=True)
             return
         if info.get("paused"):
             self.toasts.show_toast("Simulazione CFD in pausa su disco. Premi Avvia per riprendere.", kind="info", duration_ms=4200)
@@ -946,7 +1043,7 @@ class KaioScaleMainWindow(QMainWindow):
     def _on_compare_3_loaded(self, items: list, err):
         self.tab_cmp.set_loading_state(False)
         if err:
-            QMessageBox.warning(self, "Errore Confronto", str(err))
+            GlassDialog.show_warning(self, "Errore Confronto", "Impossibile caricare le eliche di riferimento.", details=str(err))
             return
         self._merge_comparison_refs(items)
         self.tab_cmp.refresh_comparison(self._comparison_items)
@@ -981,7 +1078,7 @@ class KaioScaleMainWindow(QMainWindow):
     def _on_export_done(self, kind: str, msg: str, err: str):
         self.loading_sheet.hide_loading()
         if err:
-            QMessageBox.critical(self, f"Errore Export {kind}", err)
+            GlassDialog.show_error(self, f"Errore Export {kind}", f"Esportazione {kind} non riuscita.", details=err)
             return
         fname = Path(msg).name
         self.tab_exp.mark_exported(kind, fname)
@@ -1088,7 +1185,6 @@ class KaioScaleMainWindow(QMainWindow):
 
     def _on_update_checked(self, info: dict):
         silent = bool(info.get("silent", False))
-        pal = get_theme_manager().palette
         if info.get("ok") and info.get("update_available"):
             self.btn_upd_top.setText(f"● Aggiorna v{info['remote_version']}")
             self.btn_upd_top.setObjectName("PrimaryBtn")

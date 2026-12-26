@@ -51,11 +51,14 @@ class GlassQuickPopover(QFrame):
         lay.addLayout(hdr)
 
         self.sld_trans, self.lbl_trans = self._add_slider(lay, "Trasparenza", tm.transparency)
-        self.sld_blur, self.lbl_blur = self._add_slider(lay, "Sfocatura", tm.blur_amount)
+        self.sld_desktop_blur, self.lbl_desktop_blur = self._add_slider(lay, "Sfocatura desktop", tm.desktop_blur)
+        self.sld_blur, self.lbl_blur = self.sld_desktop_blur, self.lbl_desktop_blur
+        self.sld_tint, self.lbl_tint = self._add_slider(lay, "Tinta", tm.glass_tint)
         self.sld_fx, self.lbl_fx = self._add_slider(lay, "Intensità effetti", tm.fx_intensity)
 
         self.sld_trans.valueChanged.connect(lambda v: self._on_slider("trans", v))
-        self.sld_blur.valueChanged.connect(lambda v: self._on_slider("blur", v))
+        self.sld_desktop_blur.valueChanged.connect(lambda v: self._on_slider("blur", v))
+        self.sld_tint.valueChanged.connect(lambda v: self._on_slider("tint", v))
         self.sld_fx.valueChanged.connect(lambda v: self._on_slider("fx", v))
 
         q_row = QHBoxLayout()
@@ -75,10 +78,10 @@ class GlassQuickPopover(QFrame):
         q_row.addWidget(self.cmb_qual)
         lay.addLayout(q_row)
 
-        hint = QLabel("Contrasto del testo adattato automaticamente anche al 100%.")
-        hint.setObjectName("MutedText")
-        hint.setWordWrap(True)
-        lay.addWidget(hint)
+        self.lbl_hint = QLabel("A 100% mostra il desktop reale dietro l'app con contrasto adattivo.")
+        self.lbl_hint.setObjectName("MutedText")
+        self.lbl_hint.setWordWrap(True)
+        lay.addWidget(self.lbl_hint)
 
         tm.glass_changed.connect(self.sync_from_manager)
 
@@ -105,8 +108,11 @@ class GlassQuickPopover(QFrame):
             self.lbl_trans.setText(f"{v}%")
             tm.set_transparency(v, persist=True)
         elif kind == "blur":
-            self.lbl_blur.setText(f"{v}%")
-            tm.set_blur_amount(v, persist=True)
+            self.lbl_desktop_blur.setText(f"{v}%")
+            tm.set_desktop_blur(v, persist=True)
+        elif kind == "tint":
+            self.lbl_tint.setText(f"{v}%")
+            tm.set_glass_tint(v, persist=True)
         elif kind == "fx":
             self.lbl_fx.setText(f"{v}%")
             tm.set_fx_intensity(v, persist=True)
@@ -119,7 +125,8 @@ class GlassQuickPopover(QFrame):
         tm = get_theme_manager()
         for sld, lbl, val in (
             (self.sld_trans, self.lbl_trans, tm.transparency),
-            (self.sld_blur, self.lbl_blur, tm.blur_amount),
+            (self.sld_desktop_blur, self.lbl_desktop_blur, tm.desktop_blur),
+            (self.sld_tint, self.lbl_tint, tm.glass_tint),
             (self.sld_fx, self.lbl_fx, tm.fx_intensity),
         ):
             lbl.setText(f"{val}%")
@@ -127,6 +134,10 @@ class GlassQuickPopover(QFrame):
                 sld.blockSignals(True)
                 sld.setValue(val)
                 sld.blockSignals(False)
+        if tm.is_forced_opaque:
+            self.lbl_hint.setText("Vetro opaco attivo: Effetti di trasparenza disattivati o Alto Contrasto attivo in Windows.")
+        else:
+            self.lbl_hint.setText("A 100% mostra il desktop reale dietro l'app con contrasto adattivo.")
         qi = self.cmb_qual.findData(tm.quality)
         if qi >= 0 and self.cmb_qual.currentIndex() != qi:
             self.cmb_qual.blockSignals(True)

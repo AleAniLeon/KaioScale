@@ -343,6 +343,30 @@ class GlassButton(QPushButton):
                 self._ripple_anim.start()
         super().mousePressEvent(event)
 
+    def _content_metrics(self) -> tuple[float, float, float, float]:
+        """Return (h_pad, ic_sz, gap, text_advance) used identically by sizeHint() and paintEvent()."""
+        fm = QFontMetricsF(self.font())
+        raw_txt = self.text().replace("&&", "&")
+        has_icon = not self.icon().isNull()
+        h_ref = max(28.0, float(self.height() or 36.0) - 5.0)
+        ic_sz = 15.0 if raw_txt else min(18.0, h_ref * 0.50)
+        gap = 7.0 if (has_icon and raw_txt) else 0.0
+        h_pad = 9.0 if (self.objectName() == "GhostBtn" and raw_txt) else (12.0 if raw_txt else 4.0)
+        adv = fm.horizontalAdvance(raw_txt) if raw_txt else 0.0
+        return h_pad, ic_sz, gap, adv
+
+    def sizeHint(self) -> QSize:
+        if not self.text():
+            return super().sizeHint()
+        h_pad, ic_sz, gap, adv = self._content_metrics()
+        has_icon = not self.icon().isNull()
+        w = int(math.ceil(2.0 + 2.0 * h_pad + (ic_sz + gap if has_icon else 0.0) + adv + 6.0))
+        h = max(34, QFontMetricsF(self.font()).height() + 16)
+        return QSize(w, h)
+
+    def minimumSizeHint(self) -> QSize:
+        return self.sizeHint()
+
     def mouseReleaseEvent(self, event):
         self._animate_scale(1.0, spring=True)
         super().mouseReleaseEvent(event)
@@ -462,7 +486,7 @@ class GlassButton(QPushButton):
         has_icon = not self.icon().isNull()
         ic_sz = 15.0 if raw_txt else min(18.0, rect.height() * 0.50)
         gap = 7.0 if (has_icon and raw_txt) else 0.0
-        h_pad = 12.0 if raw_txt else 4.0
+        h_pad = 9.0 if (obj == "GhostBtn" and raw_txt) else (12.0 if raw_txt else 4.0)
         avail_txt_w = max(8.0, rect.width() - 2.0 * h_pad - (ic_sz + gap if has_icon else 0.0))
         elided_txt = fm.elidedText(raw_txt, Qt.ElideRight, avail_txt_w) if raw_txt else ""
         if elided_txt != raw_txt and raw_txt and not self.toolTip():
@@ -625,7 +649,7 @@ class PillSegmentedControl(QWidget):
             else:
                 fg = pal.text_secondary
                 ic_col = pal.text_muted
-            h_pad = 10 if self.height() <= 36 else 14
+            h_pad = 7 if self.height() <= 36 else 14
             btn.setStyleSheet(
                 f"QPushButton {{ background: transparent; border: none; border-radius: {(self.height() - 8) // 2}px; "
                 f"padding: 0px {h_pad}px; font-weight: {700 if active else 600}; font-size: 12px; color: {fg}; }}"
@@ -1087,9 +1111,11 @@ class AnimatedKpiTile(FrostedGlassCard):
         icon_name: str = "",
         accent_role: str = "accent",
         radius: int = RADIUS_CARD,
+        reserve_subtext_row: bool = False,
         parent=None,
     ):
         super().__init__(accent=False, radius=radius, elevated=True, parent=parent)
+        self._reserve_subtext_row = bool(reserve_subtext_row)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(16, 14, 16, 14)
         lay.setSpacing(6)
@@ -1104,17 +1130,25 @@ class AnimatedKpiTile(FrostedGlassCard):
         self.lbl_title.setObjectName("KpiLabel")
         self.lbl_title.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self.lbl_title.setToolTip(label)
+        if self._reserve_subtext_row:
+            self.lbl_title.setFixedHeight(18)
         hdr.addWidget(self.lbl_title, 1)
         lay.addLayout(hdr)
 
         self.lbl_value = QLabel("—")
         self.lbl_value.setObjectName("KpiValue")
         self.lbl_value.setFont(make_tabular_font(19, QFont.Bold))
+        if self._reserve_subtext_row:
+            self.lbl_value.setFixedHeight(22)
         lay.addWidget(self.lbl_value)
 
         self.lbl_sub = QLabel("")
         self.lbl_sub.setObjectName("MutedText")
-        self.lbl_sub.hide()
+        if self._reserve_subtext_row:
+            self.lbl_sub.setFixedHeight(15)
+            self.lbl_sub.show()
+        else:
+            self.lbl_sub.hide()
         lay.addWidget(self.lbl_sub)
 
         self._current_num = 0.0
@@ -1135,7 +1169,10 @@ class AnimatedKpiTile(FrostedGlassCard):
 
     def set_subtext(self, text: str):
         self.lbl_sub.setText(text)
-        self.lbl_sub.setVisible(bool(text))
+        if self._reserve_subtext_row:
+            self.lbl_sub.show()
+        else:
+            self.lbl_sub.setVisible(bool(text))
 
     def set_value_animated(
         self,
@@ -1558,3 +1595,189 @@ def stagger_reveal(widgets: list[QWidget], step_ms: int = DUR_STAGGER_MS) -> Non
             anim.start()
 
         QTimer.singleShot(idx * step_ms, _start)
+
+
+class AnimatedStatusGlyph(QWidget):
+    """
+    60 FPS Vector Animated Status Icon for CFD Operating Points (A..E) & Pipeline Steps.
+    States: 'queued', 'running', 'done', 'cache', 'estimate', 'error'.
+    Geometrically centered around (w/2, h/2) within <= 0.2 px across 100/125/150/200% DPI.
+    """
+
+    def __init__(self, size: int = 18, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(size, size)
+        self._status = "queued"
+        self._angle = 0.0
+        self._draw_t = 1.0
+
+        self._spin_timer = QTimer(self)
+        self._spin_timer.setInterval(28)
+        self._spin_timer.timeout.connect(self._tick_spin)
+
+        self._draw_anim = QVariantAnimation(self)
+        self._draw_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._draw_anim.valueChanged.connect(self._on_draw_t)
+
+        get_theme_manager().theme_changed.connect(self._on_theme_changed)
+
+    def _on_theme_changed(self, _p=None):
+        self.update()
+
+    def status(self) -> str:
+        return self._status
+
+    def _tick_spin(self):
+        if not self.isVisible():
+            return
+        self._angle = (self._angle + 12.0) % 360.0
+        self.update()
+
+    def _on_draw_t(self, v):
+        self._draw_t = float(v)
+        self.update()
+
+    def hideEvent(self, event):
+        self._spin_timer.stop()
+        super().hideEvent(event)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._status == "running" and get_theme_manager().duration(100) > 0:
+            self._spin_timer.start()
+
+    def set_status(self, status: str):
+        prev = self._status
+        self._status = str(status or "queued")
+        tm = get_theme_manager()
+        if self._status == "running" and tm.duration(100) > 0:
+            if not self._spin_timer.isActive():
+                self._spin_timer.start()
+        else:
+            self._spin_timer.stop()
+
+        if self._status in ("done", "cache", "error") and prev != self._status and tm.duration(220) > 0:
+            self._draw_anim.stop()
+            self._draw_anim.setDuration(tm.duration(240))
+            self._draw_anim.setStartValue(0.15)
+            self._draw_anim.setEndValue(1.0)
+            self._draw_anim.start()
+        else:
+            self._draw_t = 1.0
+        self.update()
+
+    def paintEvent(self, event):
+        pal = get_theme_manager().palette
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        cx = self.width() * 0.5
+        cy = self.height() * 0.5
+        r = min(cx, cy) - 2.0
+        ring_rect = QRectF(cx - r, cy - r, r * 2.0, r * 2.0)
+
+        st = self._status
+        if st == "running":
+            col = parse_color(pal.accent)
+            track = QColor(col.red(), col.green(), col.blue(), 46)
+            p.setPen(QPen(track, 1.8))
+            p.setBrush(Qt.NoBrush)
+            p.drawEllipse(ring_rect)
+            p.setPen(QPen(col, 2.0, Qt.SolidLine, Qt.RoundCap))
+            p.drawArc(ring_rect, int((90.0 - self._angle) * 16), -120 * 16)
+            p.setPen(Qt.NoPen)
+            p.setBrush(col)
+            p.drawEllipse(QPointF(cx, cy), r * 0.24, r * 0.24)
+        elif st in ("done", "cache"):
+            col = parse_color(pal.success)
+            fill = QColor(col.red(), col.green(), col.blue(), 34)
+            p.setPen(QPen(col, 1.6))
+            p.setBrush(fill)
+            p.drawEllipse(ring_rect)
+            # Symmetric checkmark centered optically inside ring_rect
+            t = max(0.0, min(1.0, self._draw_t))
+            p0 = QPointF(cx - r * 0.40, cy + r * 0.02)
+            p1 = QPointF(cx - r * 0.10, cy + r * 0.30)
+            p2 = QPointF(cx + r * 0.42, cy - r * 0.28)
+            p.setPen(QPen(col, 1.85, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            if t <= 0.45:
+                k = t / 0.45
+                p.drawLine(p0, QPointF(p0.x() + (p1.x() - p0.x()) * k, p0.y() + (p1.y() - p0.y()) * k))
+            else:
+                p.drawLine(p0, p1)
+                k = (t - 0.45) / 0.55
+                p.drawLine(p1, QPointF(p1.x() + (p2.x() - p1.x()) * k, p1.y() + (p2.y() - p1.y()) * k))
+        elif st == "estimate":
+            col = parse_color(pal.indigo)
+            fill = QColor(col.red(), col.green(), col.blue(), 30)
+            p.setPen(QPen(col, 1.5))
+            p.setBrush(fill)
+            p.drawEllipse(ring_rect)
+            # Centered vector diamond core
+            d = r * 0.42
+            path = QPainterPath()
+            path.moveTo(cx, cy - d)
+            path.lineTo(cx + d, cy)
+            path.lineTo(cx, cy + d)
+            path.lineTo(cx - d, cy)
+            path.closeSubpath()
+            p.setPen(Qt.NoPen)
+            p.setBrush(col)
+            p.drawPath(path)
+        elif st == "error":
+            col = parse_color(pal.error)
+            fill = QColor(col.red(), col.green(), col.blue(), 34)
+            p.setPen(QPen(col, 1.6))
+            p.setBrush(fill)
+            p.drawEllipse(ring_rect)
+            d = r * 0.34 * max(0.2, self._draw_t)
+            p.setPen(QPen(col, 1.85, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(QPointF(cx - d, cy - d), QPointF(cx + d, cy + d))
+            p.drawLine(QPointF(cx + d, cy - d), QPointF(cx - d, cy + d))
+        else:
+            # 'queued': concentric hairline ring + subtle centered waiting dot (never an empty circle!)
+            col = parse_color(pal.text_muted)
+            fill = QColor(col.red(), col.green(), col.blue(), 22)
+            p.setPen(QPen(col, 1.4, Qt.SolidLine))
+            p.setBrush(fill)
+            p.drawEllipse(ring_rect)
+            p.setPen(Qt.NoPen)
+            p.setBrush(col)
+            p.drawEllipse(QPointF(cx, cy), r * 0.26, r * 0.26)
+        p.end()
+
+
+class StatusDotWidget(QWidget):
+    """Crisp device-pixel centered status indicator dot for the integrated frosted status bar."""
+
+    def __init__(self, size: int = 12, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(size, size)
+        self._role = "success"
+        get_theme_manager().theme_changed.connect(self._on_theme_changed)
+
+    def _on_theme_changed(self, _p=None):
+        self.update()
+
+    def set_role(self, role: str):
+        self._role = role
+        self.update()
+
+    def paintEvent(self, event):
+        pal = get_theme_manager().palette
+        role_map = {
+            "success": pal.success,
+            "accent": pal.accent,
+            "indigo": pal.indigo,
+            "warning": pal.warning,
+            "error": pal.error,
+        }
+        col = parse_color(role_map.get(self._role, pal.success))
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        cx, cy = self.width() * 0.5, self.height() * 0.5
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(col.red(), col.green(), col.blue(), 58))
+        p.drawEllipse(QPointF(cx, cy), 5.2, 5.2)
+        p.setBrush(col)
+        p.drawEllipse(QPointF(cx, cy), 3.1, 3.1)
+        p.end()

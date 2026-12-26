@@ -18,7 +18,7 @@ import pyqtgraph as pg
 
 from PySide6.QtCore import Qt, QTimer, QEasingCurve, QVariantAnimation
 from PySide6.QtGui import QColor, QFont, QBrush
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGraphicsView
 
 from src.ui.design_tokens import (
     get_theme_manager,
@@ -31,6 +31,21 @@ from src.ui.design_tokens import (
 pg.setConfigOptions(antialias=True, useOpenGL=False)
 
 
+def _decimate_display_xy(xs: np.ndarray, ys: np.ndarray, max_pts: int = 220) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Display-only polyline decimation for 60 FPS pyqtgraph rendering (NEVER mutates saved results!).
+    Preserves exact endpoints and global min/max extrema so peaks and valleys remain 100% accurate.
+    """
+    n = len(xs)
+    if n <= max_pts or max_pts < 16:
+        return xs, ys
+    idx = np.linspace(0, n - 1, max_pts - 2, dtype=np.int64)
+    i_min = int(np.argmin(ys))
+    i_max = int(np.argmax(ys))
+    keep = np.unique(np.concatenate([idx, np.array([0, i_min, i_max, n - 1], dtype=np.int64)]))
+    return xs[keep], ys[keep]
+
+
 def _area_brush(hex_col: str, alpha_top: int = 44) -> QBrush:
     c = parse_color(hex_col)
     return QBrush(QColor(c.red(), c.green(), c.blue(), alpha_top))
@@ -38,8 +53,19 @@ def _area_brush(hex_col: str, alpha_top: int = 44) -> QBrush:
 
 def _style_plot_widget(pw: pg.PlotWidget, title: str, xlabel: str = "", ylabel: str = ""):
     pal = get_theme_manager().palette
+    pw.setAttribute(Qt.WA_TranslucentBackground, True)
+    pw.setAutoFillBackground(False)
     pw.setBackground(None)
     pw.setStyleSheet("background: transparent; border: none;")
+    pw.setOptimizationFlags(
+        QGraphicsView.DontSavePainterState | QGraphicsView.DontAdjustForAntialiasing
+    )
+    pw.setViewportUpdateMode(QGraphicsView.MinimalViewportUpdate)
+    vp = pw.viewport()
+    if vp is not None:
+        vp.setAttribute(Qt.WA_TranslucentBackground, True)
+        vp.setAutoFillBackground(False)
+        vp.setStyleSheet("background: transparent; border: none;")
     pw.showGrid(x=True, y=True, alpha=0.14 if not pal.is_dark else 0.18)
     pi = pw.getPlotItem()
     pi.setMenuEnabled(False)
@@ -199,6 +225,13 @@ class DarkChartWidget(QWidget):
                 w.deleteLater()
 
     def _animate_draw_in(self, curve_data_pairs: list, duration_ms: int = DUR_CHART_DRAW_MS):
+        decimated_pairs = []
+        for item, xs, ys in curve_data_pairs:
+            if hasattr(item, "setClipToView"):
+                item.setClipToView(True)
+            dxs, dys = _decimate_display_xy(np.asarray(xs, dtype=np.float64), np.asarray(ys, dtype=np.float64))
+            decimated_pairs.append((item, dxs, dys))
+        curve_data_pairs = decimated_pairs
         dur = get_theme_manager().duration(duration_ms)
         if dur <= 0:
             for item, xs, ys in curve_data_pairs:
@@ -513,7 +546,7 @@ class DarkChartWidget(QWidget):
 
         pw = pg.PlotWidget()
         self._row.addWidget(pw, 1)
-        _style_plot_widget(pw, "Convergenza interFoam (Scala Log₁₀)", "Aggiornamento", "log₁₀(Residuo)")
+        _style_plot_widget(pw, "", "Aggiornamento", "log₁₀(Residuo)")
 
         if not res_history:
             msg = placeholder_msg or "In attesa di dati OpenFOAM live…\nAvvia Modalità COMPLETA per visualizzare la convergenza in tempo reale."
@@ -525,7 +558,7 @@ class DarkChartWidget(QWidget):
             pw.addItem(txt)
             return
 
-        pw.addLegend(offset=(8, 8), labelTextColor=pal.text_secondary)
+        pw.addLegend(offset=(-12, 8), labelTextColor=pal.text_secondary)
         xs_all = [r.get("step", i + 1) for i, r in enumerate(res_history)]
         series_defs = [
             ("Ux", pal.chart_series[0]),
@@ -570,7 +603,7 @@ class DarkChartWidget(QWidget):
             pw1.addItem(lbl)
             return
 
-        pw1.addLegend(offset=(8, 8), labelTextColor=pal.text_secondary)
+        pw1.addLegend(offset=(-12, 8), labelTextColor=pal.text_secondary)
         pw2.addLegend(offset=(8, 8), labelTextColor=pal.text_secondary)
         pw2.addItem(pg.InfiniteLine(pos=120.0, angle=0, pen=pg.mkPen(pal.text_muted, width=1.0, style=Qt.DotLine)))
 
@@ -587,10 +620,12 @@ class DarkChartWidget(QWidget):
             nm = item.get("name", f"Prop {i+1}")
 
             if lap.get("s") and lap.get("v_kmh"):
-                sx = np.asarray(lap["s"], dtype=np.float64)
-                vy = np.asarray(lap["v_kmh"], dtype=np.float64)
+                sx_full = np.asarray(lap["s"], dtype=np.float64)
+                vy_full = np.asarray(lap["v_kmh"], dtype=np.float64)
+                sx, vy = _decimate_display_xy(sx_full, vy_full)
                 curve1 = pw1.plot([], [], pen=pg.mkPen(col, width=2.6), name=f"{nm} ({lap.get('lap_time_s')} s)")
-                c1_meta.append((nm, sx, vy, col))
+                curve1.setClipToView(True)
+                c1_meta.append((nm, sx_full, vy_full, col))
                 new_cmp_map[f"lap:{nm}"] = (sx, vy)
                 if f"lap:{nm}" in self._prev_cmp_map and len(self._prev_cmp_map[f"lap:{nm}"][1]) == len(vy):
                     morph_targets.append((curve1, sx, self._prev_cmp_map[f"lap:{nm}"][1], vy))
@@ -598,10 +633,12 @@ class DarkChartWidget(QWidget):
                     draw_targets.append((curve1, sx, vy))
 
             if pl.get("t") and pl.get("v_kmh"):
-                tx = np.asarray(pl["t"], dtype=np.float64)
-                vy2 = np.asarray(pl["v_kmh"], dtype=np.float64)
+                tx_full = np.asarray(pl["t"], dtype=np.float64)
+                vy2_full = np.asarray(pl["v_kmh"], dtype=np.float64)
+                tx, vy2 = _decimate_display_xy(tx_full, vy2_full)
                 curve2 = pw2.plot([], [], pen=pg.mkPen(col, width=2.6), name=f"{nm} ({pl.get('t_0_120_s') or '—'} s)")
-                c2_meta.append((nm, tx, vy2, col))
+                curve2.setClipToView(True)
+                c2_meta.append((nm, tx_full, vy2_full, col))
                 new_cmp_map[f"pull:{nm}"] = (tx, vy2)
                 if f"pull:{nm}" in self._prev_cmp_map and len(self._prev_cmp_map[f"pull:{nm}"][1]) == len(vy2):
                     morph_targets.append((curve2, tx, self._prev_cmp_map[f"pull:{nm}"][1], vy2))
@@ -609,8 +646,13 @@ class DarkChartWidget(QWidget):
                     draw_targets.append((curve2, tx, vy2))
 
         self._prev_cmp_map = new_cmp_map
+        if c1_meta:
+            all_v = [float(np.max(m[2])) for m in c1_meta if len(m[2]) > 0]
+            all_vmin = [float(np.min(m[2])) for m in c1_meta if len(m[2]) > 0]
+            if all_v and all_vmin:
+                pw1.setYRange(max(40.0, min(all_vmin) - 6.0), max(all_v) + 18.0, padding=0.02)
         pw2.setXRange(0, 22, padding=0.02)
-        pw2.setYRange(0, 145, padding=0.04)
+        pw2.setYRange(0, 148, padding=0.04)
         _attach_crosshair(pw1, "m", "km/h", c1_meta)
         _attach_crosshair(pw2, "s", "km/h", c2_meta)
 

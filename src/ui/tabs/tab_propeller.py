@@ -120,22 +120,22 @@ class TabPropeller(QWidget):
         # =====================================================================
         # RIGHT: Frosted Load Card + Animated Geometry Bento Mini-Cards + Radial Table
         # =====================================================================
-        right_scroll = AutoFadeScrollArea()
-        right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.right_scroll = AutoFadeScrollArea()
+        self.right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         right_w = QWidget()
         right = QVBoxLayout(right_w)
-        right.setSpacing(12)
-        right.setContentsMargins(2, 0, 8, 4)
+        right.setSpacing(8)
+        right.setContentsMargins(2, 0, 12, 8)
 
         # Card 1: Load & Quick Actions
         load_card = FrostedGlassCard(radius=RADIUS_CARD, elevated=True)
         lc = QVBoxLayout(load_card)
-        lc.setContentsMargins(16, 16, 16, 16)
-        lc.setSpacing(8)
+        lc.setContentsMargins(14, 10, 14, 10)
+        lc.setSpacing(6)
 
         l_hdr = QHBoxLayout()
         l_hdr.setSpacing(10)
-        l_hdr.addWidget(IconBadge("propeller", accent_role="accent", size=34))
+        l_hdr.addWidget(IconBadge("propeller", accent_role="accent", size=30))
         t_lbl = QLabel("Elica Attiva & Caricamento")
         t_lbl.setObjectName("SectionTitle")
         l_hdr.addWidget(t_lbl)
@@ -147,7 +147,7 @@ class TabPropeller(QWidget):
         self.lbl_loaded.setObjectName("MutedText")
         lc.addWidget(self.lbl_loaded)
 
-        self.skeleton_load = SkeletonBar(height=16, radius=8)
+        self.skeleton_load = SkeletonBar(height=14, radius=7)
         self.skeleton_load.hide()
         lc.addWidget(self.skeleton_load)
 
@@ -177,7 +177,7 @@ class TabPropeller(QWidget):
             ("B-004-2", "B-004-2.stp"),
         ):
             b = GlassButton(label)
-            b.setStyleSheet("padding: 6px 10px; font-size: 12px;")
+            b.setStyleSheet("padding: 5px 10px; font-size: 12px;")
             b.clicked.connect(lambda _chk=False, fn=fname: self.load_example_requested.emit(fn))
             ex_row.addWidget(b, 1)
         lc.addLayout(ex_row)
@@ -186,12 +186,12 @@ class TabPropeller(QWidget):
         # Card 2: Geometry Mini-Cards Bento Grid (concentric inner radius = 24 - 8 = 16)
         geo_wrap = FrostedGlassCard(radius=RADIUS_CARD, elevated=True)
         gl = QVBoxLayout(geo_wrap)
-        gl.setContentsMargins(16, 16, 16, 16)
-        gl.setSpacing(8)
+        gl.setContentsMargins(14, 10, 14, 10)
+        gl.setSpacing(6)
 
         g_hdr = QHBoxLayout()
         g_hdr.setSpacing(10)
-        g_hdr.addWidget(IconBadge("ruler", accent_role="cyan", size=34))
+        g_hdr.addWidget(IconBadge("ruler", accent_role="cyan", size=30))
         gt = QLabel("Geometria & Metrologia (0.7R)")
         gt.setObjectName("SectionTitle")
         g_hdr.addWidget(gt)
@@ -199,7 +199,7 @@ class TabPropeller(QWidget):
         gl.addLayout(g_hdr)
 
         kv_grid = QGridLayout()
-        kv_grid.setSpacing(8)
+        kv_grid.setSpacing(6)
         self._kv_tiles: dict[str, AnimatedKpiTile] = {}
         kv_defs = [
             ("diam", "Diametro D", "ruler", "accent", 0, 0, "Diametro esterno complessivo dell'elica in millimetri."),
@@ -207,16 +207,22 @@ class TabPropeller(QWidget):
             ("p_chord", "Passo 0.7R", "propeller", "accent", 1, 0, "Passo geometrico misurato al 70% del raggio: avanzamento teorico per giro in pollici."),
             ("p_exit", "Passo Cup", "bolt", "indigo", 1, 1, "Passo effettivo sul bordo d'uscita (cup): determina il carico e la spinta in allungo."),
             ("p_entry", "Ingresso 0.7R", "sliders", "indigo", 2, 0, "Passo sul bordo d'attacco al 70% del raggio: influisce su penetrazione e accelerazione."),
-            ("rake", "Rake Uscita", "gauge", "warning", 2, 1, "Inclinazione longitudinale delle pale: aiuta a sollevare la prua della barca."),
+            ("rake", "Rake Uscita", "gauge", "indigo", 2, 1, "Inclinazione longitudinale delle pale: aiuta a sollevare la prua della barca."),
             ("t_te", "Spessore TE", "cube", "cyan", 3, 0, "Spessore del bordo d'uscita (Trailing Edge): incide su resistenza e robustezza."),
             ("hub_bore", "Mozzo CFD", "shield", "success", 3, 1, "Foro interno del mozzo (sempre tappato automaticamente per la simulazione CFD)."),
         ]
         inner_r = int(concentric_radius(RADIUS_CARD, 8))
         for k, label, ic, role, rr, cc, tip in kv_defs:
-            tile = AnimatedKpiTile(label, icon_name=ic, accent_role=role, radius=inner_r)
+            tile = AnimatedKpiTile(
+                label,
+                icon_name=ic,
+                accent_role=role,
+                radius=inner_r,
+                reserve_subtext_row=True,
+            )
             tile.setToolTip(tip)
-            tile.layout().setContentsMargins(12, 8, 12, 8)
-            tile.layout().setSpacing(2)
+            tile.layout().setContentsMargins(10, 6, 10, 6)
+            tile.layout().setSpacing(1)
             tile.lbl_value.setStyleSheet("font-size: 15px; font-weight: 700;")
             self._kv_tiles[k] = tile
             kv_grid.addWidget(tile, rr, cc)
@@ -224,10 +230,10 @@ class TabPropeller(QWidget):
         right.addWidget(geo_wrap)
 
         # Card 3: Expandable Radial Pitch & Chord Table
-        sec_card = FrostedGlassCard(radius=RADIUS_CARD, elevated=True)
-        sl = QVBoxLayout(sec_card)
-        sl.setContentsMargins(16, 12, 16, 16)
-        sl.setSpacing(8)
+        self.sec_card = FrostedGlassCard(radius=RADIUS_CARD, elevated=True)
+        sl = QVBoxLayout(self.sec_card)
+        sl.setContentsMargins(14, 8, 14, 10)
+        sl.setSpacing(6)
 
         shdr = QHBoxLayout()
         s_title = QLabel("Distribuzione Radiale (0.30R – 0.90R)")
@@ -243,19 +249,30 @@ class TabPropeller(QWidget):
         sl.addLayout(shdr)
 
         self.tbl_sections = QTableWidget(0, 6)
-        self.tbl_sections.setHorizontalHeaderLabels([
-            "r/R", "Corda (mm)", "Passo Corda", "Ingresso", "Uscita", "TE (mm)"
-        ])
+        sec_headers = [
+            ("r/R", "Frazione radiale rispetto al raggio massimo"),
+            ("Corda", "Lunghezza corda locale della pala (mm)"),
+            ("P. Corda", "Passo geometrico della linea di corda (pollici)"),
+            ("Ingresso", "Passo locale sul bordo d'attacco (pollici)"),
+            ("Uscita", "Passo locale / cup sul bordo d'uscita (pollici)"),
+            ("TE (mm)", "Spessore del bordo d'uscita (mm)"),
+        ]
+        self.tbl_sections.setHorizontalHeaderLabels([h[0] for h in sec_headers])
+        for ci, (_, tip) in enumerate(sec_headers):
+            it_h = self.tbl_sections.horizontalHeaderItem(ci)
+            if it_h:
+                it_h.setToolTip(tip)
         self.tbl_sections.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         style_modern_table(self.tbl_sections, editable=False, row_height=34)
-        self.tbl_sections.setMinimumHeight(210)
+        self.tbl_sections.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.tbl_sections.setMinimumHeight(276)
         self.tbl_sections.setVisible(False)
         sl.addWidget(self.tbl_sections)
-        right.addWidget(sec_card)
-        right.addStretch()
+        right.addWidget(self.sec_card)
+        right.addStretch(1)
 
-        right_scroll.setWidget(right_w)
-        splitter.addWidget(right_scroll)
+        self.right_scroll.setWidget(right_w)
+        splitter.addWidget(self.right_scroll)
         splitter.setSizes([640, 580])
         self._refresh_icons()
 
@@ -271,8 +288,19 @@ class TabPropeller(QWidget):
         self.btn_browse.setEnabled(not loading)
 
     def _toggle_sections_table(self, checked: bool):
+        if checked:
+            nrows = max(7, self.tbl_sections.rowCount())
+            self.tbl_sections.setFixedHeight(38 + nrows * 34 + 8)
         self.tbl_sections.setVisible(checked)
         self.btn_toggle_secs.setText("Nascondi" if checked else "Mostra")
+        if checked:
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(
+                10,
+                lambda: self.right_scroll.verticalScrollBar().setValue(
+                    self.right_scroll.verticalScrollBar().maximum()
+                ),
+            )
 
     def _on_slider_wl(self, val: int):
         self.spn_wl.blockSignals(True)
@@ -300,14 +328,17 @@ class TabPropeller(QWidget):
             self.load_file_requested.emit(fp)
 
     def _update_loaded_header(self, prop_data: dict, has_known_cfd: bool):
+        import html as _html
         pal = get_theme_manager().palette
         m = prop_data.get("metrology", {})
-        nm = prop_data.get("name", "-")
+        nm = _html.escape(str(prop_data.get("name", "-")), quote=True)
+        ext = _html.escape(str(prop_data.get("ext", "")).upper(), quote=True)
+        rot = _html.escape(str(m.get("rotation", "LH")), quote=True)
         cfd_txt = "CFD Reale in Cache" if has_known_cfd else "Nuova Geometria (Stima / Esegui CFD)"
-        col = pal.success if has_known_cfd else pal.warning
+        col = pal.success if has_known_cfd else pal.indigo
         self.lbl_loaded.setText(
             f"<b style='color:{pal.text_primary}; font-size:14px;'>{nm}</b> "
-            f"<span style='color:{pal.text_muted};'>({prop_data.get('ext', '').upper()} • {m.get('ntri', 0):,} tri • {m.get('n_blades', 3)}p {m.get('rotation', 'LH')})</span><br>"
+            f"<span style='color:{pal.text_muted};'>({ext} • {m.get('ntri', 0):,} tri • {m.get('n_blades', 3)}p {rot})</span><br>"
             f"<span style='color:{col}; font-weight:700;'>● {cfd_txt}</span>"
         )
 

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import os
 import sys
-import subprocess
 from pathlib import Path
 
 from PySide6.QtCore import QThread, QTimer, Signal
@@ -20,15 +19,16 @@ from PySide6.QtWidgets import (
     QLabel,
     QTextEdit,
     QProgressBar,
-    QMessageBox,
     QApplication,
 )
 
 from src.cfd.environment import get_system_requirements_status, run_cfd_self_check
 from src.core.config import get_app_root, get_logs_dir
+from src.core.proc_launcher import ManagedProcess
 from src.ui.design_tokens import get_theme_manager
 from src.ui.mica import apply_window_backdrop
 from src.ui.components import GlassCard, AppleButton, ProgressRing
+from src.ui.widgets.glass_dialog import GlassDialog
 
 
 class _SelfCheckWorker(QThread):
@@ -45,7 +45,7 @@ class EnvironmentWizardDialog(QDialog):
         super().__init__(parent)
         self.lang = lang
         self._worker = None
-        self._setup_proc: subprocess.Popen | None = None
+        self._setup_proc: ManagedProcess | None = None
         self._setup_log_pos: int = 0
         self._setup_log_path: Path | None = None
         self._poll_timer = QTimer(self)
@@ -194,7 +194,7 @@ class EnvironmentWizardDialog(QDialog):
             return
         ps_path = self._resolve_script(script_name)
         if not ps_path.exists():
-            QMessageBox.information(self, "Script Setup", f"Script setup non trovato in:\n{ps_path}")
+            GlassDialog.show_info(self, "Script Setup", f"Script setup non trovato in:\n{ps_path}")
             return
 
         self._setup_log_path = self._resolve_setup_log(log_name)
@@ -228,11 +228,13 @@ class EnvironmentWizardDialog(QDialog):
             self.pbar.setRange(0, 0)
             self.ring.set_indeterminate(True)
             self.log_box.append(f"[SETUP] Avvio {script_name}…")
-            self._setup_proc = subprocess.Popen(cmd, creationflags=subprocess.CREATE_NEW_CONSOLE)
+            mp = ManagedProcess(cmd, new_console=True)
+            mp.start()
+            self._setup_proc = mp
             self._poll_timer.start(400)
         except Exception as e:
             self._restore_buttons()
-            QMessageBox.warning(self, "Errore Avvio", str(e))
+            GlassDialog.show_error(self, "Errore Avvio Setup", "Impossibile avviare lo script di configurazione.", details=str(e))
 
     def _restore_buttons(self):
         self.btn_install_win.setEnabled(True)
@@ -256,6 +258,7 @@ class EnvironmentWizardDialog(QDialog):
 
         if self._setup_proc is not None and self._setup_proc.poll() is not None:
             rc = self._setup_proc.returncode
+            self._setup_proc.close()
             self._poll_timer.stop()
             self._setup_proc = None
             self._restore_buttons()

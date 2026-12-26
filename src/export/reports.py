@@ -2,6 +2,7 @@
 CSV, JSON, and Publication-Grade PDF Technical Report Exporter (ReportLab + Matplotlib Agg).
 """
 import csv
+import html
 import json
 import os
 import tempfile
@@ -266,9 +267,11 @@ def export_results_pdf(
         else ("MISTO (OpenFOAM Reale + Stima)" if src_code == "mixed" else "STIMA GEOMETRICA (Surrogato Calibrato)")
     )
 
+    esc_name = html.escape(str(prop_data.get("name", "")), quote=True)
+    esc_hash = html.escape(str(prop_data.get("geom_hash", ""))[:12], quote=True)
     story.append(Paragraph("KaioScale — Report Tecnico Elica UIM Formula 125 Hydro GP", title_st))
     story.append(Paragraph(
-        f"Elica: <b>{prop_data.get('name', '')}</b> &nbsp;|&nbsp; Hash: {prop_data.get('geom_hash', '')[:12]} &nbsp;|&nbsp; "
+        f"Elica: <b>{esc_name}</b> &nbsp;|&nbsp; Hash: {esc_hash} &nbsp;|&nbsp; "
         f"Origine Dati: <b>{src_badge}</b> &nbsp;|&nbsp; Data: {datetime.now().strftime('%d/%m/%Y %H:%M')}",
         sub_st,
     ))
@@ -368,11 +371,13 @@ def export_results_pdf(
 
     # 4. Diagnosis
     diag = sim_results.get("diagnosis_it" if lang == "it" else "diagnosis_en", {})
-    story.append(Paragraph(f"4. Diagnosi Ingegneristica: [{diag.get('status_code', '')}] {diag.get('headline', '')}", sec_st))
+    esc_st = html.escape(str(diag.get("status_code", "")), quote=True)
+    esc_hl = html.escape(str(diag.get("headline", "")), quote=True)
+    story.append(Paragraph(f"4. Diagnosi Ingegneristica: [{esc_st}] {esc_hl}", sec_st))
     for b in diag.get("bullets", []):
-        story.append(Paragraph(f"• {b}", body_st))
+        story.append(Paragraph(f"• {html.escape(str(b), quote=True)}", body_st))
     for r in diag.get("recommendations", []):
-        story.append(Paragraph(f"→ <b>Consiglio setup:</b> {r}", body_st))
+        story.append(Paragraph(f"→ <b>Consiglio setup:</b> {html.escape(str(r), quote=True)}", body_st))
 
     story.append(Spacer(1, 4))
     story.append(Paragraph(

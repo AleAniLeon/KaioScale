@@ -51,6 +51,12 @@ RADIUS_CONTAINER = 36
 RADIUS_MODAL = 28
 RADIUS_PILL = 999
 
+# Frameless window caption & resize geometry tokens
+WIN_RESIZE_BORDER_PX = 7
+WIN_CAPTION_BTN_W = 34
+WIN_CAPTION_BTN_H = 28
+STATUS_BAR_HEIGHT = 32
+
 # ---------------------------------------------------------------------------
 # Motion & 60 FPS Easing Tokens (ms)
 # ---------------------------------------------------------------------------
@@ -702,8 +708,17 @@ def make_tabular_font(size_pt: int = TYPE_BODY, weight: QFont.Weight = QFont.Nor
     return f
 
 
+_OS_POLL_CACHE: dict[str, tuple[float, object]] = {}
+
+
 def detect_windows_theme() -> Literal["dark", "light"]:
-    """Query Windows registry AppsUseLightTheme; defaults gracefully to 'light'."""
+    """Query Windows registry AppsUseLightTheme with 2.0 s TTL cache; defaults gracefully to 'light'."""
+    import time as _t
+    now = _t.monotonic()
+    hit = _OS_POLL_CACHE.get("theme")
+    if hit is not None and (now - hit[0]) < 2.0:
+        return hit[1]  # type: ignore[return-value]
+    res: Literal["dark", "light"] = "light"
     try:
         import winreg
         with winreg.OpenKey(
@@ -711,9 +726,70 @@ def detect_windows_theme() -> Literal["dark", "light"]:
             r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
         ) as key:
             val, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
-            return "light" if int(val) == 1 else "dark"
+            res = "light" if int(val) == 1 else "dark"
     except Exception:
-        return "light"
+        res = "light"
+    _OS_POLL_CACHE["theme"] = (now, res)
+    return res
+
+
+def detect_windows_transparency_enabled() -> bool:
+    """Query Windows Settings > Personalization > Colors > Transparency effects (2.0 s TTL cache)."""
+    if os.name != "nt":
+        return True
+    import time as _t
+    now = _t.monotonic()
+    hit = _OS_POLL_CACHE.get("trans")
+    if hit is not None and (now - hit[0]) < 2.0:
+        return bool(hit[1])
+    res = True
+    try:
+        import winreg
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+        ) as key:
+            val, _ = winreg.QueryValueEx(key, "EnableTransparency")
+            res = int(val) != 0
+    except Exception:
+        res = True
+    _OS_POLL_CACHE["trans"] = (now, res)
+    return res
+
+
+def detect_windows_high_contrast() -> bool:
+    """Query Win32 SystemParametersInfoW(SPI_GETHIGHCONTRAST) with 2.0 s TTL cache."""
+    if os.name != "nt":
+        return False
+    import time as _t
+    now = _t.monotonic()
+    hit = _OS_POLL_CACHE.get("hc")
+    if hit is not None and (now - hit[0]) < 2.0:
+        return bool(hit[1])
+    res = False
+    try:
+        import ctypes
+
+        class HIGHCONTRASTW(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", ctypes.c_uint),
+                ("dwFlags", ctypes.c_uint),
+                ("lpszDefaultScheme", ctypes.c_wchar_p),
+            ]
+
+        user32 = ctypes.windll.user32
+        user32.SystemParametersInfoW.argtypes = [ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint]
+        user32.SystemParametersInfoW.restype = ctypes.c_int
+
+        hc = HIGHCONTRASTW()
+        hc.cbSize = ctypes.sizeof(HIGHCONTRASTW)
+        ok = user32.SystemParametersInfoW(0x0042, hc.cbSize, ctypes.byref(hc), 0)
+        if ok:
+            res = bool(hc.dwFlags & 0x00000001)
+    except Exception:
+        res = False
+    _OS_POLL_CACHE["hc"] = (now, res)
+    return res
 
 
 def _ui_prefs_path() -> Path:
@@ -736,6 +812,8 @@ class ThemeManager(QObject):
 
     DEFAULT_TRANSPARENCY = 36
     DEFAULT_BLUR = 62
+    DEFAULT_DESKTOP_BLUR = 62
+    DEFAULT_GLASS_TINT = 58
     DEFAULT_FX_INTENSITY = 72
     DEFAULT_QUALITY = "auto"
 
@@ -745,12 +823,16 @@ class ThemeManager(QObject):
         self._color_theme: str = "stone_sage"
         self._reduce_motion: bool = False
         self._transparency: int = self.DEFAULT_TRANSPARENCY
-        self._blur_amount: int = self.DEFAULT_BLUR
+        self._blur_amount: int = self.DEFAULT_DESKTOP_BLUR
+        self._glass_tint: int = self.DEFAULT_GLASS_TINT
         self._fx_intensity: int = self.DEFAULT_FX_INTENSITY
         self._quality: str = self.DEFAULT_QUALITY
         self._auto_quality_tier: str = "high"
         self._ui_mode: Literal["easy", "pro"] = "pro"
         self._welcome_shown: bool = False
+        self._os_trans_override: bool | None = None
+        self._os_hc_override: bool | None = None
+        self._sampled_desktop_lum: float | None = None
         self._load_prefs()
 
     def _load_prefs(self):
@@ -764,7 +846,9 @@ class ThemeManager(QObject):
                     self._color_theme = data["color_theme"]
                 self._reduce_motion = bool(data.get("reduce_motion", False))
                 self._transparency = max(0, min(100, int(data.get("transparency", self.DEFAULT_TRANSPARENCY))))
-                self._blur_amount = max(0, min(100, int(data.get("blur_amount", self.DEFAULT_BLUR))))
+                db = data.get("desktop_blur", data.get("blur_amount", self.DEFAULT_DESKTOP_BLUR))
+                self._blur_amount = max(0, min(100, int(db)))
+                self._glass_tint = max(0, min(100, int(data.get("glass_tint", self.DEFAULT_GLASS_TINT))))
                 self._fx_intensity = max(0, min(100, int(data.get("fx_intensity", self.DEFAULT_FX_INTENSITY))))
                 if data.get("quality") in ("auto", "high", "medium", "low"):
                     self._quality = data["quality"]
@@ -784,6 +868,8 @@ class ThemeManager(QObject):
                         "reduce_motion": self._reduce_motion,
                         "transparency": self._transparency,
                         "blur_amount": self._blur_amount,
+                        "desktop_blur": self._blur_amount,
+                        "glass_tint": self._glass_tint,
                         "fx_intensity": self._fx_intensity,
                         "quality": self._quality,
                         "ui_mode": self._ui_mode,
@@ -813,8 +899,42 @@ class ThemeManager(QObject):
         return self._transparency
 
     @property
+    def is_forced_opaque(self) -> bool:
+        trans_on = (
+            self._os_trans_override
+            if self._os_trans_override is not None
+            else detect_windows_transparency_enabled()
+        )
+        hc_on = (
+            self._os_hc_override
+            if self._os_hc_override is not None
+            else detect_windows_high_contrast()
+        )
+        return (not trans_on) or hc_on
+
+    @property
+    def effective_transparency(self) -> int:
+        if self.is_forced_opaque:
+            return 0
+        return self._transparency
+
+    @property
     def blur_amount(self) -> int:
         return self._blur_amount
+
+    @property
+    def desktop_blur(self) -> int:
+        return self._blur_amount
+
+    @property
+    def glass_tint(self) -> int:
+        return self._glass_tint
+
+    @property
+    def sampled_desktop_luminance(self) -> float:
+        if self._sampled_desktop_lum is not None:
+            return self._sampled_desktop_lum
+        return 0.14 if self.palette.is_dark else 0.84
 
     @property
     def fx_intensity(self) -> int:
@@ -883,6 +1003,98 @@ class ThemeManager(QObject):
             self._save_prefs()
         self.glass_changed.emit()
 
+    def set_desktop_blur(self, pct: int, persist: bool = True):
+        self.set_blur_amount(pct, persist=persist)
+
+    def set_glass_tint(self, pct: int, persist: bool = True):
+        val = max(0, min(100, int(pct)))
+        if val == self._glass_tint:
+            return
+        self._glass_tint = val
+        if persist:
+            self._save_prefs()
+        self.glass_changed.emit()
+
+    def set_os_accessibility_override(self, transparency_enabled: bool | None, high_contrast: bool | None):
+        self._os_trans_override = transparency_enabled
+        self._os_hc_override = high_contrast
+        self.glass_changed.emit()
+
+    def set_sampled_desktop_luminance(self, lum: float | None):
+        if lum is None:
+            if self._sampled_desktop_lum is not None:
+                self._sampled_desktop_lum = None
+                self.glass_changed.emit()
+            return
+        clamped = max(0.0, min(1.0, float(lum)))
+        if self._sampled_desktop_lum is None or abs(clamped - self._sampled_desktop_lum) >= 0.05:
+            self._sampled_desktop_lum = clamped
+            self.glass_changed.emit()
+
+    def compute_adaptive_scrim(self, desktop_lum: float | None = None) -> QColor:
+        """
+        Compute subtle readability scrim behind card content based on `effective_transparency`
+        and real sampled desktop luminance (`0..1`).
+        At 100% transparency with neutral desktop, scrim stays minimal (`alpha <= 18`);
+        when a dark theme sits over a bright white desktop (or light theme over black desktop),
+        automatically adds a protective micro-tint so text maintains WCAG AA >= 4.5:1.
+        """
+        pal = self.palette
+        trans_f = self.effective_transparency / 100.0
+        if trans_f <= 0.45:
+            return QColor(0, 0, 0, 0)
+        dlum = self.sampled_desktop_luminance if desktop_lum is None else float(desktop_lum)
+        k = (trans_f - 0.45) / 0.55
+        if pal.is_dark:
+            hostility = max(0.0, dlum - 0.25) / 0.75
+            if hostility <= 0.02:
+                return QColor(14, 18, 23, 0)
+            alpha = int(round((14.0 + 196.0 * hostility) * k))
+            return QColor(14, 18, 23, max(0, min(210, alpha)))
+        else:
+            hostility = max(0.0, 0.75 - dlum) / 0.75
+            if hostility <= 0.02:
+                return QColor(248, 247, 243, 0)
+            alpha = int(round((14.0 + 198.0 * hostility) * k))
+            return QColor(248, 247, 243, max(0, min(212, alpha)))
+
+    def resolve_adaptive_text_pair(self, desktop_col: str | QColor | None = None) -> tuple[QColor, QColor]:
+        """
+        Return `(effective_text_fg, effective_composited_bg)` for WCAG verification and dynamic QSS.
+        Automatically flips/boosts foreground contrast if extreme desktop luminance + 100% transparency requires it.
+        """
+        pal = self.palette
+        trans_f = self.effective_transparency / 100.0
+        tint_f = self._glass_tint / 100.0
+        if desktop_col is None:
+            lv = int(round(255.0 * (self.sampled_desktop_luminance ** (1.0 / 2.2))))
+            d_bg = QColor(lv, lv, lv, 255)
+        else:
+            d_bg = parse_color(desktop_col) if isinstance(desktop_col, str) else QColor(desktop_col)
+            d_bg.setAlpha(255)
+
+        dlum = relative_luminance(d_bg)
+        fill = parse_color(pal.glass_fill_top)
+        if trans_f <= 0.36:
+            fk = (0.36 - trans_f) / 0.36
+            fill_a = int(round(fill.alpha() + (246 - fill.alpha()) * fk))
+        else:
+            fk = (trans_f - 0.36) / 0.64
+            fill_a = int(round(fill.alpha() * ((1.0 - fk) ** 1.45) * (0.25 + 0.75 * tint_f)))
+        fill.setAlpha(max(0, min(250, fill_a)))
+
+        eff_bg = blend_over(fill, d_bg)
+        scrim = self.compute_adaptive_scrim(dlum)
+        if scrim.alpha() > 0:
+            eff_bg = blend_over(scrim, eff_bg)
+
+        fg = parse_color(pal.text_primary)
+        if contrast_ratio(fg, eff_bg) < 4.6:
+            dark_cand = QColor("#171A19")
+            light_cand = QColor("#F5F7F6")
+            fg = dark_cand if contrast_ratio(dark_cand, eff_bg) >= contrast_ratio(light_cand, eff_bg) else light_cand
+        return fg, eff_bg
+
     def set_fx_intensity(self, pct: int, persist: bool = True):
         val = max(0, min(100, int(pct)))
         if val == self._fx_intensity:
@@ -910,7 +1122,8 @@ class ThemeManager(QObject):
 
     def reset_glass_defaults(self):
         self._transparency = self.DEFAULT_TRANSPARENCY
-        self._blur_amount = self.DEFAULT_BLUR
+        self._blur_amount = self.DEFAULT_DESKTOP_BLUR
+        self._glass_tint = self.DEFAULT_GLASS_TINT
         self._fx_intensity = self.DEFAULT_FX_INTENSITY
         self._quality = self.DEFAULT_QUALITY
         self._auto_quality_tier = "high"

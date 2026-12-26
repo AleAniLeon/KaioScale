@@ -1,0 +1,395 @@
+{
+  "baseline_version": "2.0.1",
+  "propellers": {
+    "F125_OPT_V2": {
+      "filename": "F125_OPT_V2.step",
+      "geom_hash": "57bea2d797b3f88d",
+      "rapida_surrogate": {
+        "data_source": "estimate",
+        "engine_peak_cv": 59.84,
+        "lap": {
+          "lap_time_s": 38.45,
+          "vmax_kmh": 134.63,
+          "vmax_eq_kmh": 134.63,
+          "vmax_lap_kmh": 132.44,
+          "length_m": 1171.2,
+          "boa1_s": null,
+          "boa2_s": null
+        },
+        "pull_lift": {
+          "t_0_100_s": 9.95,
+          "t_0_120_s": 13.38,
+          "s_0_120_m": 264.3,
+          "t_65_120_s": 8.95,
+          "s_65_120_m": 229.9,
+          "vmax_kmh": 134.63,
+          "rpm_eng_vmax": 14372.0
+        },
+        "pull_nolift": {
+          "t_0_120_s": 18.97,
+          "s_0_120_m": 292.7
+        },
+        "points": {
+          "A_highJ": {
+            "Fz_N": 383.2,
+            "Fx_N": 427.59,
+            "Fy_N": -217.62,
+            "Q_Nm": 44.686,
+            "eta_pct": 32.35
+          },
+          "B_midJ": {
+            "Fz_N": 827.6,
+            "Fx_N": 703.11,
+            "Fy_N": -359.83,
+            "Q_Nm": 54.333,
+            "eta_pct": 50.51
+          },
+          "C_lowJ": {
+            "Fz_N": 1078.81,
+            "Fx_N": 858.86,
+            "Fy_N": -440.22,
+            "Q_Nm": 56.388,
+            "eta_pct": 54.13
+          },
+          "D_turn": {
+            "Fz_N": 1780.25,
+            "Fx_N": 1636.39,
+            "Fy_N": -672.36,
+            "Q_Nm": 86.879,
+            "eta_pct": 60.68
+          },
+          "E_lift45": {
+            "Fz_N": 2194.42,
+            "Fx_N": 1639.82,
+            "Fy_N": -841.85,
+            "Q_Nm": 92.597,
+            "eta_pct": 42.22
+          }
+        }
+      },
+      "completa_cached": {
+        "data_source": "cfd_real",
+        "engine_peak_cv": 59.84,
+        "lap": {
+          "lap_time_s": 38.78,
+          "vmax_kmh": 135.74,
+          "vmax_eq_kmh": 135.74,
+          "vmax_lap_kmh": 132.87,
+          "length_m": 1171.2,
+          "boa1_s": null,
+          "boa2_s": null
+        },
+        "pull_lift": {
+          "t_0_100_s": 9.95,
+          "t_0_120_s": 13.28,
+          "s_0_120_m": 257.5,
+          "t_65_120_s": 8.6,
+          "s_65_120_m": 220.7,
+          "vmax_kmh": 135.74,
+          "rpm_eng_vmax": 14339.0
+        },
+        "pull_nolift": {
+          "t_0_120_s": 17.8,
+          "s_0_120_m": 267.7
+        },
+        "points": {
+          "A_highJ": {
+            "Fz_N": 412.69,
+            "Fx_N": 449.61,
+            "Fy_N": -164.54,
+            "Q_Nm": 45.812,
+            "eta_pct": 33.98
+          },
+          "B_midJ": {
+            "Fz_N": 784.6,
+            "Fx_N": 563.96,
+            "Fy_N": -274.58,
+            "Q_Nm": 51.885,
+            "eta_pct": 50.14
+          },
+          "C_lowJ": {
+            "Fz_N": 1027.47,
+            "Fx_N": 612.55,
+            "Fy_N": -331.87,
+            "Q_Nm": 52.676,
+            "eta_pct": 55.19
+          },
+          "D_turn": {
+            "Fz_N": 1712.32,
+            "Fx_N": 933.72,
+            "Fy_N": -301.02,
+            "Q_Nm": 84.847,
+            "eta_pct": 58.46
+          },
+          "E_lift45": {
+            "Fz_N": 2123.28,
+            "Fx_N": 502.53,
+            "Fy_N": -482.33,
+            "Q_Nm": 92.69,
+            "eta_pct": 40.81
+          }
+        }
+      }
+    },
+    "USA": {
+      "filename": "USA.stp",
+      "geom_hash": "b209b797cf59bec5",
+      "rapida_surrogate": {
+        "data_source": "estimate",
+        "engine_peak_cv": 59.84,
+        "lap": {
+          "lap_time_s": 39.15,
+          "vmax_kmh": 132.86,
+          "vmax_eq_kmh": 132.86,
+          "vmax_lap_kmh": 130.01,
+          "length_m": 1171.2,
+          "boa1_s": null,
+          "boa2_s": null
+        },
+        "pull_lift": {
+          "t_0_100_s": 11.1,
+          "t_0_120_s": 15.0,
+          "s_0_120_m": 299.3,
+          "t_65_120_s": 10.23,
+          "s_65_120_m": 261.5,
+          "vmax_kmh": 132.86,
+          "rpm_eng_vmax": 14328.0
+        },
+        "pull_nolift": {
+          "t_0_120_s": 21.12,
+          "s_0_120_m": 328.1
+        },
+        "points": {
+          "A_highJ": {
+            "Fz_N": 333.14,
+            "Fx_N": 396.55,
+            "Fy_N": -201.6,
+            "Q_Nm": 44.153,
+            "eta_pct": 28.46
+          },
+          "B_midJ": {
+            "Fz_N": 774.11,
+            "Fx_N": 669.95,
+            "Fy_N": -342.71,
+            "Q_Nm": 54.226,
+            "eta_pct": 47.33
+          },
+          "C_lowJ": {
+            "Fz_N": 1027.77,
+            "Fx_N": 827.22,
+            "Fy_N": -423.89,
+            "Q_Nm": 56.607,
+            "eta_pct": 51.37
+          },
+          "D_turn": {
+            "Fz_N": 1673.77,
+            "Fx_N": 1554.09,
+            "Fy_N": -638.38,
+            "Q_Nm": 86.428,
+            "eta_pct": 57.35
+          },
+          "E_lift45": {
+            "Fz_N": 2104.97,
+            "Fx_N": 1583.99,
+            "Fy_N": -813.05,
+            "Q_Nm": 93.247,
+            "eta_pct": 40.22
+          }
+        }
+      },
+      "completa_cached": {
+        "data_source": "cfd_real",
+        "engine_peak_cv": 59.84,
+        "lap": {
+          "lap_time_s": 38.96,
+          "vmax_kmh": 131.28,
+          "vmax_eq_kmh": 131.28,
+          "vmax_lap_kmh": 129.8,
+          "length_m": 1171.2,
+          "boa1_s": null,
+          "boa2_s": null
+        },
+        "pull_lift": {
+          "t_0_100_s": 10.3,
+          "t_0_120_s": 13.93,
+          "s_0_120_m": 270.5,
+          "t_65_120_s": 8.95,
+          "s_65_120_m": 232.0,
+          "vmax_kmh": 131.28,
+          "rpm_eng_vmax": 14328.0
+        },
+        "pull_nolift": {
+          "t_0_120_s": 18.97,
+          "s_0_120_m": 283.5
+        },
+        "points": {
+          "A_highJ": {
+            "Fz_N": 279.44,
+            "Fx_N": 401.85,
+            "Fy_N": -141.3,
+            "Q_Nm": 42.416,
+            "eta_pct": 24.85
+          },
+          "B_midJ": {
+            "Fz_N": 885.27,
+            "Fx_N": 655.28,
+            "Fy_N": -221.57,
+            "Q_Nm": 55.976,
+            "eta_pct": 52.44
+          },
+          "C_lowJ": {
+            "Fz_N": 1053.65,
+            "Fx_N": 662.48,
+            "Fy_N": -252.31,
+            "Q_Nm": 54.084,
+            "eta_pct": 55.12
+          },
+          "D_turn": {
+            "Fz_N": 1687.54,
+            "Fx_N": 977.42,
+            "Fy_N": -251.74,
+            "Q_Nm": 84.329,
+            "eta_pct": 57.97
+          },
+          "E_lift45": {
+            "Fz_N": 1988.61,
+            "Fx_N": 495.12,
+            "Fy_N": -422.22,
+            "Q_Nm": 88.535,
+            "eta_pct": 40.02
+          }
+        }
+      }
+    },
+    "B-004-2": {
+      "filename": "B-004-2.stp",
+      "geom_hash": "024962c0f1c8b2d5",
+      "rapida_surrogate": {
+        "data_source": "estimate",
+        "engine_peak_cv": 59.84,
+        "lap": {
+          "lap_time_s": 39.34,
+          "vmax_kmh": 125.49,
+          "vmax_eq_kmh": 125.49,
+          "vmax_lap_kmh": 124.94,
+          "length_m": 1171.2,
+          "boa1_s": null,
+          "boa2_s": null
+        },
+        "pull_lift": {
+          "t_0_100_s": 8.93,
+          "t_0_120_s": 12.8,
+          "s_0_120_m": 245.0,
+          "t_65_120_s": 7.58,
+          "s_65_120_m": 206.6,
+          "vmax_kmh": 125.49,
+          "rpm_eng_vmax": 14556.0
+        },
+        "pull_nolift": {
+          "t_0_120_s": 20.1,
+          "s_0_120_m": 293.2
+        },
+        "points": {
+          "A_highJ": {
+            "Fz_N": -60.41,
+            "Fx_N": 152.55,
+            "Fy_N": -75.67,
+            "Q_Nm": 28.031,
+            "eta_pct": -8.13
+          },
+          "B_midJ": {
+            "Fz_N": 527.74,
+            "Fx_N": 517.2,
+            "Fy_N": -263.88,
+            "Q_Nm": 41.53,
+            "eta_pct": 42.13
+          },
+          "C_lowJ": {
+            "Fz_N": 811.87,
+            "Fx_N": 693.36,
+            "Fy_N": -354.8,
+            "Q_Nm": 44.641,
+            "eta_pct": 51.46
+          },
+          "D_turn": {
+            "Fz_N": 1300.32,
+            "Fx_N": 1264.61,
+            "Fy_N": -518.85,
+            "Q_Nm": 66.675,
+            "eta_pct": 57.76
+          },
+          "E_lift45": {
+            "Fz_N": 1840.06,
+            "Fx_N": 1421.23,
+            "Fy_N": -729.02,
+            "Q_Nm": 76.397,
+            "eta_pct": 42.91
+          }
+        }
+      },
+      "completa_cached": {
+        "data_source": "cfd_real",
+        "engine_peak_cv": 59.84,
+        "lap": {
+          "lap_time_s": 39.74,
+          "vmax_kmh": 124.22,
+          "vmax_eq_kmh": 124.22,
+          "vmax_lap_kmh": 123.63,
+          "length_m": 1171.2,
+          "boa1_s": null,
+          "boa2_s": null
+        },
+        "pull_lift": {
+          "t_0_100_s": 9.1,
+          "t_0_120_s": 13.5,
+          "s_0_120_m": 265.8,
+          "t_65_120_s": 8.23,
+          "s_65_120_m": 226.0,
+          "vmax_kmh": 124.22,
+          "rpm_eng_vmax": 14430.0
+        },
+        "pull_nolift": {
+          "t_0_120_s": 18.8,
+          "s_0_120_m": 296.2
+        },
+        "points": {
+          "A_highJ": {
+            "Fz_N": -34.98,
+            "Fx_N": 276.76,
+            "Fy_N": -97.12,
+            "Q_Nm": 32.699,
+            "eta_pct": -4.04
+          },
+          "B_midJ": {
+            "Fz_N": 496.69,
+            "Fx_N": 466.48,
+            "Fy_N": -233.34,
+            "Q_Nm": 41.447,
+            "eta_pct": 39.74
+          },
+          "C_lowJ": {
+            "Fz_N": 823.32,
+            "Fx_N": 536.05,
+            "Fy_N": -284.22,
+            "Q_Nm": 44.228,
+            "eta_pct": 52.67
+          },
+          "D_turn": {
+            "Fz_N": 1317.25,
+            "Fx_N": 750.37,
+            "Fy_N": -248.65,
+            "Q_Nm": 69.321,
+            "eta_pct": 55.04
+          },
+          "E_lift45": {
+            "Fz_N": 1794.67,
+            "Fx_N": 395.75,
+            "Fy_N": -355.31,
+            "Q_Nm": 78.539,
+            "eta_pct": 40.71
+          }
+        }
+      }
+    }
+  }
+}

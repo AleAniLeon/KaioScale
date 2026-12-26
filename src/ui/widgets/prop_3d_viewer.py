@@ -32,12 +32,12 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QColor,
+    QImage,
     QPainter,
     QPen,
     QPolygonF,
     QBrush,
     QFont,
-    QLinearGradient,
     QSurfaceFormat,
 )
 from PySide6.QtWidgets import QWidget
@@ -77,6 +77,7 @@ class _NativeWinGL:
     GL_QUADS = 0x0007
     GL_LINE_LOOP = 0x0002
     GL_BLEND = 0x0BE2
+    GL_ONE = 1
     GL_SRC_ALPHA = 0x0302
     GL_ONE_MINUS_SRC_ALPHA = 0x0303
     GL_CULL_FACE = 0x0B44
@@ -156,7 +157,8 @@ class _NativeWinGL:
 
 
 try:
-    from PySide6.QtOpenGLWidgets import QOpenGLWidget
+    from PySide6.QtGui import QOffscreenSurface, QOpenGLContext
+    from PySide6.QtOpenGL import QOpenGLFramebufferObject, QOpenGLFramebufferObjectFormat
     if sys.platform == "win32" and os.environ.get("QT_QPA_PLATFORM") != "offscreen":
         gl = _NativeWinGL()
         _HAS_GL = True
@@ -164,7 +166,10 @@ try:
         gl = None
         _HAS_GL = False
 except Exception:
-    QOpenGLWidget = None  # type: ignore[assignment]
+    QOffscreenSurface = None  # type: ignore[assignment]
+    QOpenGLContext = None  # type: ignore[assignment]
+    QOpenGLFramebufferObject = None  # type: ignore[assignment]
+    QOpenGLFramebufferObjectFormat = None  # type: ignore[assignment]
     gl = None
     _HAS_GL = False
 
@@ -263,7 +268,6 @@ class _PropHudOverlay(QWidget):
 
         # Top-left model badge pill
         if c._prop_label:
-            fm = p.fontMetrics()
             f_title = make_tabular_font(11, QFont.DemiBold)
             p.setFont(f_title)
             tw = p.fontMetrics().horizontalAdvance(c._prop_label) + 26
@@ -564,7 +568,7 @@ class _CameraMixin:
             if hasattr(self, "_dirty_colors"):
                 self._dirty_colors = True
             self._request_redraw()
-        super().leaveEvent(event)
+        QWidget.leaveEvent(self, event)
 
     def _apply_zoom_at(self, factor: float, pos: QPointF):
         old_zoom = self._zoom
@@ -622,30 +626,38 @@ class _CameraMixin:
                 self._request_redraw()
                 ev.accept()
                 return True
-        return super().event(ev)
+        return QWidget.event(self, ev)
 
 
 class _SoftwarePropCanvas(_CameraMixin, QWidget):
-    """Smooth 60fps shaded mesh renderer (fallback when OpenGL unavailable / headless tests)."""
+    """Smooth 60fps shaded mesh renderer with state-keyed premultiplied QImage cache (fallback / headless)."""
 
     file_dropped = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAutoFillBackground(False)
         self.setAcceptDrops(True)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setCursor(Qt.OpenHandCursor)
+        self._mesh_gen = 0
+        self._cached_img: QImage | None = None
+        self._cached_key: tuple | None = None
         self._init_camera_state()
 
     def set_waterline(self, wl_mm: float, show: bool = True):
         self._waterline_mm = float(wl_mm)
         self._show_waterline = bool(show)
+        self._cached_key = None
         self._request_redraw()
 
     def set_mesh(self, tris_mm: np.ndarray | None, label: str = ""):
         self._prop_label = label
         self._hovered_blade = -1
+        self._mesh_gen += 1
+        self._cached_key = None
         if tris_mm is None or len(tris_mm) == 0:
             self._tris = None
             self._centers = None
@@ -666,22 +678,18 @@ class _SoftwarePropCanvas(_CameraMixin, QWidget):
         self._start_intro_motion()
         self._request_redraw()
 
-    def paintEvent(self, event):
+    def _render_software_image(self, w: int, h: int, dpr: float) -> QImage:
         pal = get_theme_manager().palette
-        p = QPainter(self)
+        img = QImage(
+            max(1, int(round(w * dpr))),
+            max(1, int(round(h * dpr))),
+            QImage.Format_ARGB32_Premultiplied,
+        )
+        img.setDevicePixelRatio(dpr)
+        img.fill(Qt.transparent)
+
+        p = QPainter(img)
         p.setRenderHint(QPainter.Antialiasing, True)
-        w, h = self.width(), self.height()
-
-        grad = QLinearGradient(0, 0, 0, h)
-        grad.setColorAt(0.0, parse_color(pal.viewport_bg_top))
-        grad.setColorAt(1.0, parse_color(pal.viewport_bg_bottom))
-        p.setPen(Qt.NoPen)
-        p.setBrush(QBrush(grad))
-        p.drawRoundedRect(QRectF(0.0, 0.0, float(w), float(h)), 22.0, 22.0)
-
-        if self._tris is None or len(self._tris) == 0:
-            p.end()
-            return
 
         rot = self._rot_matrix()
         mpp = self._mm_per_pixel()
@@ -697,7 +705,7 @@ class _SoftwarePropCanvas(_CameraMixin, QWidget):
         verts_rot = tris_d @ rot.T
         nrm_rot = nrm_d @ rot.T
 
-        light1 = np.array([0.42, 0.62, 0.66], dtype=np.float32)
+        light1 = np.array([0.42 + 0.22 * self._light_mx, 0.62 - 0.18 * self._light_my, 0.66], dtype=np.float32)
         light1 /= np.linalg.norm(light1)
         light2 = np.array([-0.60, -0.35, 0.72], dtype=np.float32)
         light2 /= np.linalg.norm(light2)
@@ -728,7 +736,6 @@ class _SoftwarePropCanvas(_CameraMixin, QWidget):
             p.setBrush(QBrush(QColor(wc.red(), wc.green(), wc.blue(), 38)))
             p.drawPolygon(poly_wl)
 
-        p.setOpacity(self._fade_alpha)
         p.setPen(Qt.NoPen)
         wl_y = self._waterline_mm
         hb = self._hovered_blade
@@ -753,44 +760,147 @@ class _SoftwarePropCanvas(_CameraMixin, QWidget):
                 QPointF(float(sx[i, 2]), float(sy[i, 2])),
             ])
         p.end()
+        return img
+
+    def paintEvent(self, event):
+        if self._tris is None or len(self._tris) == 0:
+            return
+        w, h = max(1, self.width()), max(1, self.height())
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        pal = get_theme_manager().palette
+        state_key = (
+            w,
+            h,
+            round(dpr, 2),
+            self._mesh_gen,
+            round(self._yaw_deg, 2),
+            round(self._pitch_deg, 2),
+            round(self._zoom, 4),
+            round(self._pan_x_mm, 2),
+            round(self._pan_y_mm, 2),
+            round(self._waterline_mm, 2),
+            self._show_waterline,
+            self._hovered_blade,
+            round(self._light_mx, 2),
+            round(self._light_my, 2),
+            pal.theme_id,
+            pal.name,
+        )
+        if self._cached_img is None or self._cached_key != state_key:
+            self._cached_img = self._render_software_image(w, h, dpr)
+            self._cached_key = state_key
+        p = QPainter(self)
+        p.setOpacity(self._fade_alpha)
+        p.drawImage(0, 0, self._cached_img)
+        p.end()
 
 
-if _HAS_GL and QOpenGLWidget is not None:
-    class _OpenGLPropCanvas(_CameraMixin, QOpenGLWidget):
+if _HAS_GL and QOpenGLContext is not None and QOpenGLFramebufferObject is not None:
+    class _OpenGLPropCanvas(_CameraMixin, QWidget):
         """
-        Hardware-accelerated GPU OpenGL 3D propeller viewport.
-        PURE OpenGL in paintGL() (ZERO QPainter!) -> rock-solid 60+ fps mouse orbit/pan/zoom,
-        zero shader pollution, zero flicker on resize or tab switch!
+        Hardware-accelerated GPU OpenGL Offscreen-FBO 3D propeller viewport.
+        Why FBO -> Premultiplied QImage instead of direct QOpenGLWidget:
+          - QOpenGLWidget draws before regular
+            QWidgets in a WA_TranslucentBackground window, either hiding FrostedGlassCard underneath
+            or breaking HUD/popover Z-stacking with WA_AlwaysStackOnTop.
+          - Rendering into a 4x MSAA QOpenGLFramebufferObject cleared to `glClearColor(0, 0, 0, 0)`
+            and blitting the resolved premultiplied QImage via QPainter preserves 100% GPU speed
+            (>60 fps, cached when idle), pure alpha=0 transparency over the real desktop, and zero DWM artifacts!
         """
 
         file_dropped = Signal(str)
 
         def __init__(self, parent=None):
             super().__init__(parent)
-            fmt = QSurfaceFormat()
-            fmt.setSamples(4)
-            fmt.setDepthBufferSize(24)
-            fmt.setProfile(QSurfaceFormat.CompatibilityProfile)
-            self.setFormat(fmt)
+            self.setAttribute(Qt.WA_TranslucentBackground, True)
+            self.setAutoFillBackground(False)
             self.setAcceptDrops(True)
             self.setMouseTracking(True)
             self.setFocusPolicy(Qt.StrongFocus)
             self.setCursor(Qt.OpenHandCursor)
+
+            self._gl_ctx: QOpenGLContext | None = None
+            self._gl_surf: QOffscreenSurface | None = None
+            self._gl_failed = False
+            self._msaa_fbo: QOpenGLFramebufferObject | None = None
+            self._resolve_fbo: QOpenGLFramebufferObject | None = None
+            self._fbo_size: tuple[int, int] = (0, 0)
+
+            self._cached_img: QImage | None = None
+            self._cached_key: tuple | None = None
+            self._mesh_gen = 0
+
             self._v_flat: np.ndarray | None = None
             self._n_flat: np.ndarray | None = None
             self._c_flat: np.ndarray | None = None
             self._dirty_colors = True
+            self._sw_fallback: _SoftwarePropCanvas | None = None
             self._init_camera_state()
+            self.destroyed.connect(lambda _obj=None: self.cleanup_gl())
+
+        def _release_fbos(self):
+            self._msaa_fbo = None
+            self._resolve_fbo = None
+            self._fbo_size = (0, 0)
+
+        def cleanup_gl(self):
+            try:
+                if self._gl_ctx is not None and self._gl_surf is not None and self._gl_surf.isValid():
+                    if self._gl_ctx.makeCurrent(self._gl_surf):
+                        self._release_fbos()
+                        self._gl_ctx.doneCurrent()
+                else:
+                    self._release_fbos()
+                if self._gl_surf is not None:
+                    self._gl_surf.destroy()
+                    self._gl_surf = None
+                self._gl_ctx = None
+            except Exception:
+                pass
+
+        def _ensure_gl_context(self) -> bool:
+            if self._gl_failed:
+                return False
+            if self._gl_ctx is not None and self._gl_surf is not None:
+                return True
+            try:
+                fmt = QSurfaceFormat()
+                fmt.setAlphaBufferSize(8)
+                fmt.setDepthBufferSize(24)
+                fmt.setProfile(QSurfaceFormat.CompatibilityProfile)
+
+                ctx = QOpenGLContext()
+                ctx.setFormat(fmt)
+                if not ctx.create():
+                    self._gl_failed = True
+                    return False
+
+                surf = QOffscreenSurface()
+                surf.setFormat(ctx.format())
+                surf.create()
+                if not surf.isValid() or not ctx.makeCurrent(surf):
+                    self._gl_failed = True
+                    return False
+                ctx.doneCurrent()
+                self._gl_ctx = ctx
+                self._gl_surf = surf
+                return True
+            except Exception:
+                self._gl_failed = True
+                return False
 
         def set_waterline(self, wl_mm: float, show: bool = True):
             self._waterline_mm = float(wl_mm)
             self._show_waterline = bool(show)
             self._dirty_colors = True
+            self._cached_key = None
             self._request_redraw()
 
         def set_mesh(self, tris_mm: np.ndarray | None, label: str = ""):
             self._prop_label = label
             self._hovered_blade = -1
+            self._mesh_gen += 1
+            self._cached_key = None
             if tris_mm is None or len(tris_mm) == 0:
                 self._tris = None
                 self._centers = None
@@ -824,7 +934,6 @@ if _HAS_GL and QOpenGLWidget is not None:
             wat = parse_color(pal.cyan)
             n = len(self._centers)
             cols = np.empty((n, 3), dtype=np.float32)
-            # Satin machined stainless/titanium for emerged portion
             cols[:] = (0.79, 0.81, 0.83)
             if self._show_waterline:
                 sub = self._centers[:, 1] <= self._waterline_mm
@@ -860,101 +969,178 @@ if _HAS_GL and QOpenGLWidget is not None:
             gl.glMaterialfv(gl.GL_FRONT_AND_BACK, gl.GL_SPECULAR, [0.58, 0.62, 0.68, 1.0])
             gl.glMaterialf(gl.GL_FRONT_AND_BACK, gl.GL_SHININESS, 52.0)
 
-        def initializeGL(self):
-            # Safe on initial setup AND whenever Qt recreates the GL context (never resets camera/mesh!)
-            self._apply_gl_lighting_state()
+        def _render_fbo_image(self, w_px: int, h_px: int) -> QImage | None:
+            if not self._ensure_gl_context():
+                return None
+            assert self._gl_ctx is not None and self._gl_surf is not None
+            if not self._gl_ctx.makeCurrent(self._gl_surf):
+                return None
+            try:
+                if self._msaa_fbo is None or self._resolve_fbo is None or self._fbo_size != (w_px, h_px):
+                    self._release_fbos()
+                    msaa_fmt = QOpenGLFramebufferObjectFormat()
+                    msaa_fmt.setSamples(4)
+                    msaa_fmt.setAttachment(QOpenGLFramebufferObject.CombinedDepthStencil)
+                    self._msaa_fbo = QOpenGLFramebufferObject(w_px, h_px, msaa_fmt)
 
-        def resizeGL(self, w: int, h: int):
-            dpr = self.devicePixelRatioF()
-            gl.glViewport(0, 0, max(1, int(w * dpr)), max(1, int(h * dpr)))
+                    res_fmt = QOpenGLFramebufferObjectFormat()
+                    res_fmt.setSamples(0)
+                    self._resolve_fbo = QOpenGLFramebufferObject(w_px, h_px, res_fmt)
+                    self._fbo_size = (w_px, h_px)
+                    if not self._msaa_fbo.isValid() or not self._resolve_fbo.isValid():
+                        self._release_fbos()
+                        self._gl_failed = True
+                        return None
 
-        def paintGL(self):
-            pal = get_theme_manager().palette
-            bg = parse_color(pal.viewport_bg_bottom)
-            self._apply_gl_lighting_state()
-            gl.glClearColor(bg.redF(), bg.greenF(), bg.blueF(), 1.0)
-            gl.glClear(gl.GL_COLOR_BUFFER_BIT | gl.GL_DEPTH_BUFFER_BIT)
+                self._msaa_fbo.bind()
+                self._apply_gl_lighting_state()
+                gl.glClearColor(0.0, 0.0, 0.0, 0.0)
+                gl.glClear(gl.GL_COLOR_BUFFER_BIT | gl.GL_DEPTH_BUFFER_BIT)
+                gl.glViewport(0, 0, w_px, h_px)
 
-            w, h = max(1, self.width()), max(1, self.height())
-            dpr = self.devicePixelRatioF()
-            gl.glViewport(0, 0, int(w * dpr), int(h * dpr))
+                if self._dirty_colors or self._c_flat is None:
+                    self._rebuild_vertex_colors()
 
+                aspect = w_px / float(max(1, h_px))
+                span = (self._scale_r * 1.28) / max(0.25, self._zoom)
+
+                gl.glMatrixMode(gl.GL_PROJECTION)
+                gl.glLoadIdentity()
+                if aspect >= 1.0:
+                    gl.glOrtho(-span * aspect, span * aspect, -span, span, -span * 12.0, span * 12.0)
+                else:
+                    gl.glOrtho(-span, span, -span / aspect, span / aspect, -span * 12.0, span * 12.0)
+
+                gl.glMatrixMode(gl.GL_MODELVIEW)
+                gl.glLoadIdentity()
+                lx = 0.45 + 0.35 * self._light_mx
+                ly = 0.72 - 0.25 * self._light_my
+                gl.glLightfv(gl.GL_LIGHT0, gl.GL_POSITION, [lx, ly, 0.82, 0.0])
+                gl.glLightfv(gl.GL_LIGHT1, gl.GL_POSITION, [-0.65 - 0.20 * self._light_mx, -0.35, 0.65, 0.0])
+
+                gl.glTranslatef(self._pan_x_mm, self._pan_y_mm, 0.0)
+                gl.glRotatef(self._pitch_deg, 1.0, 0.0, 0.0)
+                gl.glRotatef(self._yaw_deg, 0.0, 1.0, 0.0)
+
+                if self._v_flat is not None and len(self._v_flat) > 0:
+                    gl.glEnable(gl.GL_LIGHTING)
+                    gl.glEnableClientState(gl.GL_VERTEX_ARRAY)
+                    gl.glEnableClientState(gl.GL_NORMAL_ARRAY)
+                    gl.glEnableClientState(gl.GL_COLOR_ARRAY)
+                    gl.glVertexPointer(3, gl.GL_FLOAT, 0, self._v_flat)
+                    gl.glNormalPointer(gl.GL_FLOAT, 0, self._n_flat)
+                    gl.glColorPointer(3, gl.GL_FLOAT, 0, self._c_flat)
+                    gl.glDrawArrays(gl.GL_TRIANGLES, 0, len(self._v_flat))
+                    gl.glDisableClientState(gl.GL_COLOR_ARRAY)
+                    gl.glDisableClientState(gl.GL_NORMAL_ARRAY)
+                    gl.glDisableClientState(gl.GL_VERTEX_ARRAY)
+
+                if self._show_waterline:
+                    pal = get_theme_manager().palette
+                    wc = parse_color(pal.cyan)
+                    gl.glDisable(gl.GL_LIGHTING)
+                    gl.glEnable(gl.GL_BLEND)
+                    gl.glBlendFunc(gl.GL_ONE, gl.GL_ONE_MINUS_SRC_ALPHA)
+                    gl.glDepthMask(False)
+                    rb = self._scale_r * 1.18
+                    wl = self._waterline_mm
+                    wa = 0.20
+                    gl.glColor4f(wc.redF() * wa, wc.greenF() * wa, wc.blueF() * wa, wa)
+                    gl.glBegin(gl.GL_QUADS)
+                    gl.glVertex3f(-rb, wl, -rb)
+                    gl.glVertex3f(rb, wl, -rb)
+                    gl.glVertex3f(rb, wl, rb)
+                    gl.glVertex3f(-rb, wl, rb)
+                    gl.glEnd()
+                    la = 0.65
+                    gl.glColor4f(wc.redF() * la, wc.greenF() * la, wc.blueF() * la, la)
+                    gl.glLineWidth(1.5)
+                    gl.glBegin(gl.GL_LINE_LOOP)
+                    gl.glVertex3f(-rb, wl, -rb)
+                    gl.glVertex3f(rb, wl, -rb)
+                    gl.glVertex3f(rb, wl, rb)
+                    gl.glVertex3f(-rb, wl, rb)
+                    gl.glEnd()
+                    gl.glDepthMask(True)
+                    gl.glDisable(gl.GL_BLEND)
+
+                self._msaa_fbo.release()
+                QOpenGLFramebufferObject.blitFramebuffer(self._resolve_fbo, self._msaa_fbo)
+                return self._resolve_fbo.toImage()
+            except Exception:
+                self._gl_failed = True
+                return None
+            finally:
+                self._gl_ctx.doneCurrent()
+
+        def paintEvent(self, event):
             if self._v_flat is None or len(self._v_flat) == 0:
                 return
+            dpr = max(1.0, float(self.devicePixelRatioF()))
+            w_px = max(16, int(round(self.width() * dpr)))
+            h_px = max(16, int(round(self.height() * dpr)))
+            pal = get_theme_manager().palette
+            state_key = (
+                w_px,
+                h_px,
+                self._mesh_gen,
+                round(self._yaw_deg, 2),
+                round(self._pitch_deg, 2),
+                round(self._zoom, 4),
+                round(self._pan_x_mm, 2),
+                round(self._pan_y_mm, 2),
+                round(self._waterline_mm, 2),
+                self._show_waterline,
+                self._hovered_blade,
+                round(self._light_mx, 2),
+                round(self._light_my, 2),
+                pal.theme_id,
+                pal.name,
+            )
+            if self._cached_img is None or self._cached_key != state_key:
+                img = self._render_fbo_image(w_px, h_px)
+                if img is not None:
+                    img.setDevicePixelRatio(dpr)
+                    self._cached_img = img
+                    self._cached_key = state_key
 
-            if self._dirty_colors or self._c_flat is None:
-                self._rebuild_vertex_colors()
+            if self._cached_img is not None:
+                p = QPainter(self)
+                p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+                p.setOpacity(self._fade_alpha)
+                p.drawImage(0, 0, self._cached_img)
+                p.end()
+                return
 
-            aspect = w / float(h)
-            span = (self._scale_r * 1.28) / max(0.25, self._zoom)
-
-            gl.glMatrixMode(gl.GL_PROJECTION)
-            gl.glLoadIdentity()
-            if aspect >= 1.0:
-                gl.glOrtho(-span * aspect, span * aspect, -span, span, -span * 12.0, span * 12.0)
-            else:
-                gl.glOrtho(-span, span, -span / aspect, span / aspect, -span * 12.0, span * 12.0)
-
-            gl.glMatrixMode(gl.GL_MODELVIEW)
-            gl.glLoadIdentity()
-            lx = 0.45 + 0.35 * self._light_mx
-            ly = 0.72 - 0.25 * self._light_my
-            gl.glLightfv(gl.GL_LIGHT0, gl.GL_POSITION, [lx, ly, 0.82, 0.0])
-            gl.glLightfv(gl.GL_LIGHT1, gl.GL_POSITION, [-0.65 - 0.20 * self._light_mx, -0.35, 0.65, 0.0])
-
-            # Apply screen-space pan before orbit rotation
-            gl.glTranslatef(self._pan_x_mm, self._pan_y_mm, 0.0)
-            gl.glRotatef(self._pitch_deg, 1.0, 0.0, 0.0)
-            gl.glRotatef(self._yaw_deg, 0.0, 1.0, 0.0)
-
-            gl.glEnable(gl.GL_LIGHTING)
-            gl.glEnableClientState(gl.GL_VERTEX_ARRAY)
-            gl.glEnableClientState(gl.GL_NORMAL_ARRAY)
-            gl.glEnableClientState(gl.GL_COLOR_ARRAY)
-            gl.glVertexPointer(3, gl.GL_FLOAT, 0, self._v_flat)
-            gl.glNormalPointer(gl.GL_FLOAT, 0, self._n_flat)
-            gl.glColorPointer(3, gl.GL_FLOAT, 0, self._c_flat)
-            gl.glDrawArrays(gl.GL_TRIANGLES, 0, len(self._v_flat))
-            gl.glDisableClientState(gl.GL_COLOR_ARRAY)
-            gl.glDisableClientState(gl.GL_NORMAL_ARRAY)
-            gl.glDisableClientState(gl.GL_VERTEX_ARRAY)
-
-            # Semi-transparent azure glass water plane
-            if self._show_waterline:
-                gl.glDisable(gl.GL_LIGHTING)
-                gl.glEnable(gl.GL_BLEND)
-                gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
-                gl.glDepthMask(False)
-                rb = self._scale_r * 1.18
-                wl = self._waterline_mm
-                gl.glColor4f(0.36, 0.74, 0.95, 0.18)
-                gl.glBegin(gl.GL_QUADS)
-                gl.glVertex3f(-rb, wl, -rb)
-                gl.glVertex3f(rb, wl, -rb)
-                gl.glVertex3f(rb, wl, rb)
-                gl.glVertex3f(-rb, wl, rb)
-                gl.glEnd()
-                gl.glColor4f(0.28, 0.68, 0.92, 0.65)
-                gl.glLineWidth(1.5)
-                gl.glBegin(gl.GL_LINE_LOOP)
-                gl.glVertex3f(-rb, wl, -rb)
-                gl.glVertex3f(rb, wl, -rb)
-                gl.glVertex3f(rb, wl, rb)
-                gl.glVertex3f(-rb, wl, rb)
-                gl.glEnd()
-                gl.glDepthMask(True)
-                gl.glDisable(gl.GL_BLEND)
+            if self._sw_fallback is None:
+                self._sw_fallback = _SoftwarePropCanvas()
+            sw = self._sw_fallback
+            if sw._tris is None and self._tris is not None:
+                sw.set_mesh(self._tris, self._prop_label)
+            sw._yaw_deg, sw._pitch_deg, sw._zoom = self._yaw_deg, self._pitch_deg, self._zoom
+            sw._pan_x_mm, sw._pan_y_mm = self._pan_x_mm, self._pan_y_mm
+            sw._waterline_mm, sw._show_waterline = self._waterline_mm, self._show_waterline
+            sw._hovered_blade = self._hovered_blade
+            sw._light_mx, sw._light_my = self._light_mx, self._light_my
+            sw.resize(self.size())
+            sw_img = sw._render_software_image(max(1, self.width()), max(1, self.height()), dpr)
+            p = QPainter(self)
+            p.setOpacity(self._fade_alpha)
+            p.drawImage(0, 0, sw_img)
+            p.end()
 
 
 class Propeller3DWidget(QWidget):
-    """Public 3D Propeller Viewport pairing GPU OpenGL canvas with non-interfering 2D HUD overlay."""
+    """Public 3D Propeller Viewport pairing GPU OpenGL FBO canvas with non-interfering 2D HUD overlay."""
 
     file_dropped = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAutoFillBackground(False)
         self.setMinimumHeight(360)
-        if _HAS_GL and QOpenGLWidget is not None:
+        if _HAS_GL and QOpenGLContext is not None and QOpenGLFramebufferObject is not None:
             self._canvas = _OpenGLPropCanvas(self)
         else:
             self._canvas = _SoftwarePropCanvas(self)

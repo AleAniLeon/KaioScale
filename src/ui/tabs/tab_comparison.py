@@ -159,8 +159,8 @@ class TabComparison(QWidget):
         # Morphing Comparison Curves Card
         chart_card = FrostedGlassCard(radius=24, elevated=True)
         cl = QVBoxLayout(chart_card)
-        cl.setContentsMargins(16, 12, 16, 12)
-        self.cmp_chart = DarkChartWidget(width=10.5, height=3.8)
+        cl.setContentsMargins(16, 10, 16, 10)
+        self.cmp_chart = DarkChartWidget(width=10.5, height=3.2)
         cl.addWidget(self.cmp_chart, 1)
         root.addWidget(chart_card)
 
@@ -193,8 +193,9 @@ class TabComparison(QWidget):
         self.tbl_cmp.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
         self.tbl_cmp.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
         self.tbl_cmp.horizontalHeader().setMinimumSectionSize(56)
-        style_modern_table(self.tbl_cmp, editable=False, row_height=38)
-        self.tbl_cmp.setMinimumHeight(185)
+        style_modern_table(self.tbl_cmp, editable=False, row_height=36)
+        self.tbl_cmp.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.tbl_cmp.setMinimumHeight(156)
         tl.addWidget(self.tbl_cmp)
         root.addWidget(tbl_card)
 

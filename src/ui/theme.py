@@ -25,11 +25,22 @@ def build_stylesheet(t: ThemePalette) -> str:
     fam = load_app_fonts()
     font_stack = f'"{fam}", "Plus Jakarta Sans", "Segoe UI Variable", "Segoe UI", "Arial", sans-serif'
     return f"""
-QMainWindow, QDialog {{
+QMainWindow {{
+    background: transparent;
+    color: {t.text_primary};
+    font-family: {font_stack};
+    font-size: {TYPE_SUBBODY}px;
+}}
+
+QDialog {{
     background-color: {t.bg_canvas};
     color: {t.text_primary};
     font-family: {font_stack};
     font-size: {TYPE_SUBBODY}px;
+}}
+
+QDialog#GlassModal {{
+    background: transparent;
 }}
 
 QWidget {{
@@ -37,7 +48,7 @@ QWidget {{
     font-family: {font_stack};
 }}
 
-QScrollArea, QScrollArea > QWidget, QScrollArea > QWidget > QWidget {{
+QStackedWidget, QSplitter, QScrollArea, QScrollArea > QWidget, QScrollArea > QWidget > QWidget {{
     background: transparent;
     border: none;
 }}

@@ -28,7 +28,7 @@ def build(dist_base: Path | None = None):
         f"--output-dir={dist_dir}",
         "--output-filename=KaioScale.exe",
         "--assume-yes-for-downloads",
-        "--windows-console-mode=attach",
+        "--windows-console-mode=disable",
         "--enable-plugin=pyside6",
         f"--windows-icon-from-ico={ROOT / 'assets' / 'icon.ico'}",
         f"--include-data-dir={ROOT / 'assets'}=assets",

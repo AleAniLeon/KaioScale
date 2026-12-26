@@ -12,15 +12,17 @@ from __future__ import annotations
 
 from PySide6.QtCore import (
     Qt,
+    QEvent,
     QRectF,
     QPoint,
+    QPointF,
     Signal,
     QEasingCurve,
     QVariantAnimation,
     QPropertyAnimation,
     QParallelAnimationGroup,
 )
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPen
 from PySide6.QtWidgets import (
     QWidget,
     QVBoxLayout,
@@ -31,9 +33,109 @@ from PySide6.QtWidgets import (
     QGraphicsOpacityEffect,
 )
 
-from src.ui.design_tokens import get_theme_manager, DUR_VIEW_MS
+from src.ui.design_tokens import (
+    DUR_MICRO_MS,
+    DUR_VIEW_MS,
+    TYPE_CAPTION,
+    get_theme_manager,
+    hairline_width,
+    make_tabular_font,
+    optical_baseline_y,
+    parse_color,
+    snap_hairline_rect,
+)
 from src.ui.glass_engine import GlassInnerContainer, paint_frosted_surface
 from src.ui.components.icons import svg_icon
+
+
+class _AnimatedGlassTooltip(QWidget):
+    """
+    Frosted-glass pill tooltip for FloatingPillSidebar icons with 140 ms OutCubic
+    fade + 6 px horizontal slide-in (respects Reduce Motion, zero mouse interception).
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self._text = ""
+        self._progress = 1.0
+        self._anchor_pos = QPoint(0, 0)
+        self._anim = QVariantAnimation(self)
+        self._anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._anim.valueChanged.connect(self._on_tick)
+        self.hide()
+
+    def text(self) -> str:
+        return self._text
+
+    def _on_tick(self, v):
+        self._progress = float(v)
+        dx = int(round((1.0 - self._progress) * -6.0))
+        self.move(self._anchor_pos.x() + dx, self._anchor_pos.y())
+        self.update()
+
+    def show_for(self, btn: QWidget, text: str):
+        host = btn.window()
+        if host is None:
+            return
+        if self.parentWidget() is not host:
+            self.setParent(host)
+        self._text = text
+        f = make_tabular_font(TYPE_CAPTION - 1, QFont.DemiBold)
+        fm = QFontMetricsF(f)
+        w = int(round(fm.horizontalAdvance(text) + 24.0))
+        h = 30
+        self.setFixedSize(w, h)
+        top_left = btn.mapTo(host, QPoint(btn.width() + 10, (btn.height() - h) // 2))
+        self._anchor_pos = top_left
+        dur = get_theme_manager().duration(DUR_MICRO_MS)
+        self._anim.stop()
+        if dur <= 0:
+            self._progress = 1.0
+            self.move(self._anchor_pos)
+        else:
+            self._progress = 0.0
+            self.move(self._anchor_pos.x() - 6, self._anchor_pos.y())
+            self._anim.setDuration(dur)
+            self._anim.setStartValue(0.0)
+            self._anim.setEndValue(1.0)
+            self._anim.start()
+        self.show()
+        self.raise_()
+        self.update()
+
+    def hide_tooltip(self):
+        self._anim.stop()
+        self.hide()
+
+    def paintEvent(self, event):
+        if not self._text:
+            return
+        pal = get_theme_manager().palette
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setOpacity(max(0.0, min(1.0, self._progress)))
+        rect = QRectF(self.rect()).adjusted(1.0, 1.0, -1.0, -2.0)
+        rad = rect.height() * 0.5
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(18, 22, 34, 42 if not pal.is_dark else 96))
+        p.drawRoundedRect(rect.translated(0.0, 1.5), rad, rad)
+        bg = parse_color(pal.bg_toast)
+        bg.setAlpha(242)
+        p.setBrush(bg)
+        p.setPen(QPen(parse_color(pal.glass_border), hairline_width(dpr)))
+        p.drawRoundedRect(snap_hairline_rect(rect, dpr), rad, rad)
+        f = make_tabular_font(TYPE_CAPTION - 1, QFont.DemiBold)
+        p.setFont(f)
+        fm = QFontMetricsF(f)
+        p.setPen(parse_color(pal.text_primary))
+        tw = fm.horizontalAdvance(self._text)
+        tx = rect.center().x() - tw * 0.5
+        by = optical_baseline_y(rect, fm, self._text)
+        p.drawText(QPointF(tx, by), self._text)
+        p.end()
 
 
 class FloatingPillSidebar(QWidget):
@@ -52,6 +154,7 @@ class FloatingPillSidebar(QWidget):
         self._current = 0
         self._circle_y = 8.0
         self._morph_t = 0.0
+        self._glass_tip = _AnimatedGlassTooltip(self)
 
         self.setFixedWidth(64)
         self._lay = QVBoxLayout(self)
@@ -91,10 +194,12 @@ class FloatingPillSidebar(QWidget):
         btn.setFixedSize(46, 46)
         btn.setCursor(Qt.PointingHandCursor)
         btn.setFocusPolicy(Qt.StrongFocus)
-        btn.setToolTip(f"{label}  (Ctrl+{idx + 1})")
+        btn.setToolTip("")
+        btn.setProperty("glass_tooltip", f"{label}  •  Ctrl+{idx + 1}")
         btn.setAccessibleName(label)
         # Store exact section label for tests & header sync while rendering clean icon-only rail
         btn.setProperty("section_label", label)
+        btn.installEventFilter(self)
         btn.clicked.connect(lambda _c=False, i=idx: self.set_current_index(i))
         self._lay.addWidget(btn, 0, Qt.AlignHCenter)
         self._buttons.append(btn)
@@ -105,6 +210,17 @@ class FloatingPillSidebar(QWidget):
 
     def section_labels(self) -> list[str]:
         return list(self._labels)
+
+    def eventFilter(self, watched, event):
+        if watched in self._buttons:
+            et = event.type()
+            if et == QEvent.Enter:
+                tip_txt = str(watched.property("glass_tooltip") or "")
+                if tip_txt:
+                    self._glass_tip.show_for(watched, tip_txt)
+            elif et in (QEvent.Leave, QEvent.MouseButtonPress, QEvent.Hide):
+                self._glass_tip.hide_tooltip()
+        return super().eventFilter(watched, event)
 
     def refresh_theme(self):
         pal = get_theme_manager().palette

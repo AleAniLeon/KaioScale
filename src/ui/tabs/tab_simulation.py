@@ -33,6 +33,7 @@ from src.ui.components import (
     GlassSwitch,
     PillSegmentedControl,
     ProgressRing,
+    AnimatedStatusGlyph,
     AutoFadeScrollArea,
     svg_icon,
 )
@@ -40,28 +41,36 @@ from src.ui.widgets.charts import DarkChartWidget
 
 
 class _PointChipCard(FrostedGlassCard):
-    """Selectable Frosted Card representing one CFD operating point (A..E) with live status pill."""
+    """Selectable Frosted Card representing one CFD operating point (A..E) with live animated vector status icon."""
 
     toggled_point = Signal(str, bool)
 
     def __init__(self, pt: dict, parent=None):
         super().__init__(radius=22, elevated=True, parent=parent)
         self.pt_id = str(pt["id"])
+        self._code = str(pt.get("code", self.pt_id[:1]))
         self.setMinimumWidth(148)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(14, 12, 14, 12)
-        lay.setSpacing(6)
+        lay.setContentsMargins(14, 10, 14, 10)
+        lay.setSpacing(5)
 
         top = QHBoxLayout()
-        self.chk = QCheckBox(str(pt.get("code", self.pt_id[:1])))
+        top.setSpacing(6)
+        self.chk = QCheckBox(self._code)
         self.chk.setChecked(bool(pt.get("enabled", True)))
-        self.chk.setStyleSheet("font-weight: 700; font-size: 13px;")
-        self.chk.toggled.connect(lambda c: self.toggled_point.emit(self.pt_id, c))
-        self.lbl_status = QLabel("○ In coda")
-        self.lbl_status.setStyleSheet("font-size: 11px; font-weight: 700;")
+        self.chk.setCursor(Qt.PointingHandCursor)
+        self.chk.toggled.connect(self._on_chk_toggled)
         top.addWidget(self.chk)
         top.addStretch()
-        top.addWidget(self.lbl_status)
+
+        st_box = QHBoxLayout()
+        st_box.setSpacing(5)
+        self.status_glyph = AnimatedStatusGlyph(size=18)
+        self.lbl_status = QLabel("In coda")
+        self.lbl_status.setStyleSheet("font-size: 11px; font-weight: 700;")
+        st_box.addWidget(self.status_glyph, 0, Qt.AlignVCenter)
+        st_box.addWidget(self.lbl_status, 0, Qt.AlignVCenter)
+        top.addLayout(st_box)
         lay.addLayout(top)
 
         self.lbl_speed = QLabel(f"{float(pt['speed_kmh']):.0f} km/h")
@@ -75,17 +84,40 @@ class _PointChipCard(FrostedGlassCard):
         self.lbl_meta.setObjectName("MutedText")
         lay.addWidget(self.lbl_meta)
 
+        self._style_code_pill()
+        get_theme_manager().theme_changed.connect(self._on_theme_changed)
+
+    def _on_theme_changed(self, _p=None):
+        self._style_code_pill()
+
+    def _on_chk_toggled(self, checked: bool):
+        self._style_code_pill()
+        self.toggled_point.emit(self.pt_id, checked)
+
+    def _style_code_pill(self):
+        pal = get_theme_manager().palette
+        on = self.chk.isChecked()
+        bg = pal.accent_soft if on else pal.bg_control_disabled
+        fg = pal.accent if on else pal.text_muted
+        bd = pal.accent if on else pal.border_subtle
+        self.chk.setStyleSheet(
+            f"QCheckBox {{ background-color: {bg}; color: {fg}; border: 1px solid {bd}; "
+            f"border-radius: 11px; padding: 2px 9px; font-weight: 700; font-size: 12px; }}"
+            f"QCheckBox::indicator {{ width: 0px; height: 0px; border: none; background: transparent; }}"
+        )
+
     def set_status(self, status: str):
         pal = get_theme_manager().palette
         styles = {
-            "queued": ("○ In coda", pal.text_muted, None),
-            "running": ("◉ In corso", pal.accent, pal.accent),
-            "done": ("✓ Fatto", pal.success, pal.success),
-            "cache": ("✓ CFD Cache", pal.success, pal.success),
-            "estimate": ("◐ Stima", pal.warning, pal.warning),
-            "error": ("✕ Errore", pal.error, pal.error),
+            "queued": ("In coda", pal.text_muted, None),
+            "running": ("In corso", pal.accent, pal.accent),
+            "done": ("Completato", pal.success, pal.success),
+            "cache": ("CFD Cache", pal.success, pal.success),
+            "estimate": ("Stima", pal.indigo, pal.indigo),
+            "error": ("Errore", pal.error, pal.error),
         }
-        txt, col, border = styles.get(status, ("○ In coda", pal.text_muted, None))
+        txt, col, border = styles.get(status, ("In coda", pal.text_muted, None))
+        self.status_glyph.set_status(status)
         self.lbl_status.setText(txt)
         self.lbl_status.setStyleSheet(f"color: {col}; font-size: 11px; font-weight: 700;")
         self.set_accent_border(border)
@@ -165,11 +197,12 @@ class TabSimulation(QWidget):
             "interFoam VOF · kOmegaSST · cyclicAMI · <b>mozzo chiuso</b> (confronto relativo A/B)"
         )
         lbl_note.setObjectName("MutedText")
+        lbl_note.setWordWrap(True)
 
         row2.addWidget(self.btn_start)
         row2.addWidget(self.btn_pause)
         row2.addWidget(self.btn_cancel)
-        row2.addSpacing(10)
+        row2.addSpacing(8)
         row2.addWidget(lbl_note, 1)
         tc.addLayout(row2)
         root.addWidget(top_card)
@@ -185,22 +218,24 @@ class TabSimulation(QWidget):
 
         prog_card = FrostedGlassCard(radius=24, elevated=True)
         pl = QVBoxLayout(prog_card)
-        pl.setContentsMargins(16, 16, 16, 16)
-        pl.setSpacing(8)
+        pl.setContentsMargins(16, 14, 16, 14)
+        pl.setSpacing(10)
 
         ring_hdr = QHBoxLayout()
         ring_hdr.setSpacing(16)
-        self.ring = ProgressRing(size=96, stroke=9.0)
-        ring_hdr.addWidget(self.ring)
+        self.ring = ProgressRing(size=88, stroke=8.5)
+        ring_hdr.addWidget(self.ring, 0, Qt.AlignVCenter)
 
         st_col = QVBoxLayout()
-        st_col.setSpacing(4)
+        st_col.setSpacing(5)
         self.lbl_stage = QLabel("Pronto per la simulazione")
         self.lbl_stage.setObjectName("SectionTitle")
         self.lbl_stage.setWordWrap(True)
         self.lbl_eta = QLabel("Tempo stimato rimanente: —")
         self.lbl_eta.setObjectName("MutedText")
         self.pbar = QProgressBar()
+        self.pbar.setTextVisible(False)
+        self.pbar.setFixedHeight(10)
         self.pbar.setValue(0)
         st_col.addWidget(self.lbl_stage)
         st_col.addWidget(self.lbl_eta)
@@ -210,23 +245,26 @@ class TabSimulation(QWidget):
 
         self.log_tail = QTextEdit()
         self.log_tail.setReadOnly(True)
-        self.log_tail.setMinimumHeight(140)
+        self.log_tail.setMinimumHeight(104)
         self.log_tail.setPlaceholderText("Qui appariranno lo stato dei punti A–E e i log OpenFOAM in tempo reale.")
         pl.addWidget(self.log_tail, 1)
 
         res_card = FrostedGlassCard(radius=24, elevated=True)
         rl = QVBoxLayout(res_card)
-        rl.setContentsMargins(16, 16, 16, 16)
-        rl.setSpacing(8)
+        rl.setContentsMargins(16, 14, 16, 14)
+        rl.setSpacing(6)
         rh = QHBoxLayout()
         rh.setSpacing(10)
         rh.addWidget(IconBadge("chart", accent_role="indigo", size=32))
         rt = QLabel("Residui OpenFOAM Live")
         rt.setObjectName("SectionTitle")
+        r_sub = QLabel("interFoam · log₁₀")
+        r_sub.setObjectName("MutedText")
         rh.addWidget(rt)
         rh.addStretch()
+        rh.addWidget(r_sub)
         rl.addLayout(rh)
-        self.res_chart = DarkChartWidget(width=5.4, height=3.4)
+        self.res_chart = DarkChartWidget(width=5.4, height=3.1)
         self.res_chart.plot_residuals([], self.lang)
         rl.addWidget(self.res_chart, 1)
 
@@ -292,6 +330,11 @@ class TabSimulation(QWidget):
         self.btn_pause.setIcon(svg_icon("pause", pal.text_primary, 14))
         self.btn_cancel.setIcon(svg_icon("stop", pal.error, 14))
         self.btn_env.setIcon(svg_icon("cpu", pal.indigo, 15))
+        log_bg = "rgba(18, 22, 32, 0.36)" if pal.is_dark else "rgba(255, 255, 255, 0.38)"
+        self.log_tail.setStyleSheet(
+            f"QTextEdit {{ background-color: {log_bg}; color: {pal.text_primary}; "
+            f"border: 1px solid {pal.border_subtle}; border-radius: 14px; padding: 8px 12px; font-size: 11.5px; }}"
+        )
 
     def _on_chip_toggled(self, pt_id: str, enabled: bool):
         for r in range(self.tbl_matrix.rowCount()):
@@ -460,6 +503,26 @@ class TabSimulation(QWidget):
         self.btn_cancel.setEnabled(running and is_cfd)
         if not running:
             self.ring.set_indeterminate(False)
+
+    def mark_active_point_error(self, error_msg: str, failed_point_id: str | None = None):
+        """Stop indeterminate ring, mark active/failing point as 'error', and log summary."""
+        self.ring.set_indeterminate(False)
+        target_pid = failed_point_id
+        if not target_pid:
+            for pid, st in self._point_status.items():
+                if st == "running":
+                    target_pid = pid
+                    break
+        if not target_pid and self.tbl_matrix.rowCount() > 0:
+            it0 = self.tbl_matrix.item(0, 1)
+            if it0:
+                target_pid = str(it0.data(Qt.UserRole) or "")
+        if target_pid:
+            self.set_point_status(target_pid, "error")
+        first_line = (error_msg or "Errore worker CFD").splitlines()[0]
+        self.lbl_stage.setText(f"Errore simulazione CFD — {first_line}")
+        self.lbl_eta.setText("Tempo stimato rimanente: interrotto per errore")
+        self.log_tail.append(f"[ERRORE] {error_msg}")
 
     def record_fast_simulation_summary(self, prop_name: str, sim_res: dict):
         self.pbar.setValue(100)
