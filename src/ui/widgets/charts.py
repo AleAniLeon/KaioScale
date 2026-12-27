@@ -60,6 +60,7 @@ def _style_plot_widget(pw: pg.PlotWidget, title: str, xlabel: str = "", ylabel: 
     pw.setOptimizationFlags(
         QGraphicsView.DontSavePainterState | QGraphicsView.DontAdjustForAntialiasing
     )
+    pw.setCacheMode(QGraphicsView.CacheBackground)
     pw.setViewportUpdateMode(QGraphicsView.MinimalViewportUpdate)
     vp = pw.viewport()
     if vp is not None:

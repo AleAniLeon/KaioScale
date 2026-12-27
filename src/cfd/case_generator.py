@@ -638,7 +638,7 @@ runTimeModifiable yes;
 adjustTimeStep  yes;
 maxCo           {q_cfg['max_co']:.2f};
 maxAlphaCo      1.0;
-maxDeltaT       1.0e-5;
+maxDeltaT       1.5e-5;
 
 functions
 {{
@@ -681,11 +681,13 @@ solvers
 {
     "alpha.water.*"
     {
-        nAlphaCorr      2;
-        nAlphaSubCycles 6;
+        nAlphaCorr      1;
+        nAlphaSubCycles 2;
         cAlpha          1;
+        icAlpha         0;
         MULESCorr       yes;
         nLimiterIter    3;
+        alphaApplyPrevCorr yes;
         solver          smoothSolver;
         smoother        symGaussSeidel;
         tolerance       1e-8;
@@ -697,15 +699,28 @@ solvers
         smoother        DICGaussSeidel;
         tolerance       1e-4;
         relTol          0.05;
+        cacheAgglomeration true;
+        nCellsInCoarsestLevel 100;
+        agglomerator    faceAreaPair;
+        mergeLevels     1;
     }
     p_rgh
     {
-        solver          PCG;
-        preconditioner  DIC;
+        solver          GAMG;
+        smoother        DICGaussSeidel;
         tolerance       1e-6;
         relTol          0.02;
+        cacheAgglomeration true;
+        nCellsInCoarsestLevel 100;
+        agglomerator    faceAreaPair;
+        mergeLevels     1;
+        maxIter         60;
     }
-    p_rghFinal { $p_rgh; relTol 0; }
+    p_rghFinal
+    {
+        $p_rgh;
+        relTol          0;
+    }
     "(U|k|omega)"
     {
         solver          smoothSolver;
@@ -718,7 +733,7 @@ solvers
 PIMPLE
 {
     momentumPredictor   yes;
-    nOuterCorrectors    2;
+    nOuterCorrectors    1;
     nCorrectors         2;
     nNonOrthogonalCorrectors 1;
     correctPhi          no;

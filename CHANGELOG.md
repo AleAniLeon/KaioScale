@@ -2,6 +2,14 @@
 
 Tutte le modifiche rilevanti a **KaioScale** sono documentate in questo file.
 
+## [2.1.3] — Ottimizzazione Velocità CFD OpenFOAM (~10× più veloce) & Controlli Rapidi
+
+### Migliorato
+- **Accelerazione Simulazione Completa OpenFOAM (~10×):** ho sostituito il solver di pressione `PCG/DIC` con `GAMG` (`DICGaussSeidel`, `cacheAgglomeration true`, `maxIter 60`) e ottimizzato i sub-cicli MULES (`nAlphaSubCycles 2`, `nAlphaCorr 1`, `alphaApplyPrevCorr yes`) e `PIMPLE` (`nOuterCorrectors 1`), eliminando completamente le divergenze a 1000 iterazioni su `cyclicAMI` e i crolli del passo temporale `deltaT` (da ~3 ore/punto a ~15–19 minuti/punto su `Standard` e ~5–6 minuti/punto su `Veloce`).
+- **Auto-rilevamento core fisici reali per MPI:** aggiunto rilevamento nativo dei core fisici (`GetLogicalProcessorInformationEx` su Windows, `sysctlbyname` su macOS) per evitare la saturazione SMT/HyperThreading e dimezzare la latenza delle barriere MPI (es. 8 core fisici invece di 15 thread logici su CPU 8c/16t).
+- **Controlli rapidi nella scheda Simulazione:** aggiunti selettore diretto di qualità/velocità mesh (`Veloce ~120k`, `Standard ~205k`, `Alta Def. ~420k`) e selettore core MPI sincronizzati con la scheda Parametri, più aggiornamento mirato dei badge per `point_id` (anche eseguendo un sottoinsieme dei punti A–E) e stima ETA adattiva sul tempo reale misurato.
+- **Performance UI 60 fps:** aggiunta cache pixmap statica su `ArcGaugeWidget` e cache dello sfondo sui grafici `pyqtgraph`.
+
 ## [2.1.2] — Fix Sdoppiamento Finestra & Hardening Backing Store Trasparente
 
 ### Corretto

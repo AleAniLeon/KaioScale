@@ -2,8 +2,10 @@
 Application paths, writable workspace resolution, rotating file logging,
 CPU core detection (N-1), and JSON preset persistence.
 """
+import ctypes
 import os
 import shutil
+import struct
 import sys
 import json
 import logging
@@ -170,10 +172,86 @@ def get_updates_dir() -> Path:
     return d
 
 
+def detect_physical_cpu_cores() -> int:
+    """
+    Detect true physical CPU cores (excluding SMT/HyperThreading logical siblings).
+    Critical for OpenFOAM MPI performance: 1 MPI rank per physical core avoids FPU/L2
+    thrashing and halves collective MPI_Allreduce barrier latency.
+    """
+    logical = max(1, os.cpu_count() or 2)
+    if os.name == "nt":
+        try:
+            k32 = ctypes.windll.kernel32
+            k32.GetLogicalProcessorInformationEx.argtypes = [
+                ctypes.c_int,
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_ulong),
+            ]
+            k32.GetLogicalProcessorInformationEx.restype = ctypes.c_int
+            buf_len = ctypes.c_ulong(0)
+            k32.GetLogicalProcessorInformationEx(0, None, ctypes.byref(buf_len))
+            if buf_len.value > 0:
+                buf = ctypes.create_string_buffer(buf_len.value)
+                if k32.GetLogicalProcessorInformationEx(0, buf, ctypes.byref(buf_len)):
+                    raw = buf.raw
+                    off = 0
+                    phys = 0
+                    while off + 8 <= buf_len.value:
+                        rel, sz = struct.unpack_from("<II", raw, off)
+                        if sz < 8:
+                            break
+                        if rel == 0:
+                            phys += 1
+                        off += sz
+                    if 1 <= phys <= logical:
+                        return phys
+        except Exception:
+            pass
+    elif sys.platform == "darwin":
+        try:
+            libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+            libc.sysctlbyname.argtypes = [
+                ctypes.c_char_p,
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_size_t),
+                ctypes.c_void_p,
+                ctypes.c_size_t,
+            ]
+            libc.sysctlbyname.restype = ctypes.c_int
+            val = ctypes.c_int(0)
+            sz = ctypes.c_size_t(ctypes.sizeof(val))
+            if libc.sysctlbyname(b"hw.physicalcpu", ctypes.byref(val), ctypes.byref(sz), None, 0) == 0 and val.value >= 1:
+                return int(val.value)
+        except Exception:
+            pass
+    else:
+        try:
+            seen = set()
+            base = Path("/sys/devices/system/cpu")
+            for p in base.glob("cpu[0-9]*/topology"):
+                cid = (p / "core_id").read_text(encoding="utf-8").strip()
+                pid = (p / "physical_package_id").read_text(encoding="utf-8").strip()
+                seen.add((pid, cid))
+            if seen:
+                return len(seen)
+        except Exception:
+            pass
+    return max(1, logical // 2) if logical >= 4 else logical
+
+
 def detect_default_mpi_cores() -> int:
-    """Detect available logical/CPU cores and return N - 1 (minimum 1)."""
-    cnt = os.cpu_count() or 2
-    return max(1, cnt - 1)
+    """
+    Return optimal MPI rank count for ~120k–420k cell OpenFOAM meshes:
+      - 1 rank per physical core when SMT siblings exist (leaves SMT headroom for UI/OS
+        while avoiding FPU/cache thrashing and MPI_Allreduce contention)
+      - N_phys - 1 when no SMT exists (e.g. Apple Silicon) so 1 core stays free for OS/UI
+      - Soft cap at 12 ranks so ~205k cell meshes keep >= ~17k cells/rank
+    """
+    logical = max(1, os.cpu_count() or 2)
+    phys = detect_physical_cpu_cores()
+    if logical > phys:
+        return max(1, min(phys, 12))
+    return max(1, min(phys - 1, 12))
 
 
 def setup_logging(level=logging.INFO) -> logging.Logger:

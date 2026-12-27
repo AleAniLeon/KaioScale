@@ -118,16 +118,16 @@ STANDARD_CFD_MATRIX = [
 
 MESH_QUALITY_PRESETS = {
     "bozza": {
-        "label_it": "Bozza (~120k celle, veloce)",
-        "label_en": "Draft (~120k cells, fast)",
+        "label_it": "Veloce / Bozza (~120k celle, rapida)",
+        "label_en": "Fast / Draft (~120k cells, fast)",
         "block_nx": 24,
         "block_ny": 12,
         "block_nz": 32,
         "prop_level": (2, 3),
         "feature_level": 2,
         "ami_level": 2,
-        "max_co": 1.5,
-        "est_min_per_point": 3.5,
+        "max_co": 2.0,
+        "est_min_per_point": 6.0,
     },
     "standard": {
         "label_it": "Standard (~205k celle, validata)",
@@ -139,10 +139,10 @@ MESH_QUALITY_PRESETS = {
         "feature_level": 3,
         "ami_level": 2,
         "max_co": 2.0,
-        "est_min_per_point": 8.0,
+        "est_min_per_point": 15.0,
     },
     "fine": {
-        "label_it": "Fine (~420k celle, alta definizione)",
+        "label_it": "Alta Def. / Fine (~420k celle, alta definizione)",
         "label_en": "Fine (~420k cells, high resolution)",
         "block_nx": 40,
         "block_ny": 20,
@@ -151,7 +151,7 @@ MESH_QUALITY_PRESETS = {
         "feature_level": 4,
         "ami_level": 2,
         "max_co": 1.5,
-        "est_min_per_point": 18.0,
+        "est_min_per_point": 32.0,
     },
 }
 

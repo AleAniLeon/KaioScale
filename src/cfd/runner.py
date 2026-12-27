@@ -366,9 +366,10 @@ class CFDBatchWorker(QThread):
         mesh_q = self.sim_config.get("mesh_quality", "standard")
         use_cache = bool(self.sim_config.get("use_cfd_cache", True))
         req_cores = max(1, int(self.sim_config.get("cpu_cores") or detect_default_mpi_cores()))
-        # Prevent scotch over-partitioning on tiny draft meshes (can produce empty cyclicAMI patches on 16-32T CPUs)
-        n_procs = min(req_cores, 8) if mesh_q == "bozza" else req_cores
+        # Prevent scotch over-partitioning on draft meshes (keeps >= ~20k cells/rank)
+        n_procs = min(req_cores, 6) if mesh_q == "bozza" else req_cores
         est_per_pt = MESH_QUALITY_PRESETS.get(mesh_q, MESH_QUALITY_PRESETS["standard"])["est_min_per_point"]
+        measured_runtimes: list[float] = []
 
         req = None
         base_mesh_by_sig = {}
@@ -394,6 +395,7 @@ class CFDBatchWorker(QThread):
                     self.progress_updated.emit({
                         "pct": int(100 * (idx + 1) / n_total),
                         "point_idx": idx + 1,
+                        "point_id": pt_id,
                         "n_points": n_total,
                         "point_name": pt_name,
                         "stage": f"Cache hit ({cached.get('cache_hit', 'verified')})",
@@ -466,6 +468,7 @@ class CFDBatchWorker(QThread):
             self.progress_updated.emit({
                 "pct": int(100 * idx / n_total),
                 "point_idx": idx + 1,
+                "point_id": pt_id,
                 "n_points": n_total,
                 "point_name": pt_name,
                 "stage": f"Avvio OpenFOAM ({n_procs} core via {btype})...",
@@ -525,6 +528,7 @@ class CFDBatchWorker(QThread):
                     self.progress_updated.emit({
                         "pct": overall_pct,
                         "point_idx": idx + 1,
+                        "point_id": pt_id,
                         "n_points": n_total,
                         "point_name": pt_name,
                         "stage": stage_str,
@@ -583,18 +587,21 @@ class CFDBatchWorker(QThread):
                 return
 
             parsed["runtime_min"] = round((time.time() - t0) / 60.0, 2)
+            measured_runtimes.append(float(parsed["runtime_min"]))
+            est_per_pt = sum(measured_runtimes) / len(measured_runtimes)
             self.cache.store(self.prop_data, pt, mesh_q, parsed)
             results[pt_id] = parsed
             self.point_completed.emit(pt_id, parsed)
             self.progress_updated.emit({
                 "pct": int(100 * (idx + 1) / n_total),
                 "point_idx": idx + 1,
+                "point_id": pt_id,
                 "n_points": n_total,
                 "point_name": pt_name,
                 "stage": f"Completato ({parsed['runtime_min']:.1f} min)",
                 "eta_min": round((n_total - idx - 1) * est_per_pt, 1),
                 "residuals": _parse_latest_residuals(log_inter),
-                "log_line": f"[DONE] {pt_name}: Fz={parsed['Fz_N']} N, Q={parsed['Q_Nm']} Nm, eta={parsed['eta_pct']}%",
+                "log_line": f"[DONE] {pt_name}: Fz={parsed['Fz_N']} N, Q={parsed['Q_Nm']} Nm, eta={parsed['eta_pct']}% ({parsed['runtime_min']:.1f} min)",
             })
 
         self.batch_finished.emit({"ok": True, "results_by_id": results, "cancelled": False})

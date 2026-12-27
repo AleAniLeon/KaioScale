@@ -452,6 +452,7 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
         self.tab_sim.pause_requested.connect(self._pause_cfd)
         self.tab_sim.cancel_requested.connect(self._cancel_cfd)
         self.tab_sim.open_env_wizard_requested.connect(self._open_env_wizard)
+        self.tab_sim.cfd_options_changed.connect(self._on_sim_cfd_options_changed)
 
         self.tab_res.add_to_comparison_requested.connect(self._add_current_to_comparison)
         self.tab_res.compare_with_refs_requested.connect(self._compare_current_with_refs)
@@ -688,8 +689,24 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
         self.easy_view.set_pro_customized(self._is_pro_customized())
         self.tab_sim.set_mode(cfg.get("sim_mode", "rapida"))
         self.tab_sim.chk_use_cache.setChecked(bool(cfg.get("use_cfd_cache", True)))
+        self.tab_sim.set_cfd_options(
+            cfg.get("mesh_quality", "standard"),
+            int(cfg.get("cpu_cores") or detect_default_mpi_cores()),
+        )
         if self._prop_data is not None and cfg.get("sim_mode", "rapida") == "rapida":
             self._param_recompute_timer.start(320)
+
+    def _on_sim_cfd_options_changed(self, mesh_quality: str, cpu_cores: int):
+        self.tab_params.cmb_mesh.blockSignals(True)
+        self.tab_params.spn_cores.blockSignals(True)
+        mi = self.tab_params.cmb_mesh.findData(mesh_quality)
+        if mi >= 0:
+            self.tab_params.cmb_mesh.setCurrentIndex(mi)
+        self.tab_params.spn_cores.setValue(max(1, min(self.tab_params.spn_cores.maximum(), int(cpu_cores))))
+        self.tab_params.cmb_mesh.blockSignals(False)
+        self.tab_params.spn_cores.blockSignals(False)
+        self._sim_config["mesh_quality"] = mesh_quality
+        self._sim_config["cpu_cores"] = int(cpu_cores)
 
     def _recompute_after_param_change(self):
         if self._prop_data is None:

@@ -36,6 +36,7 @@ from PySide6.QtGui import (
     QRadialGradient,
     QFont,
     QFontMetricsF,
+    QPixmap,
 )
 from PySide6.QtWidgets import (
     QWidget,
@@ -739,6 +740,8 @@ class ArcGaugeWidget(QWidget):
         self._anim_t = 1.0
         self._fmt = "{:.1f}"
         self._subtext = title
+        self._static_pm: QPixmap | None = None
+        self._static_key: tuple | None = None
         self.setFixedSize(size, size)
 
         self._anim = QVariantAnimation(self)
@@ -750,12 +753,16 @@ class ArcGaugeWidget(QWidget):
         get_theme_manager().theme_changed.connect(self._on_theme_update)
 
     def _on_theme_update(self, _p=None):
+        self._static_pm = None
+        self._static_key = None
         self.update()
 
     def _on_anim_t(self, t):
         ft = float(t)
         self._anim_t = ft
         self._val = self._start_val + (self._target_val - self._start_val) * ft
+        self._static_pm = None
+        self._static_key = None
         self.update()
 
     def _start_sweep(self):
@@ -829,9 +836,8 @@ class ArcGaugeWidget(QWidget):
         self._anim.setEndValue(1.0)
         self._anim.start()
 
-    def paintEvent(self, event):
+    def _paint_gauge(self, p: QPainter):
         pal = get_theme_manager().palette
-        p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
         m = self._stroke * 0.75 + 4.0
         rect = QRectF(m, m, self.width() - 2 * m, self.height() - 2 * m)
@@ -920,6 +926,39 @@ class ArcGaugeWidget(QWidget):
             vx = cx - vw * 0.5 - (tb_val.left() if tb_val.width() > 0.0 else 0.0)
             by = optical_baseline_y(rect, fm_val, val_txt)
             p.drawText(QPointF(vx, by), val_txt)
+
+    def paintEvent(self, event):
+        settled = (self._anim_t >= 0.999) and (self._anim.state() != QVariantAnimation.Running)
+        if settled:
+            pal = get_theme_manager().palette
+            dpr = max(1.0, float(self.devicePixelRatioF()))
+            key = (
+                self.width(),
+                self.height(),
+                round(dpr, 2),
+                pal.theme_id,
+                pal.name,
+                round(self._val, 4),
+                self._subtext,
+                self._unit,
+                self._variant,
+            )
+            if self._static_pm is None or self._static_key != key:
+                pm = QPixmap(max(1, int(round(self.width() * dpr))), max(1, int(round(self.height() * dpr))))
+                pm.setDevicePixelRatio(dpr)
+                pm.fill(Qt.transparent)
+                sp = QPainter(pm)
+                self._paint_gauge(sp)
+                sp.end()
+                self._static_pm = pm
+                self._static_key = key
+            p = QPainter(self)
+            p.drawPixmap(0, 0, self._static_pm)
+            p.end()
+            return
+
+        p = QPainter(self)
+        self._paint_gauge(p)
         p.end()
 
 

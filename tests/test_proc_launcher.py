@@ -294,3 +294,47 @@ def test_worker_failure_resets_ui_and_zero_native_qmessagebox():
 
     assert tab.btn_start.isEnabled() is True
     assert tab._point_status.get(STANDARD_CFD_MATRIX[0]["id"]) == "error"
+    tab.close()
+
+
+def test_physical_cores_gamg_solver_and_sim_quick_controls_sync(tmp_path):
+    """
+    Verify CFD speed optimizations:
+      1. Physical core detection never oversubscribes SMT logical threads by default.
+      2. OpenFOAM fvSolution uses GAMG + DICGaussSeidel + bounded MULES (no PCG cyclicAMI divergence).
+      3. TabSimulation quick mesh/core controls sync bidirectionally with TabParameters.
+    """
+    from src.core.config import detect_physical_cpu_cores, detect_default_mpi_cores
+    from src.cfd.case_generator import create_openfoam_v2412_case
+    import numpy as np
+
+    logical = max(1, os.cpu_count() or 2)
+    phys = detect_physical_cpu_cores()
+    mpi_def = detect_default_mpi_cores()
+    assert 1 <= phys <= logical
+    assert 1 <= mpi_def <= phys
+
+    tris = np.array(
+        [[[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 5.0]]],
+        dtype=np.float64,
+    )
+    cdir = str(tmp_path / "gamg_case")
+    create_openfoam_v2412_case(cdir, tris, n_procs=mpi_def, mesh_quality="bozza")
+    fv_sol = (tmp_path / "gamg_case" / "system" / "fvSolution").read_text(encoding="utf-8")
+    assert "solver          GAMG;" in fv_sol
+    assert "smoother        DICGaussSeidel;" in fv_sol
+    assert "nAlphaSubCycles 2;" in fv_sol
+    assert "alphaApplyPrevCorr yes;" in fv_sol
+    assert "nOuterCorrectors    1;" in fv_sol
+
+    from PySide6.QtWidgets import QApplication
+    from src.ui.main_window import KaioScaleMainWindow
+
+    app = QApplication.instance() or QApplication([])
+    win = KaioScaleMainWindow(lang="it", autoload_default=False)
+    win.tab_sim.cmb_mesh_quick.setCurrentIndex(0)  # bozza
+    win.tab_sim.spn_cores_quick.setValue(max(1, min(4, logical)))
+    app.processEvents()
+    assert win.tab_params.cmb_mesh.currentData() == "bozza"
+    assert win.tab_params.spn_cores.value() == max(1, min(4, logical))
+    win.close()

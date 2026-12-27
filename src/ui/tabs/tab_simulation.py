@@ -9,6 +9,7 @@ Page 3 - Simulazione: Frosted Glass Simulation Studio featuring:
 from __future__ import annotations
 
 import copy
+import os
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QWidget,
@@ -16,6 +17,8 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QCheckBox,
+    QComboBox,
+    QSpinBox,
     QTableWidget,
     QTableWidgetItem,
     QHeaderView,
@@ -24,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.core.constants import STANDARD_CFD_MATRIX
+from src.core.config import detect_default_mpi_cores, detect_physical_cpu_cores
 from src.ui.design_tokens import get_theme_manager
 from src.ui.theme import style_modern_table
 from src.ui.components import (
@@ -130,6 +134,7 @@ class TabSimulation(QWidget):
     pause_requested = Signal()
     cancel_requested = Signal()
     open_env_wizard_requested = Signal()
+    cfd_options_changed = Signal(str, int)
 
     def __init__(self, matrix_points: list[dict], parent=None, lang: str = "it"):
         super().__init__(parent)
@@ -195,16 +200,42 @@ class TabSimulation(QWidget):
         self.btn_cancel.setEnabled(False)
         self.btn_cancel.clicked.connect(self.cancel_requested.emit)
 
-        lbl_note = QLabel(
-            "interFoam VOF · kOmegaSST · cyclicAMI · <b>mozzo chiuso</b> (confronto relativo A/B)"
+        self.cmb_mesh_quick = QComboBox()
+        self.cmb_mesh_quick.addItem("Veloce (~120k)", "bozza")
+        self.cmb_mesh_quick.addItem("Standard (~205k)", "standard")
+        self.cmb_mesh_quick.addItem("Alta Def. (~420k)", "fine")
+        self.cmb_mesh_quick.setCurrentIndex(1)
+        self.cmb_mesh_quick.setMinimumWidth(142)
+        self.cmb_mesh_quick.setMaximumWidth(168)
+        self.cmb_mesh_quick.setToolTip(
+            "Qualità mesh OpenFOAM: Veloce (~3–5 min/punto), Standard validata (~8–12 min/punto), Alta Def."
         )
+        self.cmb_mesh_quick.currentIndexChanged.connect(self._emit_cfd_options)
+
+        phys_c = detect_physical_cpu_cores()
+        def_c = detect_default_mpi_cores()
+        max_c = max(1, os.cpu_count() or 2)
+        self.spn_cores_quick = QSpinBox()
+        self.spn_cores_quick.setRange(1, max_c)
+        self.spn_cores_quick.setValue(def_c)
+        self.spn_cores_quick.setSuffix(" core")
+        self.spn_cores_quick.setMinimumWidth(86)
+        self.spn_cores_quick.setMaximumWidth(98)
+        self.spn_cores_quick.setToolTip(
+            f"Core MPI paralleli (consigliati {def_c} su {phys_c} core fisici / {max_c} thread per massima velocità)."
+        )
+        self.spn_cores_quick.valueChanged.connect(self._emit_cfd_options)
+
+        lbl_note = QLabel("interFoam VOF · GAMG · cyclicAMI · <b>mozzo chiuso</b>")
         lbl_note.setObjectName("MutedText")
         lbl_note.setWordWrap(True)
 
         row2.addWidget(self.btn_start)
         row2.addWidget(self.btn_pause)
         row2.addWidget(self.btn_cancel)
-        row2.addSpacing(8)
+        row2.addWidget(self.cmb_mesh_quick)
+        row2.addWidget(self.spn_cores_quick)
+        row2.addSpacing(4)
         row2.addWidget(lbl_note, 1)
         tc.addLayout(row2)
         root.addWidget(top_card)
@@ -486,6 +517,21 @@ class TabSimulation(QWidget):
             self.tbl_matrix.removeRow(row)
             self.populate_matrix(self.get_matrix_points())
 
+    def _emit_cfd_options(self):
+        mesh_q = str(self.cmb_mesh_quick.currentData() or "standard")
+        cores = int(self.spn_cores_quick.value())
+        self.cfd_options_changed.emit(mesh_q, cores)
+
+    def set_cfd_options(self, mesh_quality: str, cpu_cores: int):
+        self.cmb_mesh_quick.blockSignals(True)
+        self.spn_cores_quick.blockSignals(True)
+        mi = self.cmb_mesh_quick.findData(str(mesh_quality or "standard"))
+        if mi >= 0:
+            self.cmb_mesh_quick.setCurrentIndex(mi)
+        self.spn_cores_quick.setValue(max(1, min(self.spn_cores_quick.maximum(), int(cpu_cores or detect_default_mpi_cores()))))
+        self.cmb_mesh_quick.blockSignals(False)
+        self.spn_cores_quick.blockSignals(False)
+
     def set_mode(self, mode: str):
         self.seg_mode.set_current_index(1 if mode == "completa" else 0, animate=False, emit_signal=False)
 
@@ -505,6 +551,8 @@ class TabSimulation(QWidget):
         self.btn_start.setEnabled(not running)
         self.btn_pause.setEnabled(running and is_cfd)
         self.btn_cancel.setEnabled(running and is_cfd)
+        self.cmb_mesh_quick.setEnabled(not running)
+        self.spn_cores_quick.setEnabled(not running)
         if not running:
             self.ring.set_indeterminate(False)
 
@@ -590,18 +638,21 @@ class TabSimulation(QWidget):
         eta = info.get("eta_min")
         self.lbl_eta.setText(f"Tempo stimato rimanente: ~{eta} min" if eta is not None else "Tempo stimato rimanente: —")
 
-        pt_idx = int(info.get("point_idx", 0)) - 1
+        pid = str(info.get("point_id") or "")
+        if not pid:
+            pt_idx = int(info.get("point_idx", 0)) - 1
+            if 0 <= pt_idx < self.tbl_matrix.rowCount():
+                it_n = self.tbl_matrix.item(pt_idx, 1)
+                if it_n:
+                    pid = str(it_n.data(Qt.UserRole) or "")
         stage = str(info.get("stage", ""))
-        if 0 <= pt_idx < self.tbl_matrix.rowCount():
-            it_n = self.tbl_matrix.item(pt_idx, 1)
-            if it_n:
-                pid = str(it_n.data(Qt.UserRole) or "")
-                if "Cache" in stage:
-                    self.set_point_status(pid, "cache")
-                elif "Completato" in stage:
-                    self.set_point_status(pid, "done")
-                else:
-                    self.set_point_status(pid, "running")
+        if pid:
+            if "Cache" in stage:
+                self.set_point_status(pid, "cache")
+            elif "Completato" in stage:
+                self.set_point_status(pid, "done")
+            else:
+                self.set_point_status(pid, "running")
 
         if info.get("log_line"):
             self.log_tail.append(info["log_line"])

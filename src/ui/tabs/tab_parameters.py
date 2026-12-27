@@ -6,6 +6,7 @@ and JSON Preset Persistence.
 from __future__ import annotations
 
 import copy
+import os
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QWidget,
@@ -21,7 +22,12 @@ from PySide6.QtWidgets import (
 )
 
 from src.core.constants import DEFAULT_SIM_CONFIG
-from src.core.config import detect_default_mpi_cores, save_preset_json, load_preset_json
+from src.core.config import (
+    detect_default_mpi_cores,
+    detect_physical_cpu_cores,
+    save_preset_json,
+    load_preset_json,
+)
 from src.ui.widgets.glass_dialog import GlassDialog
 from src.ui.components import (
     FrostedGlassCard,
@@ -249,12 +255,18 @@ class TabParameters(QWidget):
         )
 
         self.cmb_mesh = QComboBox()
-        self.cmb_mesh.addItem("Bozza (~100k celle — rapida)", "bozza")
-        self.cmb_mesh.addItem("Standard (~200k celle — validata)", "standard")
-        self.cmb_mesh.addItem("Fine (~340k celle — alta ris.)", "fine")
+        self.cmb_mesh.addItem("Veloce / Bozza (~120k celle — rapida)", "bozza")
+        self.cmb_mesh.addItem("Standard (~205k celle — validata)", "standard")
+        self.cmb_mesh.addItem("Alta Def. / Fine (~420k celle — alta ris.)", "fine")
 
+        phys_c = detect_physical_cpu_cores()
+        def_c = detect_default_mpi_cores()
+        max_c = max(1, os.cpu_count() or 2)
         self.spn_cores = QSpinBox()
-        self.spn_cores.setRange(1, max(1, detect_default_mpi_cores() + 1))
+        self.spn_cores.setRange(1, max_c)
+        self.spn_cores.setToolTip(
+            f"Consigliato: {def_c} core ({phys_c} core fisici rilevati su {max_c} thread — evita contesa SMT su MPI)."
+        )
 
         self.chk_cache = GlassSwitch("Usa Cache CFD (evita ricalcoli identici)")
 
