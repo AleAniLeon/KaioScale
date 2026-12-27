@@ -83,6 +83,19 @@ def create_openfoam_v2412_case(
     f_lvl = q_cfg["feature_level"]
     a_lvl = q_cfg["ami_level"]
 
+    # Proportional vertical cell split + matched grading across waterline_y_m so cell heights
+    # above and below the waterline stay smooth inside amiCylinder (prevents zero-weight
+    # cyclicAMI faces and GAMG divergence on high-lift points such as E_lift45).
+    y_min_dom, y_max_dom = -0.32, 0.32
+    wl_clamped = max(y_min_dom + 0.06, min(y_max_dom - 0.06, float(waterline_y_m)))
+    total_ny = max(8, 2 * int(ny))
+    ny_bot = max(4, min(total_ny - 4, int(round(total_ny * (wl_clamped - y_min_dom) / (y_max_dom - y_min_dom)))))
+    ny_top = total_ny - ny_bot
+    if abs(float(waterline_y_m)) > 0.015:
+        g_bot, g_top = 0.50, 2.00
+    else:
+        g_bot, g_top = 0.35, 2.85
+
     sides_block = """
     sides
     {
@@ -193,8 +206,8 @@ vertices
 
 blocks
 (
-    hex (0 1 2 3 6 7 8 9) ({nx} {ny} {nz}) simpleGrading (1 0.35 1)
-    hex (3 2 5 4 9 8 11 10) ({nx} {ny} {nz}) simpleGrading (1 2.85 1)
+    hex (0 1 2 3 6 7 8 9) ({nx} {ny_bot} {nz}) simpleGrading (1 {g_bot:.2f} 1)
+    hex (3 2 5 4 9 8 11 10) ({nx} {ny_top} {nz}) simpleGrading (1 {g_top:.2f} 1)
 );
 
 edges ( );
@@ -696,10 +709,10 @@ solvers
     "pcorr.*"
     {
         solver          GAMG;
-        smoother        DICGaussSeidel;
+        smoother        GaussSeidel;
         tolerance       1e-4;
         relTol          0.05;
-        cacheAgglomeration true;
+        cacheAgglomeration false;
         nCellsInCoarsestLevel 100;
         agglomerator    faceAreaPair;
         mergeLevels     1;
@@ -707,10 +720,12 @@ solvers
     p_rgh
     {
         solver          GAMG;
-        smoother        DICGaussSeidel;
+        smoother        GaussSeidel;
+        nPreSweeps      0;
+        nPostSweeps     2;
         tolerance       1e-6;
         relTol          0.02;
-        cacheAgglomeration true;
+        cacheAgglomeration false;
         nCellsInCoarsestLevel 100;
         agglomerator    faceAreaPair;
         mergeLevels     1;

@@ -319,13 +319,17 @@ def test_physical_cores_gamg_solver_and_sim_quick_controls_sync(tmp_path):
         dtype=np.float64,
     )
     cdir = str(tmp_path / "gamg_case")
-    create_openfoam_v2412_case(cdir, tris, n_procs=mpi_def, mesh_quality="bozza")
+    create_openfoam_v2412_case(cdir, tris, n_procs=mpi_def, waterline_y_m=0.045, mesh_quality="standard")
     fv_sol = (tmp_path / "gamg_case" / "system" / "fvSolution").read_text(encoding="utf-8")
     assert "solver          GAMG;" in fv_sol
-    assert "smoother        DICGaussSeidel;" in fv_sol
+    assert "smoother        GaussSeidel;" in fv_sol
+    assert "cacheAgglomeration false;" in fv_sol
     assert "nAlphaSubCycles 2;" in fv_sol
     assert "alphaApplyPrevCorr yes;" in fv_sol
     assert "nOuterCorrectors    1;" in fv_sol
+    bm_txt = (tmp_path / "gamg_case" / "system" / "blockMeshDict").read_text(encoding="utf-8")
+    assert "(32 18 44) simpleGrading (1 0.50 1)" in bm_txt
+    assert "(32 14 44) simpleGrading (1 2.00 1)" in bm_txt
 
     from PySide6.QtWidgets import QApplication
     from src.ui.main_window import KaioScaleMainWindow

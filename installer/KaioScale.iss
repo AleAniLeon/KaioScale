@@ -2,11 +2,11 @@
 ; Never bundles GPL OpenFOAM binaries (downloaded separately on user request).
 
 #define MyAppName "KaioScale"
-#define MyAppVersion "2.1.3"
+#define MyAppVersion "2.1.4"
 #define MyAppPublisher "KaioScale Engineering"
 #define MyAppExeName "KaioScale.exe"
 #ifndef DistDir
-  #define DistDir "D:\KaioScale\dist\main.dist"
+  #define DistDir "..\dist\main.dist"
 #endif
 
 [Setup]
@@ -19,8 +19,8 @@ DefaultGroupName={#MyAppName}
 AllowNoIcons=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-SetupIconFile=D:\KaioScale\assets\icon.ico
-OutputDir=D:\KaioScale\Output
+SetupIconFile=..\assets\icon.ico
+OutputDir=..\Output
 OutputBaseFilename=KaioScale_Setup
 Compression=lzma2/fast
 SolidCompression=yes
@@ -42,9 +42,9 @@ Name: "wsl_openfoam"; Description: "Installa automaticamente OpenFOAM v2412 Nati
 ; Compiled Native Standalone Application
 Source: "{#DistDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; Installer WSL/OpenFOAM setup script and technical docs
-Source: "D:\KaioScale\installer\setup_openfoam_windows.ps1"; DestDir: "{app}\installer"; Flags: ignoreversion
-Source: "D:\KaioScale\installer\setup_wsl_openfoam.ps1"; DestDir: "{app}\installer"; Flags: ignoreversion
-Source: "D:\KaioScale\docs\*"; DestDir: "{app}\docs"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "setup_openfoam_windows.ps1"; DestDir: "{app}\installer"; Flags: ignoreversion
+Source: "setup_wsl_openfoam.ps1"; DestDir: "{app}\installer"; Flags: ignoreversion
+Source: "..\docs\*"; DestDir: "{app}\docs"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
