@@ -228,12 +228,101 @@ def _compute_smooth_vertex_normals(t: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(norm_u[inv], dtype=np.float32)
 
 
-def _compute_blade_ids(centers: np.ndarray, n_blades: int = 3) -> np.ndarray:
-    """Assign blade sector index 0..n_blades-1 (and -1 for hub region r < 16.5 mm)."""
+def _compute_blade_ids(centers: np.ndarray, n_blades: int = 3, tris: np.ndarray | None = None) -> np.ndarray:
+    """
+    Assign physical blade index 0..n_blades-1 (and -1 for hub region) using 3D topological
+    connected components on the outer blade mesh (r >= r_core), then nearest-blade assignment
+    for the root fillet band (r_hub <= r < r_core).
+    Handles arbitrary blade skew, rake, helical wrap, and angular phase without ever splitting a blade!
+    """
+    n = len(centers)
+    if n == 0:
+        return np.empty(0, dtype=np.int32)
+
     r = np.hypot(centers[:, 0], centers[:, 1])
+    r_max = float(np.max(r)) if n else 80.0
+    r_hub = max(15.2, r_max * 0.195)
+    r_core = max(r_hub + 3.2, r_max * 0.255)
+    blade_ids = np.full(n, -1, dtype=np.int32)
+
+    core_idx = np.flatnonzero(r >= r_core)
+    if tris is not None and len(tris) == n and len(core_idx) >= n_blades:
+        core_tris = tris[core_idx]
+        pts = core_tris.reshape(-1, 3)
+        cell = max(0.35, r_max * 0.008)
+        q = np.ascontiguousarray(np.round(pts / cell).astype(np.int32))
+        dt = np.dtype((np.void, q.dtype.itemsize * 3))
+        _, inv = np.unique(q.view(dt), return_inverse=True)
+        tri_v = inv.reshape(-1, 3)
+        n_v = int(inv.max()) + 1
+
+        parent = list(range(n_v))
+
+        def _find(x: int) -> int:
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        for a, b, c in tri_v.tolist():
+            ra, rb = _find(a), _find(b)
+            if ra != rb:
+                parent[rb] = ra
+                ra = _find(a)
+            rc = _find(c)
+            if ra != rc:
+                parent[rc] = ra
+
+        roots = np.fromiter((_find(int(v)) for v in tri_v[:, 0]), dtype=np.int32, count=len(tri_v))
+        uniq_r, counts = np.unique(roots, return_counts=True)
+        min_blade_tris = max(4, len(core_idx) // (n_blades * 12))
+        valid_mask = counts >= min_blade_tris
+        if int(np.sum(valid_mask)) >= n_blades:
+            cand_r = uniq_r[valid_mask]
+            cand_c = counts[valid_mask]
+            top_roots = cand_r[np.argsort(-cand_c)[:n_blades]]
+            root_angles: list[tuple[float, int]] = []
+            for ur in top_roots:
+                m = (roots == ur)
+                cx = float(np.mean(centers[core_idx[m], 0]))
+                cy = float(np.mean(centers[core_idx[m], 1]))
+                ang = (math.atan2(cy, cx) + 2.0 * math.pi) % (2.0 * math.pi)
+                root_angles.append((ang, int(ur)))
+            root_angles.sort(key=lambda item: item[0])
+            for bid, (_, ur) in enumerate(root_angles):
+                blade_ids[core_idx[roots == ur]] = bid
+
+            # Assign root fillet strip (r_hub <= r < r_core) and any tiny detached core fragments
+            # to their nearest labeled blade surface point in 3D space.
+            unassigned = np.flatnonzero((r >= r_hub) & (blade_ids < 0))
+            labeled_core = core_idx[blade_ids[core_idx] >= 0]
+            if len(unassigned) > 0 and len(labeled_core) > 0:
+                near_core = labeled_core[r[labeled_core] < r_core * 1.55]
+                if len(near_core) < 30:
+                    near_core = labeled_core
+                step = max(1, len(near_core) // 600)
+                ref_pts = centers[near_core[::step]]
+                ref_bids = blade_ids[near_core[::step]]
+                u_pts = centers[unassigned]
+                for s in range(0, len(unassigned), 1024):
+                    e = min(len(unassigned), s + 1024)
+                    d2 = np.sum((u_pts[s:e, None, :] - ref_pts[None, :, :]) ** 2, axis=2)
+                    blade_ids[unassigned[s:e]] = ref_bids[np.argmin(d2, axis=1)]
+            return blade_ids
+
+    # Fallback: angular-valley aligned sector split (for degenerate/synthetic meshes)
     ang = (np.arctan2(centers[:, 1], centers[:, 0]) + 2.0 * np.pi) % (2.0 * np.pi)
-    sector = np.floor(ang / (2.0 * np.pi / max(1, n_blades))).astype(np.int32)
-    sector[r < 16.5] = -1
+    outer = r >= r_hub
+    offset = 0.0
+    if np.any(outer):
+        nbins = 180
+        hist, _ = np.histogram(ang[outer], bins=nbins, range=(0.0, 2.0 * np.pi))
+        step_b = nbins // max(1, n_blades)
+        folded = sum(hist[k * step_b:(k + 1) * step_b] for k in range(max(1, n_blades)))
+        min_bin = int(np.argmin(folded))
+        offset = (min_bin + 0.5) * (2.0 * np.pi / nbins)
+    sector = np.floor(((ang - offset) % (2.0 * np.pi)) / (2.0 * np.pi / max(1, n_blades))).astype(np.int32)
+    sector[r < r_hub] = -1
     return sector
 
 
@@ -542,8 +631,13 @@ class _CameraMixin:
             px = cx + c_rot[:, 0] * scale
             py = cy - c_rot[:, 1] * scale
             d2 = (px - float(event.position().x())) ** 2 + (py - float(event.position().y())) ** 2
-            idx = int(np.argmin(d2))
-            new_b = int(b_ids[idx]) if d2[idx] < 480.0 else -1
+            hit_mask = d2 < 480.0
+            if np.any(hit_mask):
+                hit_indices = np.flatnonzero(hit_mask)
+                front_i = hit_indices[int(np.argmax(c_rot[hit_indices, 2]))]
+                new_b = int(b_ids[front_i])
+            else:
+                new_b = -1
             if new_b != self._hovered_blade:
                 self._hovered_blade = new_b
                 if hasattr(self, "_dirty_colors"):
@@ -673,7 +767,7 @@ class _SoftwarePropCanvas(_CameraMixin, QWidget):
         nrm = np.cross(v1 - v0, v2 - v0)
         nl = np.linalg.norm(nrm, axis=1, keepdims=True)
         self._normals = nrm / np.maximum(nl, 1e-6)
-        self._blade_ids = _compute_blade_ids(self._centers, 3)
+        self._blade_ids = _compute_blade_ids(self._centers, 3, tris=t)
         self._scale_r = max(45.0, float(np.max(np.linalg.norm(t.reshape((-1, 3)), axis=1))))
         self._start_intro_motion()
         self._request_redraw()
@@ -917,7 +1011,7 @@ if _HAS_GL and QOpenGLContext is not None and QOpenGLFramebufferObject is not No
                 t = _cluster_decimate_tris(t, target_max=120000)
             self._tris = t
             self._centers = t.mean(axis=1)
-            self._blade_ids = _compute_blade_ids(self._centers, 3)
+            self._blade_ids = _compute_blade_ids(self._centers, 3, tris=t)
             self._scale_r = max(45.0, float(np.max(np.linalg.norm(t.reshape((-1, 3)), axis=1))))
 
             self._v_flat = np.ascontiguousarray(t.reshape(-1, 3), dtype=np.float32)

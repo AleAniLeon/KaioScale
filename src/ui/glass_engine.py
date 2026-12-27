@@ -158,10 +158,12 @@ class GlassBackdropWidget(QWidget):
         self._cache_glass_pm = None
         self._cache_low_img = None
         self.update()
-        # Trigger lightweight repaint of visible FrostedGlassCard children
+        # Trigger lightweight repaint of all visible FrostedGlassCard children (invalidate cached shells too)
         for ch in self.findChildren(QFrame):
-            if isinstance(ch, FrostedGlassCard) and ch.isVisible():
-                ch.update()
+            if isinstance(ch, FrostedGlassCard):
+                ch._shell_key = None
+                if ch.isVisible():
+                    ch.update()
 
     def set_mouse_parallax(self, norm_x: float, norm_y: float):
         """Update target parallax (-1..+1) from top-level window mouse tracking."""
@@ -456,19 +458,37 @@ def paint_frosted_surface(
 
     # 3. Transparency & Tint-driven glass body fill
     #    0% transparency -> ~96% crisp opaque frosting
-    #  100% transparency -> 0..14 alpha (0 when Tint=0% -> pure crystal desktop behind!)
+    #   36% transparency -> balanced translucent frost
+    #  100% transparency -> 0..18 alpha (0 when Tint=0% -> pure crystal desktop behind!)
     if not transparent_glass:
         c_top = QColor(fill_override_top or parse_color(pal.glass_fill_top))
         c_bot = QColor(fill_override_bottom or parse_color(pal.glass_fill_bottom))
-        if trans_f <= 0.36:
-            k = (0.36 - trans_f) / 0.36
-            a_top = int(round(c_top.alpha() + (246 - c_top.alpha()) * k))
-            a_bot = int(round(c_bot.alpha() + (238 - c_bot.alpha()) * k))
+        # Blend subtle theme accent/canvas tint into glass fill as `tint_f` increases
+        if tint_f > 0.01 and fill_override_top is None:
+            t_col = parse_color(pal.blob_1 if not pal.is_dark else pal.blob_2)
+            mix = 0.24 * tint_f
+            c_top = QColor(
+                int(round(c_top.red() * (1.0 - mix) + t_col.red() * mix)),
+                int(round(c_top.green() * (1.0 - mix) + t_col.green() * mix)),
+                int(round(c_top.blue() * (1.0 - mix) + t_col.blue() * mix)),
+                c_top.alpha(),
+            )
+            c_bot = QColor(
+                int(round(c_bot.red() * (1.0 - mix) + t_col.red() * mix)),
+                int(round(c_bot.green() * (1.0 - mix) + t_col.green() * mix)),
+                int(round(c_bot.blue() * (1.0 - mix) + t_col.blue() * mix)),
+                c_bot.alpha(),
+            )
+        # Smooth, immediately responsive opacity curve across 0%..100% transparency + tint_f
+        tint_scale = 0.55 + 0.45 * tint_f
+        if trans_f <= 0.02:
+            a_top = int(round(234 + 14 * tint_f))
+            a_bot = int(round(224 + 16 * tint_f))
         else:
-            k = (trans_f - 0.36) / 0.64
-            floor_a = 16.0 * tint_f
-            a_top = int(round(c_top.alpha() * ((1.0 - k) ** 1.45) + floor_a * k * (1.0 - 0.65 * k)))
-            a_bot = int(round(c_bot.alpha() * ((1.0 - k) ** 1.55) + (floor_a * 0.7) * k * (1.0 - 0.75 * k)))
+            curve = (1.0 - trans_f) ** 1.25
+            floor_a = 22.0 * tint_f * (1.0 - 0.55 * trans_f)
+            a_top = int(round((244.0 * curve * tint_scale) + floor_a))
+            a_bot = int(round((228.0 * curve * tint_scale) + floor_a * 0.8))
             if trans_f >= 0.995 and tint_f <= 0.02:
                 a_top, a_bot = 0, 0
         c_top.setAlpha(max(0, min(250, a_top)))
@@ -584,6 +604,14 @@ class FrostedGlassCard(QFrame):
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setMouseTracking(True)
         self.setObjectName("CardAccent" if accent else "Card")
+        tm = get_theme_manager()
+        tm.glass_changed.connect(self._on_glass_invalidated)
+        tm.theme_changed.connect(self._on_glass_invalidated)
+
+    def _on_glass_invalidated(self, *_args):
+        self._shell_key = None
+        if self.isVisible():
+            self.update()
 
     def card_radius(self) -> float:
         return self._radius
@@ -669,6 +697,7 @@ class FrostedGlassCard(QFrame):
                 pal.theme_id,
                 pal.name,
                 tm.effective_transparency,
+                tm.desktop_blur,
                 tm.glass_tint,
                 tm.fx_intensity,
                 tm.effective_quality,

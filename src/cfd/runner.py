@@ -310,6 +310,17 @@ class CFDBatchWorker(QThread):
         except Exception:
             pass
 
+    def terminate_now(self, timeout_ms: int = 3500):
+        """Synchronously cancel and kill any running OpenFOAM/MPI/WSL process tree (used on app close)."""
+        self._cancel_requested = True
+        self._cancel_event.set()
+        with self._proc_lock:
+            mp = self._active_proc
+        if mp is not None:
+            self._terminate_proc_safely(mp)
+        if self.isRunning():
+            self.wait(timeout_ms)
+
     def request_pause(self):
         self._pause_requested = True
         # Signal OpenFOAM cleanly to write & exit after current step via atomic stopAt writeNow

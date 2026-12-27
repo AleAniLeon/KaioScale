@@ -16,13 +16,14 @@ from PySide6.QtCore import (
     QRectF,
     QPoint,
     QPointF,
+    QTimer,
     Signal,
     QEasingCurve,
     QVariantAnimation,
     QPropertyAnimation,
     QParallelAnimationGroup,
 )
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QWidget,
     QVBoxLayout,
@@ -175,6 +176,7 @@ class FloatingPillSidebar(QWidget):
         self._grp.addAnimation(self._anim_m)
 
         get_theme_manager().theme_changed.connect(self._on_theme_refresh)
+        get_theme_manager().glass_changed.connect(self.update)
 
     def _on_theme_refresh(self, _p=None):
         self.refresh_theme()
@@ -343,6 +345,7 @@ class BottomPropellerPillBar(QWidget):
 
         self._bar_box = QWidget()
         self._bar_box.setFixedHeight(48)
+        self._bar_box.installEventFilter(self)
         self._bar_lay = QHBoxLayout(self._bar_box)
         self._bar_lay.setContentsMargins(6, 5, 6, 5)
         self._bar_lay.setSpacing(6)
@@ -371,6 +374,7 @@ class BottomPropellerPillBar(QWidget):
 
         self._rebuild_buttons()
         get_theme_manager().theme_changed.connect(self._on_theme_refresh)
+        get_theme_manager().glass_changed.connect(self.update)
 
     def _on_theme_refresh(self, _p=None):
         self.refresh_theme()
@@ -399,7 +403,18 @@ class BottomPropellerPillBar(QWidget):
             self._bar_lay.addWidget(b)
             self._buttons.append(b)
         self.refresh_theme()
+        self._bar_lay.activate()
+        self._bar_box.adjustSize()
+        if self.layout() is not None:
+            self.layout().activate()
         self._snap()
+        QTimer.singleShot(0, self._snap)
+
+    def eventFilter(self, watched, event):
+        if watched is self._bar_box and event.type() in (QEvent.Resize, QEvent.Move, QEvent.LayoutRequest):
+            if self._grp.state() != QParallelAnimationGroup.Running:
+                self._snap()
+        return super().eventFilter(watched, event)
 
     def _on_btn_clicked(self, idx: int, key: str):
         self.set_active_index(idx, animate=True)
@@ -415,8 +430,10 @@ class BottomPropellerPillBar(QWidget):
         base_refs = self._items[:3]
         short = prop_name if len(prop_name) <= 18 else (prop_name[:16] + "…")
         self._items = base_refs + [(short, source_path or prop_name)]
+        self._current = 3
         self._rebuild_buttons()
-        self.set_active_index(3, animate=True)
+        self.set_active_index(3, animate=False)
+        QTimer.singleShot(0, self._snap)
 
     def set_active_index(self, idx: int, animate: bool = True):
         if idx < 0 or idx >= len(self._buttons):
@@ -493,8 +510,12 @@ class BottomPropellerPillBar(QWidget):
             transparent_glass=False,
         )
 
-        # Pure white elevated sliding pill behind active propeller
-        if self._buttons and self._pill_w > 10:
+        # Pure white elevated sliding pill behind active propeller (strictly clipped inside bar_rect)
+        if self._buttons and self._pill_w > 10 and bar_rect.width() > 16:
+            p.save()
+            clip = QPainterPath()
+            clip.addRoundedRect(bar_rect.adjusted(2.0, 2.0, -2.0, -2.0), max(1.0, (bar_rect.height() - 4.0) * 0.5), max(1.0, (bar_rect.height() - 4.0) * 0.5))
+            p.setClipPath(clip)
             pill = QRectF(self._pill_x, bar_rect.top() + 5.0, self._pill_w, bar_rect.height() - 10.0)
             pr = pill.height() * 0.5
             p.setPen(Qt.NoPen)
@@ -502,6 +523,7 @@ class BottomPropellerPillBar(QWidget):
             p.drawRoundedRect(pill.translated(0, 2.0), pr, pr)
             p.setBrush(QColor("#FFFFFF"))
             p.drawRoundedRect(pill, pr, pr)
+            p.restore()
         p.end()
 
 

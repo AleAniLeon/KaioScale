@@ -76,8 +76,14 @@ def extend_dwm_frame_into_client_area(hwnd: int) -> bool:
         return False
 
 
-def _apply_win10_acrylic(hwnd: int, enable: bool, abgr_color: int) -> bool:
-    """Apply or disable Windows 10 `SetWindowCompositionAttribute` Acrylic blur behind `hwnd`."""
+def _apply_win_accent(hwnd: int, state: int, abgr_color: int) -> bool:
+    """
+    Apply Win10/Win11 `SetWindowCompositionAttribute` (`WCA_ACCENT_POLICY = 19`):
+      - state=0: ACCENT_DISABLED (pure sharp desktop behind alpha=0 pixels)
+      - state=3: ACCENT_ENABLE_BLURBEHIND (light DWM blur)
+      - state=4: ACCENT_ENABLE_ACRYLICBLURBEHIND (rich Acrylic blur with dynamic ABGR tint/alpha)
+    Works reliably on frameless `WA_TranslucentBackground` windows on BOTH Windows 10 and Windows 11!
+    """
     if os.name != "nt" or not hwnd:
         return False
     try:
@@ -89,10 +95,9 @@ def _apply_win10_acrylic(hwnd: int, enable: bool, abgr_color: int) -> bool:
         fn.restype = ctypes.c_int
 
         policy = ACCENT_POLICY()
-        # 0 = ACCENT_DISABLED, 4 = ACCENT_ENABLE_ACRYLICBLURBEHIND
-        policy.AccentState = 4 if enable else 0
-        policy.AccentFlags = 2 if enable else 0
-        policy.GradientColor = ctypes.c_uint32(abgr_color if enable else 0).value
+        policy.AccentState = int(state)
+        policy.AccentFlags = 2 if state in (3, 4) else 0
+        policy.GradientColor = ctypes.c_uint32(abgr_color if state in (3, 4) else 0).value
         policy.AnimationId = 0
 
         data = WINDOWCOMPOSITIONATTRIBDATA()
@@ -102,6 +107,11 @@ def _apply_win10_acrylic(hwnd: int, enable: bool, abgr_color: int) -> bool:
         return bool(fn(ctypes.c_void_p(hwnd), ctypes.byref(data)))
     except Exception:
         return False
+
+
+def _apply_win10_acrylic(hwnd: int, enable: bool, abgr_color: int) -> bool:
+    """Backward-compatible wrapper for enabling/disabling Acrylic blur behind `hwnd`."""
+    return _apply_win_accent(hwnd, 4 if enable else 0, abgr_color)
 
 
 def set_window_exclude_from_capture(hwnd: int, exclude: bool) -> bool:
@@ -173,14 +183,37 @@ def apply_window_backdrop(
         # Pure crystal transparency (100%) or Desktop Blur = 0% or OS forced-opaque -> disable system blur backdrop!
         want_blur = (not forced_opaque) and (d_blur > 0) and (eff_trans < 100) and (not in_sizemove)
 
+        # Compute dynamic ABGR tint color driven directly by `desktop_blur`, `effective_transparency`, and `glass_tint`
+        # Note: alpha >= 1 is required for Acrylic on Win10/11 (alpha=0 can render solid black on older builds).
+        c = parse_color(pal.bg_canvas)
+        blur_f = d_blur / 100.0
+        trans_f = eff_trans / 100.0
+        tint_f = tint_pct / 100.0
+        acrylic_alpha = max(
+            1,
+            min(
+                215,
+                int(round((1.0 - trans_f * 0.88) * (12.0 + 148.0 * blur_f * (0.28 + 0.72 * tint_f)))),
+            ),
+        )
+        abgr = ((acrylic_alpha & 0xFF) << 24) | ((c.blue() & 0xFF) << 16) | ((c.green() & 0xFF) << 8) | (c.red() & 0xFF)
+
         if _is_windows_11_22h2():
-            # DWMWA_SYSTEMBACKDROP_TYPE = 38: 1 = DWMSBT_NONE, 2 = DWMSBT_MAINWINDOW (Mica), 3 = DWMSBT_TRANSIENTWINDOW (Desktop Acrylic)
+            # Disable conflicting DWMWA_SYSTEMBACKDROP_TYPE first so WCA_ACCENT_POLICY controls blur cleanly
+            # on frameless WA_TranslucentBackground windows (and responds live to desktop_blur/tint/transparency!).
+            none_val = ctypes.c_int(1)  # DWMSBT_NONE
+            DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 38, ctypes.byref(none_val), ctypes.sizeof(none_val))
+
             if not want_blur:
-                btype = 1  # DWMSBT_NONE -> pure sharp desktop visibility behind alpha=0 pixels!
-            elif transient or eff_trans >= 18 or d_blur >= 35:
-                btype = 3  # Desktop Acrylic (true live blur of desktop windows behind KaioScale!)
-            else:
-                btype = 2  # Mica
+                _apply_win_accent(hwnd, 0, 0)
+                return True
+
+            accent_state = 4 if (d_blur >= 18 or transient) else 3  # Acrylic vs light BlurBehind
+            if _apply_win_accent(hwnd, accent_state, abgr):
+                return True
+
+            # Fallback to DWMWA_SYSTEMBACKDROP_TYPE if WCA_ACCENT_POLICY is unavailable
+            btype = 3 if (transient or eff_trans >= 18 or d_blur >= 35) else 2
             backdrop_val = ctypes.c_int(btype)
             DwmSetWindowAttribute(
                 ctypes.c_void_p(hwnd),
@@ -191,11 +224,8 @@ def apply_window_backdrop(
             return True
 
         # Windows 10 (and Win11 21H2) fallback: SetWindowCompositionAttribute Acrylic with dynamic alpha
-        c = parse_color(pal.bg_canvas)
-        # Alpha must be >= 1 for Win10 Acrylic (0 triggers solid black bug on Win10 1903)
-        alpha = max(1, min(220, int(round((1.0 - eff_trans / 100.0) * (40 + 160 * (tint_pct / 100.0))))))
-        abgr = ((alpha & 0xFF) << 24) | ((c.blue() & 0xFF) << 16) | ((c.green() & 0xFF) << 8) | (c.red() & 0xFF)
-        _apply_win10_acrylic(hwnd, enable=want_blur, abgr_color=abgr)
+        accent_state = (4 if d_blur >= 18 else 3) if want_blur else 0
+        _apply_win_accent(hwnd, accent_state, abgr if want_blur else 0)
         return True
     except Exception:
         return False

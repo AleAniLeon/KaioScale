@@ -255,6 +255,11 @@ class SettingsDialog(QDialog):
         apply_window_backdrop(self, is_dark=tm.palette.is_dark, transient=True)
         tm.theme_changed.connect(self._on_live_theme)
         tm.glass_changed.connect(self._sync_glass_controls)
+        tm.glass_changed.connect(self._on_live_glass)
+
+    def _on_live_glass(self):
+        apply_window_backdrop(self, is_dark=get_theme_manager().palette.is_dark, transient=True)
+        self.update()
 
     def _make_slider_row(self, parent_lay, label: str, lo: int, hi: int, val: int, unit: str) -> GlassSlider:
         row = QHBoxLayout()

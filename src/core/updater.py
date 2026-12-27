@@ -324,19 +324,46 @@ function Write-OtaLog([string]$msg) {{
 Write-OtaLog ("OTA updater started: pkg_type={pkg_type}, wait_pid=" + $waitPid + ", install_dir=" + $installDir)
 
 try {{
-    for ($i = 0; $i -lt 80; $i++) {{
+    for ($i = 0; $i -lt 32; $i++) {{
         $proc = Get-Process -Id $waitPid -ErrorAction SilentlyContinue
         if (-not $proc) {{ break }}
         Start-Sleep -Milliseconds 250
     }}
-    Start-Sleep -Milliseconds 350
+    $stillRunning = Get-Process -Id $waitPid -ErrorAction SilentlyContinue
+    if ($stillRunning) {{
+        Write-OtaLog ("Parent PID " + $waitPid + " still alive after 8s; terminating cleanly to release locks.")
+        Stop-Process -Id $waitPid -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 600
+    }}
+    Start-Sleep -Milliseconds 400
 {apply_block}
-    if (Test-Path -LiteralPath $exeToStart) {{
-        Write-OtaLog ("Relaunching updated application: " + $exeToStart)
-        Start-Process -FilePath $exeToStart -WorkingDirectory $installDir
+    $launchTarget = $exeToStart
+    if (-not (Test-Path -LiteralPath $launchTarget)) {{
+        $fallbackExe = Join-Path $installDir "KaioScale.exe"
+        if (Test-Path -LiteralPath $fallbackExe) {{
+            $launchTarget = $fallbackExe
+        }}
+    }}
+    if (Test-Path -LiteralPath $launchTarget) {{
+        Start-Sleep -Milliseconds 450
+        Write-OtaLog ("Relaunching updated application: " + $launchTarget)
+        $restarted = $false
+        try {{
+            $pNew = Start-Process -FilePath $launchTarget -WorkingDirectory $installDir -WindowStyle Normal -PassThru
+            if ($pNew) {{
+                $restarted = $true
+                Write-OtaLog ("Relaunch started PID=" + $pNew.Id)
+            }}
+        }} catch {{
+            Write-OtaLog ("Start-Process relaunch warning: " + $_.Exception.Message)
+        }}
+        if (-not $restarted -and $launchTarget.ToLower().EndsWith(".exe")) {{
+            Write-OtaLog ("Fallback relaunch via explorer.exe: " + $launchTarget)
+            Start-Process -FilePath "explorer.exe" -ArgumentList @($launchTarget)
+        }}
         Write-OtaLog "OTA update finished cleanly."
     }} else {{
-        Write-OtaLog ("ERROR: relaunch executable not found at " + $exeToStart)
+        Write-OtaLog ("ERROR: relaunch executable not found at " + $launchTarget)
         exit 2
     }}
 }} catch {{

@@ -173,6 +173,10 @@ class TabResults(QWidget):
         self.btn_cmp_refs.setIcon(svg_icon("compare", pal.indigo, 14))
         self.btn_export.setIcon(svg_icon("export", "#FFFFFF", 14))
 
+    def replay_gauge_animations(self):
+        self.gauge_eta.replay_animation(delay_ms=40)
+        self.gauge_rpm.replay_animation(delay_ms=160)
+
     def display_results(self, prop_data: dict, sim_results: dict):
         pal = get_theme_manager().palette
         src = sim_results.get("data_source", "estimate")

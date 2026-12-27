@@ -114,6 +114,8 @@ class _PointChipCard(FrostedGlassCard):
             "done": ("Completato", pal.success, pal.success),
             "cache": ("CFD Cache", pal.success, pal.success),
             "estimate": ("Stima", pal.indigo, pal.indigo),
+            "paused": ("In pausa", pal.warning, pal.warning),
+            "cancelled": ("Annullato", pal.warning, None),
             "error": ("Errore", pal.error, pal.error),
         }
         txt, col, border = styles.get(status, ("In coda", pal.text_muted, None))
@@ -419,6 +421,8 @@ class TabSimulation(QWidget):
             "done": ("✓ Completato", pal.success),
             "cache": ("✓ CFD Cache", pal.success),
             "estimate": ("◐ Stima", pal.warning),
+            "paused": ("⏸ In pausa", pal.warning),
+            "cancelled": ("■ Annullato", pal.warning),
             "error": ("✕ Errore", pal.error),
         }
         for r in range(self.tbl_matrix.rowCount()):
@@ -523,6 +527,28 @@ class TabSimulation(QWidget):
         self.lbl_stage.setText(f"Errore simulazione CFD — {first_line}")
         self.lbl_eta.setText("Tempo stimato rimanente: interrotto per errore")
         self.log_tail.append(f"[ERRORE] {error_msg}")
+
+    def mark_cancelled(self):
+        """Stop indeterminate ring, mark any running point as 'cancelled', and update status labels."""
+        self.ring.set_indeterminate(False)
+        for pid, st in list(self._point_status.items()):
+            if st == "running":
+                self.set_point_status(pid, "cancelled")
+        self.lbl_stage.setText("Simulazione CFD annullata dall'utente")
+        self.lbl_eta.setText("Tempo stimato rimanente: annullata")
+        cur_log = self.log_tail.toPlainText()
+        if not cur_log.endswith("[ANNULLATO] Simulazione interrotta dall'utente."):
+            self.log_tail.append("[ANNULLATO] Simulazione interrotta dall'utente.")
+
+    def mark_paused(self):
+        """Stop indeterminate ring and mark active running point as 'paused'."""
+        self.ring.set_indeterminate(False)
+        for pid, st in list(self._point_status.items()):
+            if st == "running":
+                self.set_point_status(pid, "paused")
+        self.lbl_stage.setText("Simulazione CFD in pausa (salvata su disco)")
+        self.lbl_eta.setText("Tempo stimato rimanente: in pausa")
+        self.log_tail.append("[PAUSA] Stato OpenFOAM salvato su disco. Premi Avvia per riprendere.")
 
     def record_fast_simulation_summary(self, prop_name: str, sim_res: dict):
         self.pbar.setValue(100)

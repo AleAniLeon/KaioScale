@@ -69,7 +69,33 @@ class _PropCompareCard(FrostedGlassCard):
 
         gauge = ArcGaugeWidget("η 128", unit="%", min_val=0.0, max_val=50.0, variant="gradient" if is_leader else "indigo", size=78, stroke=7.5)
         gauge.set_value(eta_a, "{:.1f}", "%", subtext="η 128", from_zero=True)
+        self.gauge = gauge
         lay.addWidget(gauge, 0, Qt.AlignVCenter)
+        self.setMinimumWidth(232)
+        self.setMaximumWidth(295)
+        self.setFixedHeight(114)
+
+
+class _HorizontalCardsStrip(AutoFadeScrollArea):
+    """Smooth horizontal scroll strip for propeller comparison cards (supports mouse-wheel horizontal scroll)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.setFixedHeight(130)
+        self.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+
+    def wheelEvent(self, event):
+        hbar = self.horizontalScrollBar()
+        if hbar.maximum() > 0:
+            dy = event.angleDelta().y() or event.angleDelta().x()
+            if dy != 0:
+                hbar.setValue(hbar.value() - int(dy * 0.65))
+                self._wake_bars()
+                event.accept()
+                return
+        super().wheelEvent(event)
 
 
 class TabComparison(QWidget):
@@ -132,28 +158,37 @@ class TabComparison(QWidget):
         self.skeleton_cmp.hide()
         root.addWidget(self.skeleton_cmp)
 
-        # Side-by-Side Propeller Cards + Rounded Pill Bar Card (matching smart-home layout!)
+        # Side-by-Side Propeller Cards (scrollable horizontally for 4+ props) + Anchored Vmax PillBar Card
         bento_top = QHBoxLayout()
         bento_top.setSpacing(12)
-        self._prop_cards_row = QHBoxLayout()
+
+        self._cards_strip = _HorizontalCardsStrip()
+        self._cards_inner = QWidget()
+        self._cards_inner.setAttribute(Qt.WA_TranslucentBackground, True)
+        self._prop_cards_row = QHBoxLayout(self._cards_inner)
+        self._prop_cards_row.setContentsMargins(0, 0, 4, 4)
         self._prop_cards_row.setSpacing(10)
-        bento_top.addLayout(self._prop_cards_row, 7)
+        self._cards_strip.setWidget(self._cards_inner)
+        bento_top.addWidget(self._cards_strip, 1)
 
         bar_card = FrostedGlassCard(radius=24, elevated=True)
+        bar_card.setMinimumWidth(236)
+        bar_card.setMaximumWidth(310)
+        bar_card.setFixedHeight(130)
         bl = QVBoxLayout(bar_card)
-        bl.setContentsMargins(16, 12, 16, 8)
-        bl.setSpacing(4)
+        bl.setContentsMargins(14, 10, 14, 6)
+        bl.setSpacing(2)
         bh = QHBoxLayout()
-        bh.addWidget(IconBadge("bolt", accent_role="accent", size=26))
+        bh.addWidget(IconBadge("bolt", accent_role="accent", size=24))
         bt = QLabel("Vmax (km/h)")
         bt.setObjectName("SectionTitle")
         bh.addWidget(bt)
         bh.addStretch()
         bl.addLayout(bh)
         self.pill_bars = PillBarChart(unit="")
-        self.pill_bars.setMinimumHeight(104)
+        self.pill_bars.setMinimumHeight(88)
         bl.addWidget(self.pill_bars)
-        bento_top.addWidget(bar_card, 3)
+        bento_top.addWidget(bar_card, 0)
         root.addLayout(bento_top)
 
         # Morphing Comparison Curves Card
@@ -194,7 +229,7 @@ class TabComparison(QWidget):
         self.tbl_cmp.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
         self.tbl_cmp.horizontalHeader().setMinimumSectionSize(56)
         style_modern_table(self.tbl_cmp, editable=False, row_height=36)
-        self.tbl_cmp.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.tbl_cmp.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.tbl_cmp.setMinimumHeight(156)
         tl.addWidget(self.tbl_cmp)
         root.addWidget(tbl_card)
@@ -208,6 +243,13 @@ class TabComparison(QWidget):
         self.btn_add_cur.setIcon(svg_icon("plus", pal.text_primary, 14))
         self.btn_refs.setIcon(svg_icon("compare", "#FFFFFF", 14))
         self.btn_rem.setIcon(svg_icon("trash", pal.text_secondary, 14))
+
+    def replay_gauge_animations(self):
+        for i in range(self._prop_cards_row.count()):
+            w = self._prop_cards_row.itemAt(i).widget()
+            if isinstance(w, _PropCompareCard):
+                w.gauge.replay_animation(delay_ms=40 + i * 90)
+        self.pill_bars.replay_animation()
 
     def set_loading_state(self, loading: bool):
         self.btn_refs.setEnabled(not loading)
@@ -241,12 +283,19 @@ class TabComparison(QWidget):
         best_fza = max(fz_as)
         best_v_idx = vmaxs.index(best_vmax) if vmaxs else 0
 
-        # Populate side-by-side propeller cards (up to 4) + PillBarChart
-        for idx, it in enumerate(items[:4]):
+        # Populate ALL side-by-side propeller cards inside the horizontal scroll strip + PillBarChart
+        for idx, it in enumerate(items):
             is_leader = abs(laps[idx] - best_lap) < 0.005
-            self._prop_cards_row.addWidget(_PropCompareCard(it, best_lap, is_leader), 1)
+            self._prop_cards_row.addWidget(_PropCompareCard(it, best_lap, is_leader))
+        self._prop_cards_row.addStretch(1)
 
-        short_names = [str(it.get("name", "?")).replace("F125_", "")[:8] for it in items]
+        # Fit table cleanly to show all compared rows (up to 8 visible without vertical scroll)
+        hdr_h = max(36, self.tbl_cmp.horizontalHeader().height())
+        need_h = min(340, hdr_h + max(3, len(items)) * 36 + 12)
+        self.tbl_cmp.setMinimumHeight(need_h)
+        self.tbl_cmp.setMaximumHeight(need_h)
+
+        short_names = [str(it.get("name", "?")).replace("F125_", "")[:7] for it in items]
         self.pill_bars.set_data(short_names, vmaxs, highlight_idx=best_v_idx, unit="")
 
         for r, item in enumerate(items):

@@ -707,9 +707,10 @@ class PillSegmentedControl(QWidget):
 
 class ArcGaugeWidget(QWidget):
     """
-    Signature Smart-Home Circular Ring Gauge (e.g., 80% Intensity / 65% Humidity / 25° Thermostat).
-    Features thick rounded arc, Orange->Yellow or Indigo gradient, soft sage-gray track,
-    smooth animated easing from 0 (or morphing between propellers), and tabular center readout.
+    Signature Smart-Home Circular Ring Gauge (e.g., η @ 128 / RPM Vmax).
+    Features thick rounded gradient arc, ambient bloom halo, velocity-reactive comet head orb,
+    ultra-fluid 920ms OutExpo sweep + numeric count-up, automatic replay on tab reveal,
+    and optically centered tabular readout.
     """
 
     def __init__(
@@ -718,7 +719,7 @@ class ArcGaugeWidget(QWidget):
         unit: str = "%",
         min_val: float = 0.0,
         max_val: float = 100.0,
-        variant: str = "gradient",  # "gradient" (orange->yellow) | "indigo"
+        variant: str = "gradient",  # "gradient" | "indigo"
         size: int = 128,
         stroke: float = 11.0,
         parent=None,
@@ -730,22 +731,72 @@ class ArcGaugeWidget(QWidget):
         self._max = float(max_val)
         self._variant = variant
         self._stroke = stroke
-        self._val = min_val
+        self._val = float(min_val)
+        self._target_val = float(min_val)
+        self._start_val = float(min_val)
+        self._has_value = False
+        self._pending_reveal = False
+        self._anim_t = 1.0
         self._fmt = "{:.1f}"
         self._subtext = title
         self.setFixedSize(size, size)
 
         self._anim = QVariantAnimation(self)
-        self._anim.setEasingCurve(QEasingCurve.OutCubic)
-        self._anim.valueChanged.connect(self._on_val)
+        self._anim.setEasingCurve(QEasingCurve.OutExpo)
+        self._anim.valueChanged.connect(self._on_anim_t)
+        self._delay_timer = QTimer(self)
+        self._delay_timer.setSingleShot(True)
+        self._delay_timer.timeout.connect(self._start_sweep)
         get_theme_manager().theme_changed.connect(self._on_theme_update)
 
     def _on_theme_update(self, _p=None):
         self.update()
 
-    def _on_val(self, v):
-        self._val = float(v)
+    def _on_anim_t(self, t):
+        ft = float(t)
+        self._anim_t = ft
+        self._val = self._start_val + (self._target_val - self._start_val) * ft
         self.update()
+
+    def _start_sweep(self):
+        dur = get_theme_manager().duration(920)
+        if dur <= 0:
+            self._val = self._target_val
+            self._anim_t = 1.0
+            self.update()
+            return
+        self._anim.stop()
+        self._anim.setDuration(dur)
+        self._anim.setStartValue(0.0)
+        self._anim.setEndValue(1.0)
+        self._anim.start()
+
+    def replay_animation(self, delay_ms: int = 0):
+        """Replay an ultra-fluid sweep from min_val -> target_val (used on tab reveal)."""
+        if not self._has_value:
+            return
+        self._delay_timer.stop()
+        self._anim.stop()
+        dur = get_theme_manager().duration(920)
+        if dur <= 0:
+            self._val = self._target_val
+            self._anim_t = 1.0
+            self.update()
+            return
+        self._start_val = self._min
+        self._val = self._min
+        self._anim_t = 0.0
+        self.update()
+        if delay_ms > 0:
+            self._delay_timer.start(int(delay_ms))
+        else:
+            self._start_sweep()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._pending_reveal and self._has_value:
+            self._pending_reveal = False
+            self.replay_animation(delay_ms=40)
 
     def set_value(self, value: float, fmt: str = "{:.1f}", unit: str | None = None, subtext: str | None = None, from_zero: bool = False):
         self._fmt = fmt
@@ -754,15 +805,28 @@ class ArcGaugeWidget(QWidget):
         if subtext is not None:
             self._subtext = subtext
         target = float(value)
-        dur = get_theme_manager().duration(620)
+        self._target_val = target
+        self._has_value = True
+        self._delay_timer.stop()
+        dur = get_theme_manager().duration(920)
         if dur <= 0:
             self._val = target
+            self._anim_t = 1.0
             self.update()
             return
+        if not self.isVisible():
+            # Defer dramatic sweep until the user actually opens this tab!
+            self._pending_reveal = True
+            self._val = self._min
+            self._anim_t = 0.0
+            self.update()
+            return
+        self._pending_reveal = False
+        self._start_val = self._min if from_zero else self._val
         self._anim.stop()
         self._anim.setDuration(dur)
-        self._anim.setStartValue(self._min if from_zero else self._val)
-        self._anim.setEndValue(target)
+        self._anim.setStartValue(0.0)
+        self._anim.setEndValue(1.0)
         self._anim.start()
 
     def paintEvent(self, event):
@@ -778,6 +842,18 @@ class ArcGaugeWidget(QWidget):
 
         frac = max(0.0, min(1.0, (self._val - self._min) / max(1e-6, self._max - self._min)))
         if frac > 0.005:
+            # Momentum factor peaks mid-sweep and settles softly at 1.0
+            motion_energy = math.sin(math.pi * max(0.0, min(1.0, self._anim_t)))
+            head_col = parse_color(pal.indigo_end if self._variant == "indigo" else pal.accent_end)
+            span = int(-360.0 * frac * 16.0)
+
+            # Soft ambient bloom glow beneath the active arc (intensifies during sweep!)
+            glow_a = int(round((28 + 46 * motion_energy) * (1.25 if pal.is_dark else 1.0)))
+            glow_col = QColor(head_col.red(), head_col.green(), head_col.blue(), min(110, glow_a))
+            p.setPen(QPen(glow_col, self._stroke + 4.5 + 2.5 * motion_energy, Qt.SolidLine, Qt.RoundCap))
+            p.drawArc(rect, 90 * 16, span)
+
+            # Crisp primary gradient arc
             grad = QLinearGradient(rect.left(), rect.top(), rect.right(), rect.bottom())
             if self._variant == "indigo":
                 grad.setColorAt(0.0, parse_color(pal.indigo))
@@ -786,23 +862,22 @@ class ArcGaugeWidget(QWidget):
                 grad.setColorAt(0.0, parse_color(pal.accent_start))
                 grad.setColorAt(1.0, parse_color(pal.accent_end))
             p.setPen(QPen(QBrush(grad), self._stroke, Qt.SolidLine, Qt.RoundCap))
-            span = int(-360.0 * frac * 16.0)
             p.drawArc(rect, 90 * 16, span)
 
-            # Luminous liquid head orb along moving arc tip
+            # Luminous liquid comet head orb along moving arc tip
             ang_rad = math.radians(90.0 - 360.0 * frac)
             rx = rect.width() * 0.5
             ry = rect.height() * 0.5
             hx = rect.center().x() + rx * math.cos(ang_rad)
             hy = rect.center().y() - ry * math.sin(ang_rad)
-            head_col = parse_color(pal.indigo_end if self._variant == "indigo" else pal.accent_end)
-            halo = QRadialGradient(QPointF(hx, hy), self._stroke * 1.35)
-            halo.setColorAt(0.0, QColor(255, 255, 255, 210))
-            halo.setColorAt(0.42, QColor(head_col.red(), head_col.green(), head_col.blue(), 130))
+            orb_r = self._stroke * (1.15 + 0.35 * motion_energy)
+            halo = QRadialGradient(QPointF(hx, hy), orb_r * 1.25)
+            halo.setColorAt(0.0, QColor(255, 255, 255, min(255, int(215 + 40 * motion_energy))))
+            halo.setColorAt(0.42, QColor(head_col.red(), head_col.green(), head_col.blue(), min(220, int(135 + 65 * motion_energy))))
             halo.setColorAt(1.0, QColor(head_col.red(), head_col.green(), head_col.blue(), 0))
             p.setPen(Qt.NoPen)
             p.setBrush(QBrush(halo))
-            p.drawEllipse(QPointF(hx, hy), self._stroke * 1.15, self._stroke * 1.15)
+            p.drawEllipse(QPointF(hx, hy), orb_r, orb_r)
 
         # Center bold tabular readout + subtle caption optically centered as one unified block!
         val_txt = f"{self._fmt.format(self._val)}{self._unit}"
@@ -895,6 +970,22 @@ class PillBarChart(QWidget):
             self._display_vals = list(self._values)
             self.update()
             return
+        self._anim.stop()
+        self._anim.setDuration(dur)
+        self._anim.setStartValue(0.0)
+        self._anim.setEndValue(1.0)
+        self._anim.start()
+
+    def replay_animation(self):
+        if not self._values:
+            return
+        dur = get_theme_manager().duration(760)
+        if dur <= 0:
+            self._display_vals = list(self._values)
+            self.update()
+            return
+        self._start_vals = [0.0] * len(self._values)
+        self._display_vals = [0.0] * len(self._values)
         self._anim.stop()
         self._anim.setDuration(dur)
         self._anim.setStartValue(0.0)
@@ -1733,6 +1824,31 @@ class AnimatedStatusGlyph(QWidget):
             p.setPen(QPen(col, 1.85, Qt.SolidLine, Qt.RoundCap))
             p.drawLine(QPointF(cx - d, cy - d), QPointF(cx + d, cy + d))
             p.drawLine(QPointF(cx + d, cy - d), QPointF(cx - d, cy + d))
+        elif st == "cancelled":
+            col = parse_color(pal.warning)
+            fill = QColor(col.red(), col.green(), col.blue(), 30)
+            p.setPen(QPen(col, 1.5))
+            p.setBrush(fill)
+            p.drawEllipse(ring_rect)
+            # Centered stop square
+            s = r * 0.34
+            p.setPen(Qt.NoPen)
+            p.setBrush(col)
+            p.drawRoundedRect(QRectF(cx - s, cy - s, s * 2.0, s * 2.0), 1.4, 1.4)
+        elif st == "paused":
+            col = parse_color(pal.warning)
+            fill = QColor(col.red(), col.green(), col.blue(), 30)
+            p.setPen(QPen(col, 1.5))
+            p.setBrush(fill)
+            p.drawEllipse(ring_rect)
+            # Centered twin pause bars
+            bh = r * 0.68
+            bw = max(1.6, r * 0.20)
+            gap = r * 0.16
+            p.setPen(Qt.NoPen)
+            p.setBrush(col)
+            p.drawRoundedRect(QRectF(cx - gap - bw, cy - bh * 0.5, bw, bh), 0.9, 0.9)
+            p.drawRoundedRect(QRectF(cx + gap, cy - bh * 0.5, bw, bh), 0.9, 0.9)
         else:
             # 'queued': concentric hairline ring + subtle centered waiting dot (never an empty circle!)
             col = parse_color(pal.text_muted)

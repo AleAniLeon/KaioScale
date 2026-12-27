@@ -2,6 +2,19 @@
 
 Tutte le modifiche rilevanti a **KaioScale** sono documentate in questo file.
 
+## [2.1.1] — Fix Pale 3D, Dock Eliche, Annullamento/Chiusura CFD, Glass Live, Animazioni Anelli, Confronto 4+ Eliche & Auto-Riavvio OTA
+
+### Corretto
+- **Rilevamento pale 3D nel viewer:** ho sostituito la divisione fissa a settori angolari (`0°/120°/240°`) con una segmentazione topologica a componenti connesse 3D sulla mesh esterna delle pale (più raccordo al mozzo per prossimità 3D) e picking frontale al passaggio del mouse, eliminando il taglio visivo a metà pala su geometrie con forte skew/avvolgimento.
+- **Dock inferiore eliche (`+`):** corretto il disallineamento della pillola attiva quando si aggiunge un'elica personalizzata tramite il pulsante `+`, riallineando il layout e applicando un clip rigoroso all'interno della barra.
+- **Annullamento simulazione CFD & chiusura app:** premendo *Annulla* il punto attivo (es. Punto A) passa subito allo stato *Annullato* fermando l'indicatore di avanzamento; alla chiusura della finestra durante una simulazione OpenFOAM viene mostrato un avviso di conferma e tutti i processi OpenFOAM/MPI/WSL attivi vengono comunque terminati in modo pulito.
+- **Controlli Trasparenza, Sfocatura desktop, Tinta ed Effetti live:** collegati in tempo reale tutti i controlli *Liquid Glass* su finestre, card e impostazioni, adottando `SetWindowCompositionAttribute` (`WCA_ACCENT_POLICY`) con alpha/sfocatura dinamici su Windows 10/11 e rendendo reattivi `Trasparenza`, `Sfocatura desktop`, `Tinta` e `Intensità effetti` su tutta l'escursione `0–100%`.
+- **Scheda Confronto con 4+ eliche:** inserita una fascia orizzontale scorrevole (anche con rotella del mouse) per tutte le card elica confrontate mantenendo sempre visibile la card *Vmax (km/h)* a destra e adattando l'altezza della tabella riepilogativa per non tagliare le righe.
+- **Riavvio automatico dopo aggiornamento OTA:** reso più robusto lo script di applicazione OTA (`apply_ota_update.ps1`) con rilascio garantito del PID precedente, rilancio esplicito in finestra normale (`-WindowStyle Normal`) e fallback tramite `explorer.exe` così l'app si riapre da sola aggiornata dopo aver premuto *Installa*.
+
+### Aggiunto
+- **Animazioni fluide sugli anelli (`ArcGaugeWidget`):** aggiunta animazione `OutExpo` da `920 ms` con alone luminoso dinamico, testa luminosa reattiva e conteggio numerico sincronizzato che si attiva automaticamente ogni volta che si apre la scheda *Risultati* o *Confronto*.
+
 ## [2.1.0] — Trasparenza Desktop Reale, Fix CFD `[WinError 6]` & Rifinitura Completa UI
 
 ### Corretto

@@ -419,6 +419,9 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
 
     def _on_glass_settings_changed(self):
         apply_window_backdrop(self, is_dark=get_theme_manager().palette.is_dark, transient=False)
+        cw = self.centralWidget()
+        if cw is not None:
+            cw.update()
         self.update()
 
     def _wire_signals(self):
@@ -612,6 +615,10 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
     def _on_tab_changed(self, idx: int):
         if 0 <= idx < len(_PAGE_TITLES):
             self.lbl_page_title.setText(_PAGE_TITLES[idx])
+        if idx == 3:
+            self.tab_res.replay_gauge_animations()
+        elif idx == 4:
+            self.tab_cmp.replay_gauge_animations()
         if idx in self._revealed_tabs or _is_headless():
             return
         self._revealed_tabs.add(idx)
@@ -898,6 +905,9 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
     def _cancel_cfd(self):
         if self._worker and self._worker.isRunning():
             self._worker.request_cancel()
+            self.tab_sim.btn_cancel.setEnabled(False)
+            self.tab_sim.btn_pause.setEnabled(False)
+            self.tab_sim.mark_cancelled()
             self.toasts.show_toast("Simulazione CFD annullata.", kind="warning")
 
     def _on_cfd_batch_finished(self, info: dict):
@@ -922,11 +932,14 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
                 self._run_fast_physics(switch_tab=True)
             return
         if info.get("paused"):
+            self.tab_sim.mark_paused()
             self.toasts.show_toast("Simulazione CFD in pausa su disco. Premi Avvia per riprendere.", kind="info", duration_ms=4200)
             return
-        if not info.get("cancelled"):
-            self.toasts.show_toast("Simulazione CFD OpenFOAM completata!", kind="success")
-            self._run_fast_physics(switch_tab=True)
+        if info.get("cancelled"):
+            self.tab_sim.mark_cancelled()
+            return
+        self.toasts.show_toast("Simulazione CFD OpenFOAM completata!", kind="success")
+        self._run_fast_physics(switch_tab=True)
 
     def _run_fast_physics(self, switch_tab: bool = True):
         if self._prop_data is None:
@@ -1209,3 +1222,36 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
             self.toasts.show_toast(f"Verifica aggiornamenti fallita: {info.get('error', '')}", kind="warning")
         else:
             self.toasts.show_toast(f"KaioScale v{APP_VERSION} è già all'ultima versione.", kind="success")
+
+    def closeEvent(self, event):
+        if self._worker and self._worker.isRunning():
+            if not _is_headless():
+                dlg = GlassDialog(
+                    self,
+                    title="Simulazione CFD in corso",
+                    message=(
+                        "È attualmente in corso una simulazione CFD OpenFOAM.\n\n"
+                        "Sei sicuro di voler chiudere KaioScale? "
+                        "La simulazione e tutti i processi OpenFOAM attivi verranno interrotti immediatamente."
+                    ),
+                    kind="warning",
+                    buttons=[
+                        ("Continua Simulazione", "cancel", ""),
+                        ("Interrompi e Chiudi", "confirm", "DangerBtn"),
+                    ],
+                )
+                dlg.exec()
+                if dlg.chosen_action != "confirm":
+                    event.ignore()
+                    return
+            try:
+                self._worker.terminate_now(timeout_ms=3500)
+            except Exception:
+                pass
+        try:
+            self._desktop_lum_timer.stop()
+            self._param_recompute_timer.stop()
+            self._load_timeout_timer.stop()
+        except Exception:
+            pass
+        super().closeEvent(event)
