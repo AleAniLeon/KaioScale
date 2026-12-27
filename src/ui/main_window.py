@@ -240,6 +240,11 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
         self._load_timeout_timer.setSingleShot(True)
         self._load_timeout_timer.timeout.connect(self._on_prop_load_timeout)
 
+        self._glass_sync_timer = QTimer(self)
+        self._glass_sync_timer.setSingleShot(True)
+        self._glass_sync_timer.setInterval(24)
+        self._glass_sync_timer.timeout.connect(self._apply_glass_settings_debounced)
+
         self._build_ui()
         self._wire_signals()
         self._wire_shortcuts()
@@ -418,6 +423,12 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
             QTimer.singleShot(150, self._poll_desktop_luminance)
 
     def _on_glass_settings_changed(self):
+        if _is_headless():
+            self._apply_glass_settings_debounced()
+        else:
+            self._glass_sync_timer.start()
+
+    def _apply_glass_settings_debounced(self):
         apply_window_backdrop(self, is_dark=get_theme_manager().palette.is_dark, transient=False)
         cw = self.centralWidget()
         if cw is not None:
@@ -708,6 +719,10 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
         self._load_timeout_timer.stop()
         self.loading_sheet.hide_loading()
         self.tab_prop.set_loading_skeleton(False)
+        cw = self.centralWidget()
+        if cw is not None:
+            cw.update()
+        self.update()
 
     def _show_prop_load_error(self, path: str, err: str, auto_sim: bool):
         log_file = get_logs_dir() / "kaioscale.log"
@@ -1182,6 +1197,11 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
         dlg = SettingsDialog(self)
         dlg.open_env_wizard_requested.connect(self._open_env_wizard)
         dlg.exec()
+        dlg.deleteLater()
+        cw = self.centralWidget()
+        if cw is not None:
+            cw.update()
+        self.update()
 
     def _open_about_dialog(self):
         dlg = AboutDialog(self, lang=self.lang)

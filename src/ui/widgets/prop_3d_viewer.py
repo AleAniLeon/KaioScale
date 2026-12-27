@@ -336,8 +336,7 @@ class _PropHudOverlay(QWidget):
         super().__init__(parent)
         self._canvas_getter = canvas_getter
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        self.setAttribute(Qt.WA_TranslucentBackground, True)
-        self.setAttribute(Qt.WA_NoSystemBackground, True)
+        self.setAutoFillBackground(False)
 
     def paintEvent(self, event):
         c = self._canvas_getter()
@@ -730,7 +729,6 @@ class _SoftwarePropCanvas(_CameraMixin, QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setAutoFillBackground(False)
         self.setAcceptDrops(True)
         self.setMouseTracking(True)
@@ -906,7 +904,6 @@ if _HAS_GL and QOpenGLContext is not None and QOpenGLFramebufferObject is not No
 
         def __init__(self, parent=None):
             super().__init__(parent)
-            self.setAttribute(Qt.WA_TranslucentBackground, True)
             self.setAutoFillBackground(False)
             self.setAcceptDrops(True)
             self.setMouseTracking(True)
@@ -1231,7 +1228,8 @@ class Propeller3DWidget(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        if parent is None:
+            self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setAutoFillBackground(False)
         self.setMinimumHeight(360)
         if _HAS_GL and QOpenGLContext is not None and QOpenGLFramebufferObject is not None:

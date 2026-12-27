@@ -257,9 +257,30 @@ class SettingsDialog(QDialog):
         tm.glass_changed.connect(self._sync_glass_controls)
         tm.glass_changed.connect(self._on_live_glass)
 
+    def _disconnect_theme_signals(self):
+        tm = get_theme_manager()
+        for sig, slot in (
+            (tm.theme_changed, self._on_live_theme),
+            (tm.glass_changed, self._sync_glass_controls),
+            (tm.glass_changed, self._on_live_glass),
+        ):
+            try:
+                sig.disconnect(slot)
+            except Exception:
+                pass
+
+    def done(self, result):
+        self._disconnect_theme_signals()
+        super().done(result)
+
+    def closeEvent(self, event):
+        self._disconnect_theme_signals()
+        super().closeEvent(event)
+
     def _on_live_glass(self):
-        apply_window_backdrop(self, is_dark=get_theme_manager().palette.is_dark, transient=True)
-        self.update()
+        if self.isVisible():
+            apply_window_backdrop(self, is_dark=get_theme_manager().palette.is_dark, transient=True)
+            self.update()
 
     def _make_slider_row(self, parent_lay, label: str, lo: int, hi: int, val: int, unit: str) -> GlassSlider:
         row = QHBoxLayout()

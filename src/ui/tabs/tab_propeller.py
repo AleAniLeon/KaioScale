@@ -319,7 +319,7 @@ class TabPropeller(QWidget):
 
     def _browse_file(self):
         fp, _ = QFileDialog.getOpenFileName(
-            self,
+            self.window(),
             "Seleziona Elica STEP o STL",
             "",
             "CAD Elica (*.stp *.step *.stl);;Tutti i file (*.*)",

@@ -2,6 +2,11 @@
 
 Tutte le modifiche rilevanti a **KaioScale** sono documentate in questo file.
 
+## [2.1.2] — Fix Sdoppiamento Finestra & Hardening Backing Store Trasparente
+
+### Corretto
+- **Fix definitivo dello sdoppiamento della finestra interna:** ho rimosso `WA_TranslucentBackground` dai widget figli (`FrostedGlassCard`, `GlassInnerContainer`, viewer 3D), aggiunto la pulizia esplicita del backing store in `GlassBackdropWidget.paintEvent`, eliminato i `QPainter` annidati durante la rigenerazione della cache delle card, debouncizzato e messo in cache le chiamate DWM Win32 (`DwmExtendFrameIntoClientArea` / `WCA_ACCENT_POLICY`, senza applicarle ai dialoghi standard incorniciati), disconnesso i segnali di `SettingsDialog` alla chiusura e ancorato `QFileDialog` alla finestra principale.
+
 ## [2.1.1] — Fix Pale 3D, Dock Eliche, Annullamento/Chiusura CFD, Glass Live, Animazioni Anelli, Confronto 4+ Eliche & Auto-Riavvio OTA
 
 ### Corretto

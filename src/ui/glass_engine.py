@@ -300,14 +300,21 @@ class GlassBackdropWidget(QWidget):
         eff_trans = tm.effective_transparency / 100.0
         tint_f = tm.glass_tint / 100.0
 
+        # Always clear dirty rect to pure transparent first on WA_TranslucentBackground top-level windows
+        # so partial child repaints, modal closes, or 100% transparency NEVER leave doubled/ghost pixels!
+        p = QPainter(self)
+        p.setCompositionMode(QPainter.CompositionMode_Source)
+        p.fillRect(event.rect(), Qt.transparent)
+        p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+
         # At 100% window transparency, leave the outer window canvas 100% see-through (alpha=0)
-        # so the real Windows desktop & windows behind KaioScale shine directly through!
+        # so the real Windows/macOS desktop & windows behind KaioScale shine directly through!
         bg_opacity = max(0.0, min(1.0, (1.0 - eff_trans) * (0.28 + 0.72 * tint_f)))
         if bg_opacity <= 0.004:
+            p.end()
             return
 
         pm = self.backdrop_pixmap()
-        p = QPainter(self)
         p.setOpacity(bg_opacity)
         p.drawPixmap(0, 0, pm)
 
@@ -601,7 +608,7 @@ class FrostedGlassCard(QFrame):
         self._accent_border_hex: str | None = None
         self._shell_pm: QPixmap | None = None
         self._shell_key: tuple | None = None
-        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAutoFillBackground(False)
         self.setMouseTracking(True)
         self.setObjectName("CardAccent" if accent else "Card")
         tm = get_theme_manager()
@@ -663,7 +670,6 @@ class FrostedGlassCard(QFrame):
             return
         tm = get_theme_manager()
         pal = tm.palette
-        p = QPainter(self)
         border = None
         if self._accent_border_hex:
             c = parse_color(self._accent_border_hex)
@@ -674,7 +680,8 @@ class FrostedGlassCard(QFrame):
             c.setAlpha(145)
             border = c
 
-        # Fast-path: when card is at rest (not hovered / tilted), blit complete cached glass card (< 0.08 ms)!
+        # Fast-path: build/update cached glass shell pixmap BEFORE opening QPainter(self)
+        # (never nest QPainter(pm) inside an active QPainter(self) on a translucent backing store!).
         if self._hover_pos is None and self._tilt_x == 0.0 and self._tilt_y == 0.0:
             r = QRectF(self.rect()).adjusted(5.0, 3.0, -5.0, -8.0) if self._elevated else QRectF(self.rect()).adjusted(1.0, 1.0, -1.0, -1.0)
             dpr = max(1.0, float(self.devicePixelRatioF()))
@@ -725,6 +732,7 @@ class FrostedGlassCard(QFrame):
                 sp.end()
                 self._shell_pm = pm
                 self._shell_key = skey
+            p = QPainter(self)
             p.drawPixmap(0, 0, self._shell_pm)
             p.end()
             return
@@ -735,6 +743,7 @@ class FrostedGlassCard(QFrame):
             r = QRectF(self.rect()).adjusted(5.0 + tx * 0.4, 3.0 + ty * 0.4, -5.0 + tx * 0.4, -8.0 + ty * 0.4)
         else:
             r = QRectF(self.rect()).adjusted(1.0, 1.0, -1.0, -1.0)
+        p = QPainter(self)
         paint_frosted_surface(
             p,
             self,

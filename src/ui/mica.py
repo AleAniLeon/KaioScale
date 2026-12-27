@@ -128,6 +128,10 @@ def set_window_exclude_from_capture(hwnd: int, exclude: bool) -> bool:
         return False
 
 
+_DWM_LAST_STATE: dict[int, tuple] = {}
+_DWM_FRAME_EXTENDED: set[int] = set()
+
+
 def apply_window_backdrop(
     widget,
     is_dark: bool = True,
@@ -143,6 +147,10 @@ def apply_window_backdrop(
     if os.name != "nt" or os.environ.get("QT_QPA_PLATFORM") == "offscreen":
         return False
     try:
+        from PySide6.QtCore import Qt
+
+        if hasattr(widget, "isVisible") and not widget.isVisible():
+            return False
         hwnd = int(widget.winId())
         if not hwnd:
             return False
@@ -155,30 +163,28 @@ def apply_window_backdrop(
         d_blur = tm.desktop_blur
         tint_pct = tm.glass_tint
         forced_opaque = tm.is_forced_opaque
+        is_translucent = bool(widget.testAttribute(Qt.WA_TranslucentBackground))
 
         dwmapi = ctypes.windll.dwmapi
         DwmSetWindowAttribute = dwmapi.DwmSetWindowAttribute
         DwmSetWindowAttribute.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint]
         DwmSetWindowAttribute.restype = ctypes.c_long
 
-        # 1. Extend DWM glass sheet into client area so WA_TranslucentBackground alpha composites directly with desktop!
-        extend_dwm_frame_into_client_area(hwnd)
-
-        # 2. Immersive dark/light non-client shadow & system menu polarity
-        dark_val = ctypes.c_int(1 if is_dark else 0)
-        for attr in (20, 19):
-            if DwmSetWindowAttribute(ctypes.c_void_p(hwnd), attr, ctypes.byref(dark_val), ctypes.sizeof(dark_val)) == 0:
-                break
-
-        # 3. Windows 11 rounded corners (`DWMWA_WINDOW_CORNER_PREFERENCE = 33`, `DWMWCP_ROUND = 2`)
-        if _is_windows_11():
-            corner_pref = ctypes.c_int(2)
-            DwmSetWindowAttribute(
-                ctypes.c_void_p(hwnd),
-                33,
-                ctypes.byref(corner_pref),
-                ctypes.sizeof(corner_pref),
-            )
+        # Standard framed (non-translucent) dialogs only need dark titlebar + Win11 rounded corners!
+        # Never call DwmExtendFrameIntoClientArea(-1) or WCA_ACCENT_POLICY on opaque framed dialogs.
+        if not is_translucent:
+            s_key = ("opaque", bool(is_dark))
+            if _DWM_LAST_STATE.get(hwnd) == s_key:
+                return True
+            dark_val = ctypes.c_int(1 if is_dark else 0)
+            for attr in (20, 19):
+                if DwmSetWindowAttribute(ctypes.c_void_p(hwnd), attr, ctypes.byref(dark_val), ctypes.sizeof(dark_val)) == 0:
+                    break
+            if _is_windows_11():
+                corner_pref = ctypes.c_int(2)
+                DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 33, ctypes.byref(corner_pref), ctypes.sizeof(corner_pref))
+            _DWM_LAST_STATE[hwnd] = s_key
+            return True
 
         # Pure crystal transparency (100%) or Desktop Blur = 0% or OS forced-opaque -> disable system blur backdrop!
         want_blur = (not forced_opaque) and (d_blur > 0) and (eff_trans < 100) and (not in_sizemove)
@@ -197,35 +203,38 @@ def apply_window_backdrop(
             ),
         )
         abgr = ((acrylic_alpha & 0xFF) << 24) | ((c.blue() & 0xFF) << 16) | ((c.green() & 0xFF) << 8) | (c.red() & 0xFF)
+        accent_state = (4 if (d_blur >= 18 or transient) else 3) if want_blur else 0
 
-        if _is_windows_11_22h2():
-            # Disable conflicting DWMWA_SYSTEMBACKDROP_TYPE first so WCA_ACCENT_POLICY controls blur cleanly
-            # on frameless WA_TranslucentBackground windows (and responds live to desktop_blur/tint/transparency!).
-            none_val = ctypes.c_int(1)  # DWMSBT_NONE
-            DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 38, ctypes.byref(none_val), ctypes.sizeof(none_val))
-
-            if not want_blur:
-                _apply_win_accent(hwnd, 0, 0)
-                return True
-
-            accent_state = 4 if (d_blur >= 18 or transient) else 3  # Acrylic vs light BlurBehind
-            if _apply_win_accent(hwnd, accent_state, abgr):
-                return True
-
-            # Fallback to DWMWA_SYSTEMBACKDROP_TYPE if WCA_ACCENT_POLICY is unavailable
-            btype = 3 if (transient or eff_trans >= 18 or d_blur >= 35) else 2
-            backdrop_val = ctypes.c_int(btype)
-            DwmSetWindowAttribute(
-                ctypes.c_void_p(hwnd),
-                38,
-                ctypes.byref(backdrop_val),
-                ctypes.sizeof(backdrop_val),
-            )
+        state_key = ("glass", bool(is_dark), bool(want_blur), int(accent_state), int(abgr if want_blur else 0))
+        if _DWM_LAST_STATE.get(hwnd) == state_key:
             return True
 
-        # Windows 10 (and Win11 21H2) fallback: SetWindowCompositionAttribute Acrylic with dynamic alpha
-        accent_state = (4 if d_blur >= 18 else 3) if want_blur else 0
-        _apply_win_accent(hwnd, accent_state, abgr if want_blur else 0)
+        # 1. Extend DWM glass sheet ONCE per HWND (re-calling during live slider drags can desync Qt6 backing store!)
+        if hwnd not in _DWM_FRAME_EXTENDED:
+            extend_dwm_frame_into_client_area(hwnd)
+            _DWM_FRAME_EXTENDED.add(hwnd)
+            if _is_windows_11():
+                corner_pref = ctypes.c_int(2)
+                DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 33, ctypes.byref(corner_pref), ctypes.sizeof(corner_pref))
+            if _is_windows_11_22h2():
+                none_val = ctypes.c_int(1)  # DWMSBT_NONE so WCA_ACCENT_POLICY owns blur cleanly
+                DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 38, ctypes.byref(none_val), ctypes.sizeof(none_val))
+
+        # 2. Immersive dark/light non-client shadow & system menu polarity
+        dark_val = ctypes.c_int(1 if is_dark else 0)
+        for attr in (20, 19):
+            if DwmSetWindowAttribute(ctypes.c_void_p(hwnd), attr, ctypes.byref(dark_val), ctypes.sizeof(dark_val)) == 0:
+                break
+
+        # 3. Apply live blur / disable blur via WCA_ACCENT_POLICY (with Win11 fallback if unavailable)
+        if not want_blur:
+            _apply_win_accent(hwnd, 0, 0)
+        elif not _apply_win_accent(hwnd, accent_state, abgr) and _is_windows_11_22h2():
+            btype = 3 if (transient or eff_trans >= 18 or d_blur >= 35) else 2
+            backdrop_val = ctypes.c_int(btype)
+            DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 38, ctypes.byref(backdrop_val), ctypes.sizeof(backdrop_val))
+
+        _DWM_LAST_STATE[hwnd] = state_key
         return True
     except Exception:
         return False
