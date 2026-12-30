@@ -239,7 +239,7 @@ def test_gui_offscreen_smoke():
     app = QApplication.instance() or QApplication([])
     win = KaioScaleMainWindow(lang="it", autoload_default=True)
     win._load_all_3_examples_into_comparison()
-    assert win.tabs.count() == 6
+    assert win.tabs.count() == 7
     assert len(win._comparison_items) >= 1
     for i in range(win.tabs.count()):
         win.tabs.setCurrentIndex(i)
@@ -545,6 +545,7 @@ def test_v2_bugfixes_radial_table_sim_log_lap_consistency_and_themes():
         "4. Risultati",
         "5. Confronto",
         "6. Export",
+        "Telemetrie",
     ]
     assets = ROOT / "assets"
     for fn in ("icon.ico", "logo_256.png", "logo_light.svg", "logo_dark.svg", "logo_mono.svg"):

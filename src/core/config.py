@@ -172,6 +172,13 @@ def get_updates_dir() -> Path:
     return d
 
 
+def get_telemetry_dir() -> Path:
+    """Isolated writable directory for the independent Telemetry module (SQLite DB, NPZ, originals)."""
+    d = get_data_root() / "telemetry"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
 def detect_physical_cpu_cores() -> int:
     """
     Detect true physical CPU cores (excluding SMT/HyperThreading logical siblings).

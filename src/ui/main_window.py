@@ -37,7 +37,7 @@ from src.core.config import (
     get_logs_dir,
     detect_default_mpi_cores,
 )
-from src.core.version import APP_VERSION
+from src.core.version import APP_RELEASE_NAME, APP_VERSION, APP_VERSION_SHORT
 from src.core.updater import UpdateCheckWorker
 from src.geometry.step_loader import load_propeller_file
 from src.geometry.stl_export import export_aligned_stl
@@ -68,6 +68,7 @@ from .tabs import (
     TabResults,
     TabComparison,
     TabExport,
+    TabTelemetry,
     EasyModeView,
 )
 from .tabs.easy_mode_view import EASY_SCENARIOS
@@ -88,6 +89,7 @@ _PAGE_TITLES = [
     "Risultati",
     "Confronto",
     "Export",
+    "Telemetrie",
 ]
 
 
@@ -202,7 +204,7 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
         super().__init__()
         self._init_frameless_glass_window()
         self.lang = lang
-        self.setWindowTitle(f"KaioScale v{APP_VERSION} — UIM Formula 125 Hydro GP")
+        self.setWindowTitle(f"{APP_RELEASE_NAME} (v{APP_VERSION}) — UIM Formula 125 Hydro GP")
         self.resize(1380, 880)
         self.setMinimumSize(1280, 720)
 
@@ -319,10 +321,10 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
         )
         self.theme_switch.currentChanged.connect(self._on_theme_pill_changed)
 
-        self.btn_upd_top = GlassButton(f"v{APP_VERSION}")
+        self.btn_upd_top = GlassButton(APP_VERSION_SHORT)
         self.btn_upd_top.setObjectName("GhostBtn")
         self.btn_upd_top.setFixedHeight(34)
-        self.btn_upd_top.setToolTip("Controlla aggiornamenti OTA opzionali su GitHub Releases.")
+        self.btn_upd_top.setToolTip(f"{APP_RELEASE_NAME} (v{APP_VERSION}) — Controlla aggiornamenti OTA opzionali su GitHub Releases.")
         self.btn_upd_top.clicked.connect(lambda: self._check_updates(silent=False))
 
         self.btn_glass_top = GlassButton("")
@@ -379,6 +381,7 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
         self.tab_res = TabResults(lang=self.lang)
         self.tab_cmp = TabComparison(lang=self.lang)
         self.tab_exp = TabExport(lang=self.lang)
+        self.tab_tel = TabTelemetry(lang=self.lang)
 
         self.tabs.addTab(self.tab_prop, "1. Elica", icon_name="propeller")
         self.tabs.addTab(self.tab_params, "2. Parametri", icon_name="sliders")
@@ -386,6 +389,7 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
         self.tabs.addTab(self.tab_res, "4. Risultati", icon_name="chart")
         self.tabs.addTab(self.tab_cmp, "5. Confronto", icon_name="compare")
         self.tabs.addTab(self.tab_exp, "6. Export", icon_name="export")
+        self.tabs.addTab(self.tab_tel, "Telemetrie", icon_name="telemetry")
 
         self.toasts = ToastManager(self)
         self.loading_sheet = LoadingSheet(parent=self)
@@ -399,7 +403,7 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
         self.status_dot = StatusDotWidget(size=12)
         self.lbl_status_msg = QLabel("KaioScale pronto.")
         self.lbl_status_msg.setObjectName("MutedText")
-        self.lbl_status_right = QLabel(f"KaioScale v{APP_VERSION}  •  UIM Formula 125 Hydro GP")
+        self.lbl_status_right = QLabel(f"{APP_RELEASE_NAME} (v{APP_VERSION})  •  UIM Formula 125 Hydro GP")
         self.lbl_status_right.setObjectName("MutedText")
         sbl.addWidget(self.status_dot, 0, Qt.AlignVCenter)
         sbl.addWidget(self.lbl_status_msg, 1, Qt.AlignVCenter)
@@ -467,6 +471,7 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
         self.tab_exp.export_pdf_requested.connect(self._on_export_pdf)
         self.tab_exp.export_csv_requested.connect(self._on_export_csv)
         self.tab_exp.export_json_requested.connect(self._on_export_json)
+        self.tab_tel.toast_requested.connect(lambda msg, kind: self.toasts.show_toast(msg, kind=kind))
 
         self.easy_view.select_example_requested.connect(lambda fn: self._load_example_prop(fn, auto_sim=True))
         self.easy_view.load_custom_file_requested.connect(lambda p: self._load_prop_path(p, auto_sim=True))
@@ -475,7 +480,7 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
         self.easy_view.show_details_pro_requested.connect(self._open_pro_details_from_easy)
 
     def _wire_shortcuts(self):
-        for i in range(6):
+        for i in range(self.tabs.count()):
             sc = QShortcut(QKeySequence(f"Ctrl+{i + 1}"), self)
             sc.activated.connect(lambda idx=i: self.tabs.setCurrentIndex(idx))
         sc_set = QShortcut(QKeySequence("Ctrl+,"), self)
@@ -627,6 +632,8 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
     def _on_tab_changed(self, idx: int):
         if 0 <= idx < len(_PAGE_TITLES):
             self.lbl_page_title.setText(_PAGE_TITLES[idx])
+        # Keep the Telemetrie section strictly independent of the propeller bottom selector dock
+        self.tabs.bottom_bar.setVisible(idx != 6)
         if idx == 3:
             self.tab_res.replay_gauge_animations()
         elif idx == 4:

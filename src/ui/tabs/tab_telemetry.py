@@ -1,0 +1,1324 @@
+"""
+Page 7 - TELEMETRIE: Independent Telemetry Acquisition, Archive, and Race-Studio-Grade
+Lap Analysis Workspace for KaioScale V3.
+
+Completely decoupled from CFD (`src/cfd/`), propeller CAD (`src/geometry/`), and F125
+propeller physics (`src/physics/`). Persists all data in `<data_root>/telemetry/`.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QColorDialog,
+    QComboBox,
+    QDialog,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFormLayout,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QSplitter,
+    QStackedWidget,
+    QTableWidget,
+    QTableWidgetItem,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
+
+from src.core.config import get_exports_dir
+from src.telemetry.analysis import (
+    LapComparisonResult,
+    build_session_summary,
+    compare_laps,
+)
+from src.telemetry.database import TelemetryDatabase
+from src.telemetry.models import (
+    CHANNEL_CATEGORY_LABELS_IT,
+    CHANNEL_CATEGORY_ORDER,
+    TelemetrySession,
+    format_delta_time,
+    format_lap_time,
+)
+from src.telemetry.mychron_wifi import (
+    AIM_PROTOCOL_LIMITATIONS_IT,
+    DeviceProbeResult,
+    connect_to_wifi_ssid,
+    probe_mychron_environment,
+)
+from src.telemetry.parsers import TelemetryParseError, supported_telemetry_extensions
+from src.ui.components import (
+    AutoFadeScrollArea,
+    FrostedGlassCard,
+    GlassButton,
+    IconBadge,
+    PillSegmentedControl,
+    svg_icon,
+)
+from src.ui.design_tokens import get_theme_manager
+from src.ui.mica import apply_window_backdrop
+from src.ui.theme import style_modern_table
+from src.ui.widgets.glass_dialog import GlassDialog
+from src.ui.widgets.telemetry_charts import TelemetryChartsPanel
+from src.ui.widgets.telemetry_gps_map import TelemetryGpsMapWidget
+
+
+class _TelemetryImportWorker(QThread):
+    """Non-blocking batch telemetry file importer (keeps UI thread 100% responsive)."""
+
+    finished_batch = Signal(list, list)  # imported_sessions, errors[(filename, error_msg)]
+
+    def __init__(self, db: TelemetryDatabase, paths: list[str], folder: str = ""):
+        super().__init__()
+        self._db = db
+        self._paths = list(paths)
+        self._folder = folder
+
+    def run(self):
+        imported: list[TelemetrySession] = []
+        errors: list[tuple[str, str]] = []
+        for p in self._paths:
+            try:
+                sess = self._db.import_file(p, folder=self._folder)
+                imported.append(sess)
+            except TelemetryParseError as exc:
+                errors.append((Path(p).name, str(exc)))
+            except Exception as exc:
+                errors.append((Path(p).name, f"Errore imprevisto durante la lettura: {exc}"))
+        self.finished_batch.emit(imported, errors)
+
+
+class _DeviceProbeWorker(QThread):
+    """Non-blocking real OS Wi-Fi + TCP + Race Studio 3 / USB-C scanner."""
+
+    finished_probe = Signal(object)  # DeviceProbeResult
+
+    def __init__(self, custom_host: str = "", extra_dirs: list[str] | None = None):
+        super().__init__()
+        self._custom_host = custom_host
+        self._extra_dirs = extra_dirs or []
+
+    def run(self):
+        res = probe_mychron_environment(custom_host=self._custom_host, extra_dirs=self._extra_dirs)
+        self.finished_probe.emit(res)
+
+
+class _SessionEditDialog(QDialog):
+    """Liquid Glass dialog to rename & edit session metadata (driver, track, vehicle, folder, notes)."""
+
+    def __init__(self, row: dict, folders: list[str], parent=None):
+        super().__init__(parent)
+        pal = get_theme_manager().palette
+        self.setWindowTitle("Modifica Dettagli Sessione Telemetrica")
+        self.setMinimumWidth(460)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 18, 18, 18)
+        lay.setSpacing(12)
+
+        card = FrostedGlassCard(radius=22, elevated=True)
+        fl = QFormLayout(card)
+        fl.setContentsMargins(16, 16, 16, 16)
+        fl.setSpacing(10)
+
+        self.ed_name = QLineEdit(str(row.get("name", "")))
+        self.ed_driver = QLineEdit(str(row.get("driver", "")))
+        self.ed_date = QLineEdit(str(row.get("date_str", "")))
+        self.ed_track = QLineEdit(str(row.get("track", "")))
+        self.ed_vehicle = QLineEdit(str(row.get("vehicle", "")))
+        self.ed_device = QLineEdit(str(row.get("device", "")))
+        self.cmb_folder = QComboBox()
+        self.cmb_folder.setEditable(True)
+        self.cmb_folder.addItem("")
+        for fd in folders:
+            self.cmb_folder.addItem(fd)
+        self.cmb_folder.setCurrentText(str(row.get("folder", "")))
+        self.ed_notes = QTextEdit(str(row.get("notes", "")))
+        self.ed_notes.setMaximumHeight(88)
+
+        fl.addRow("Nome sessione:", self.ed_name)
+        fl.addRow("Cartella / Gruppo:", self.cmb_folder)
+        fl.addRow("Pilota:", self.ed_driver)
+        fl.addRow("Data:", self.ed_date)
+        fl.addRow("Pista:", self.ed_track)
+        fl.addRow("Kart / Veicolo:", self.ed_vehicle)
+        fl.addRow("Dispositivo:", self.ed_device)
+        fl.addRow("Annotazioni:", self.ed_notes)
+        lay.addWidget(card)
+
+        btns = QHBoxLayout()
+        btns.addStretch()
+        b_cancel = GlassButton("Annulla")
+        b_cancel.clicked.connect(self.reject)
+        b_save = GlassButton("Salva Modifiche")
+        b_save.setObjectName("PrimaryBtn")
+        b_save.clicked.connect(self.accept)
+        btns.addWidget(b_cancel)
+        btns.addWidget(b_save)
+        lay.addLayout(btns)
+        apply_window_backdrop(self, is_dark=pal.is_dark, transient=True)
+
+    def values(self) -> dict:
+        return {
+            "name": self.ed_name.text().strip() or "Sessione",
+            "folder": self.cmb_folder.currentText().strip(),
+            "driver": self.ed_driver.text().strip(),
+            "date_str": self.ed_date.text().strip(),
+            "track": self.ed_track.text().strip(),
+            "vehicle": self.ed_vehicle.text().strip(),
+            "device": self.ed_device.text().strip(),
+            "notes": self.ed_notes.toPlainText().strip(),
+        }
+
+
+class _SimpleInputDialog(QDialog):
+    """Themed Glass input dialog (replaces native QInputDialog cleanly)."""
+
+    def __init__(self, title: str, prompt: str, default_text: str = "", parent=None):
+        super().__init__(parent)
+        pal = get_theme_manager().palette
+        self.setWindowTitle(title)
+        self.setMinimumWidth(380)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 18, 18, 18)
+        lay.setSpacing(12)
+
+        card = FrostedGlassCard(radius=20, elevated=True)
+        cl = QVBoxLayout(card)
+        cl.setContentsMargins(16, 14, 16, 14)
+        cl.setSpacing(8)
+        lbl = QLabel(prompt)
+        lbl.setWordWrap(True)
+        self.edit = QLineEdit(default_text)
+        cl.addWidget(lbl)
+        cl.addWidget(self.edit)
+        lay.addWidget(card)
+
+        btns = QHBoxLayout()
+        btns.addStretch()
+        b_no = GlassButton("Annulla")
+        b_no.clicked.connect(self.reject)
+        b_ok = GlassButton("Conferma")
+        b_ok.setObjectName("PrimaryBtn")
+        b_ok.clicked.connect(self.accept)
+        btns.addWidget(b_no)
+        btns.addWidget(b_ok)
+        lay.addLayout(btns)
+        apply_window_backdrop(self, is_dark=pal.is_dark, transient=True)
+
+    def text_value(self) -> str:
+        return self.edit.text().strip()
+
+
+class _YScaleDialog(QDialog):
+    """Manual Y-axis scale configuration dialog for one telemetry channel."""
+
+    def __init__(self, ch_name: str, cur_range: tuple[float, float] | None, data_min: float, data_max: float, parent=None):
+        super().__init__(parent)
+        pal = get_theme_manager().palette
+        self.setWindowTitle(f"Scala Asse Y — {ch_name}")
+        self.setMinimumWidth(360)
+        self.reset_auto = False
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 18, 18, 18)
+        lay.setSpacing(12)
+
+        card = FrostedGlassCard(radius=20, elevated=True)
+        fl = QFormLayout(card)
+        fl.setContentsMargins(16, 14, 16, 14)
+        fl.setSpacing(10)
+
+        self.spn_min = QDoubleSpinBox()
+        self.spn_min.setRange(-1e7, 1e7)
+        self.spn_min.setDecimals(2)
+        self.spn_min.setValue(cur_range[0] if cur_range else data_min)
+
+        self.spn_max = QDoubleSpinBox()
+        self.spn_max.setRange(-1e7, 1e7)
+        self.spn_max.setDecimals(2)
+        self.spn_max.setValue(cur_range[1] if cur_range else data_max)
+
+        fl.addRow("Minimo Y:", self.spn_min)
+        fl.addRow("Massimo Y:", self.spn_max)
+        lay.addWidget(card)
+
+        btns = QHBoxLayout()
+        b_auto = GlassButton("Scala Automatica")
+        b_auto.setObjectName("GhostBtn")
+        b_auto.clicked.connect(self._choose_auto)
+        b_no = GlassButton("Annulla")
+        b_no.clicked.connect(self.reject)
+        b_ok = GlassButton("Applica")
+        b_ok.setObjectName("PrimaryBtn")
+        b_ok.clicked.connect(self.accept)
+        btns.addWidget(b_auto)
+        btns.addStretch()
+        btns.addWidget(b_no)
+        btns.addWidget(b_ok)
+        lay.addLayout(btns)
+        apply_window_backdrop(self, is_dark=pal.is_dark, transient=True)
+
+    def _choose_auto(self):
+        self.reset_auto = True
+        self.accept()
+
+
+class TabTelemetry(QWidget):
+    """Independent TELEMETRIE section (Archive + Acquisition + Synchronized Lap & GPS Analysis)."""
+
+    toast_requested = Signal(str, str)  # message, kind
+
+    def __init__(self, db: TelemetryDatabase | None = None, parent=None, lang: str = "it"):
+        super().__init__(parent)
+        self.lang = lang
+        self.db = db or TelemetryDatabase()
+        self.setAcceptDrops(True)
+
+        self._sessions_cache: list[dict] = []
+        self._active_session: TelemetrySession | None = None
+        self._last_cmp: LapComparisonResult | None = None
+        self._last_probe: DeviceProbeResult | None = None
+        self._import_worker: _TelemetryImportWorker | None = None
+        self._probe_worker: _DeviceProbeWorker | None = None
+
+        self._channel_colors: dict[str, str] = {}
+        self._channel_yranges: dict[str, tuple[float, float]] = {}
+        self._updating_controls = False
+
+        self._build_ui()
+        self.refresh_archive()
+        get_theme_manager().theme_changed.connect(self._on_theme_changed)
+
+    def _notify(self, msg: str, kind: str = "info"):
+        self.toast_requested.emit(msg, kind)
+
+    def _on_theme_changed(self, _p=None):
+        self._refresh_icons()
+
+    # ------------------------------------------------------------------
+    # Drag & Drop Multi-File Telemetry Import
+    # ------------------------------------------------------------------
+    def dragEnterEvent(self, event: QDragEnterEvent):
+        if event.mimeData().hasUrls():
+            exts = set(supported_telemetry_extensions()) | {".drk"}
+            if any(Path(u.toLocalFile()).suffix.lower() in exts for u in event.mimeData().urls() if u.isLocalFile()):
+                event.acceptProposedAction()
+                return
+        event.ignore()
+
+    def dropEvent(self, event: QDropEvent):
+        paths = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
+        if paths:
+            self.import_files_async(paths)
+            event.acceptProposedAction()
+
+    # ------------------------------------------------------------------
+    # UI Construction
+    # ------------------------------------------------------------------
+    def _build_ui(self):
+        root = QVBoxLayout(self)
+        root.setContentsMargins(2, 2, 2, 2)
+        root.setSpacing(10)
+
+        # Top View Switcher: Archivio & Acquisizione | Analisi Telemetrica
+        top_bar = QHBoxLayout()
+        top_bar.setSpacing(10)
+        self.view_switch = PillSegmentedControl(
+            [("Archivio & Acquisizione", "folder"), ("Analisi Giri", "telemetry")],
+            pill_style="gradient",
+            height=38,
+        )
+        self.view_switch.currentChanged.connect(self._on_view_switched)
+        top_bar.addWidget(self.view_switch)
+
+        self.lbl_active_session_chip = QLabel("Nessuna sessione aperta")
+        self.lbl_active_session_chip.setObjectName("MutedText")
+        top_bar.addWidget(self.lbl_active_session_chip, 1)
+
+        self.btn_import_quick = GlassButton("Importa Telemetria")
+        self.btn_import_quick.setObjectName("PrimaryBtn")
+        self.btn_import_quick.clicked.connect(self._browse_import_files)
+        top_bar.addWidget(self.btn_import_quick)
+        root.addLayout(top_bar)
+
+        self.stack = QStackedWidget()
+        self.view_archive = self._build_archive_view()
+        self.view_analysis = self._build_analysis_view()
+        self.stack.addWidget(self.view_archive)
+        self.stack.addWidget(self.view_analysis)
+        root.addWidget(self.stack, 1)
+
+        self._refresh_icons()
+
+    def _build_archive_view(self) -> QWidget:
+        page = QWidget()
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(0, 0, 0, 0)
+
+        scroll = AutoFadeScrollArea()
+        content = QWidget()
+        lay = QVBoxLayout(content)
+        lay.setContentsMargins(2, 2, 8, 8)
+        lay.setSpacing(12)
+
+        # Row 1: AiM MyChron 5 / 6 Acquisition Card + Manual Drag&Drop Import Card
+        acq_row = QHBoxLayout()
+        acq_row.setSpacing(12)
+
+        # Card A: MyChron 5 / 6 Wi-Fi & Race Studio 3 / USB-C
+        mc_card = FrostedGlassCard(radius=24, elevated=True)
+        mcl = QVBoxLayout(mc_card)
+        mcl.setContentsMargins(16, 14, 16, 14)
+        mcl.setSpacing(8)
+
+        mc_hdr = QHBoxLayout()
+        mc_hdr.setSpacing(10)
+        mc_hdr.addWidget(IconBadge("wifi", accent_role="accent", size=34))
+        mc_t = QLabel("AiM MyChron 5 / 5S / 6 — Wi-Fi & Archivi Locali")
+        mc_t.setObjectName("SectionTitle")
+        mc_hdr.addWidget(mc_t, 1)
+        self.btn_aim_info = GlassButton("Info Protocollo")
+        self.btn_aim_info.setObjectName("GhostBtn")
+        self.btn_aim_info.clicked.connect(self._show_aim_protocol_info)
+        mc_hdr.addWidget(self.btn_aim_info)
+        mcl.addLayout(mc_hdr)
+
+        self.lbl_device_status = QLabel(
+            "Premi 'Scansiona Dispositivi' per rilevare reti Wi-Fi MyChron 5/6, "
+            "cartelle Race Studio 3 o volumi USB-C."
+        )
+        self.lbl_device_status.setObjectName("MutedText")
+        self.lbl_device_status.setWordWrap(True)
+        mcl.addWidget(self.lbl_device_status)
+
+        mc_btns = QHBoxLayout()
+        mc_btns.setSpacing(8)
+        self.btn_scan_devices = GlassButton("Scansiona Dispositivi")
+        self.btn_scan_devices.clicked.connect(self._scan_mychron_async)
+
+        self.cmb_aim_wifi = QComboBox()
+        self.cmb_aim_wifi.addItem("Nessuna rete AiM rilevata", "")
+        self.cmb_aim_wifi.setMinimumWidth(160)
+
+        self.btn_join_wifi = GlassButton("Connetti Wi-Fi")
+        self.btn_join_wifi.setEnabled(False)
+        self.btn_join_wifi.clicked.connect(self._join_selected_wifi)
+
+        self.ed_custom_ip = QLineEdit()
+        self.ed_custom_ip.setPlaceholderText("IP MyChron (es. 10.0.0.1)")
+        self.ed_custom_ip.setMaximumWidth(155)
+
+        self.btn_import_rs3 = GlassButton("Importa da RS3 / USB-C")
+        self.btn_import_rs3.setEnabled(False)
+        self.btn_import_rs3.clicked.connect(self._import_discovered_rs3_files)
+
+        mc_btns.addWidget(self.btn_scan_devices)
+        mc_btns.addWidget(self.cmb_aim_wifi)
+        mc_btns.addWidget(self.btn_join_wifi)
+        mc_btns.addWidget(self.ed_custom_ip)
+        mc_btns.addWidget(self.btn_import_rs3)
+        mc_btns.addStretch()
+        mcl.addLayout(mc_btns)
+
+        # Card B: Manual Multi-File Import & Drag-and-Drop
+        imp_card = FrostedGlassCard(radius=24, elevated=True)
+        il = QVBoxLayout(imp_card)
+        il.setContentsMargins(16, 14, 16, 14)
+        il.setSpacing(8)
+
+        ih = QHBoxLayout()
+        ih.setSpacing(10)
+        ih.addWidget(IconBadge("download", accent_role="indigo", size=34))
+        it = QLabel("Importazione File & Drag-and-Drop")
+        it.setObjectName("SectionTitle")
+        ih.addWidget(it, 1)
+        il.addLayout(ih)
+
+        lbl_drop = QLabel(
+            "Trascina uno o più file in questa schermata oppure selezionali manualmente.\n"
+            "Formati nativi: <b>.xrk</b>, <b>.xrz</b> (MyChron 5/5S/6 & RS3), <b>.csv</b> (RS2/RS3), <b>.gpx</b>, <b>.ks_tel</b>."
+        )
+        lbl_drop.setObjectName("MutedText")
+        lbl_drop.setWordWrap(True)
+        il.addWidget(lbl_drop)
+
+        ib_row = QHBoxLayout()
+        ib_row.setSpacing(8)
+        self.btn_browse_files = GlassButton("Seleziona File…")
+        self.btn_browse_files.setObjectName("PrimaryBtn")
+        self.btn_browse_files.clicked.connect(self._browse_import_files)
+        self.btn_import_folder = GlassButton("Scansiona Cartella…")
+        self.btn_import_folder.clicked.connect(self._browse_import_folder)
+        ib_row.addWidget(self.btn_browse_files)
+        ib_row.addWidget(self.btn_import_folder)
+        ib_row.addStretch()
+        il.addLayout(ib_row)
+
+        acq_row.addWidget(mc_card, 3)
+        acq_row.addWidget(imp_card, 2)
+        lay.addLayout(acq_row)
+
+        # Row 2: Archive Filter & Folder Management Card
+        arch_card = FrostedGlassCard(radius=24, elevated=True)
+        al = QVBoxLayout(arch_card)
+        al.setContentsMargins(16, 14, 16, 16)
+        al.setSpacing(10)
+
+        flt_row = QHBoxLayout()
+        flt_row.setSpacing(8)
+        self.ed_search = QLineEdit()
+        self.ed_search.setPlaceholderText("Cerca per nome, pilota, pista, veicolo o note…")
+        self.ed_search.textChanged.connect(self._apply_archive_filters)
+
+        self.cmb_folder_filter = QComboBox()
+        self.cmb_folder_filter.setMinimumWidth(145)
+        self.cmb_folder_filter.currentIndexChanged.connect(self._apply_archive_filters)
+
+        self.cmb_track_filter = QComboBox()
+        self.cmb_track_filter.setMinimumWidth(135)
+        self.cmb_track_filter.currentIndexChanged.connect(self._apply_archive_filters)
+
+        self.cmb_vehicle_filter = QComboBox()
+        self.cmb_vehicle_filter.setMinimumWidth(135)
+        self.cmb_vehicle_filter.currentIndexChanged.connect(self._apply_archive_filters)
+
+        self.btn_new_folder = GlassButton("+ Cartella")
+        self.btn_new_folder.clicked.connect(self._create_folder_prompt)
+
+        self.btn_del_folder = GlassButton("Rimuovi Cartella")
+        self.btn_del_folder.setObjectName("GhostBtn")
+        self.btn_del_folder.clicked.connect(self._delete_current_folder)
+
+        flt_row.addWidget(self.ed_search, 2)
+        flt_row.addWidget(self.cmb_folder_filter)
+        flt_row.addWidget(self.cmb_track_filter)
+        flt_row.addWidget(self.cmb_vehicle_filter)
+        flt_row.addWidget(self.btn_new_folder)
+        flt_row.addWidget(self.btn_del_folder)
+        al.addLayout(flt_row)
+
+        # Sessions Table (clean column widths preventing header clipping at 1280px+)
+        self.tbl_sessions = QTableWidget(0, 9)
+        self.tbl_sessions.setHorizontalHeaderLabels([
+            "Sessione", "Cartella", "Pilota", "Data", "Pista", "Veicolo", "Giri", "Miglior", "GPS"
+        ])
+        hh = self.tbl_sessions.horizontalHeader()
+        hh.setSectionResizeMode(QHeaderView.Stretch)
+        hh.setSectionResizeMode(6, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(7, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(8, QHeaderView.ResizeToContents)
+        style_modern_table(self.tbl_sessions, editable=False, row_height=34)
+        self.tbl_sessions.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.tbl_sessions.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.tbl_sessions.setMinimumHeight(230)
+        self.tbl_sessions.itemSelectionChanged.connect(self._on_session_row_selected)
+        self.tbl_sessions.cellDoubleClicked.connect(lambda _r, _c: self._open_selected_session_analysis())
+        al.addWidget(self.tbl_sessions, 1)
+
+        # Archive Session Actions Bar
+        act_row = QHBoxLayout()
+        act_row.setSpacing(8)
+        self.btn_open_analysis = GlassButton("Apri Analisi Giri")
+        self.btn_open_analysis.setObjectName("PrimaryBtn")
+        self.btn_open_analysis.setEnabled(False)
+        self.btn_open_analysis.clicked.connect(self._open_selected_session_analysis)
+
+        self.btn_edit_sess = GlassButton("Modifica / Rinomina")
+        self.btn_edit_sess.setEnabled(False)
+        self.btn_edit_sess.clicked.connect(self._edit_selected_session)
+
+        self.btn_dup_sess = GlassButton("Duplica")
+        self.btn_dup_sess.setEnabled(False)
+        self.btn_dup_sess.clicked.connect(self._duplicate_selected_session)
+
+        self.btn_exp_sess = GlassButton("Esporta")
+        self.btn_exp_sess.setEnabled(False)
+        self.btn_exp_sess.clicked.connect(self._export_selected_session)
+
+        self.btn_del_sess = GlassButton("Elimina")
+        self.btn_del_sess.setObjectName("DangerBtn")
+        self.btn_del_sess.setEnabled(False)
+        self.btn_del_sess.clicked.connect(self._delete_selected_session)
+
+        act_row.addWidget(self.btn_open_analysis)
+        act_row.addWidget(self.btn_edit_sess)
+        act_row.addWidget(self.btn_dup_sess)
+        act_row.addWidget(self.btn_exp_sess)
+        act_row.addStretch()
+        act_row.addWidget(self.btn_del_sess)
+        al.addLayout(act_row)
+
+        # Quick Session Detail Strip
+        self.lbl_session_detail = QLabel(
+            "Seleziona una sessione dall'archivio per vederne i dettagli o fai doppio clic per aprire l'analisi."
+        )
+        self.lbl_session_detail.setObjectName("MutedText")
+        self.lbl_session_detail.setWordWrap(True)
+        al.addWidget(self.lbl_session_detail)
+
+        lay.addWidget(arch_card, 1)
+        scroll.setWidget(content)
+        outer.addWidget(scroll)
+        return page
+
+    def _build_analysis_view(self) -> QWidget:
+        page = QWidget()
+        root = QVBoxLayout(page)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(8)
+
+        # Compact Analysis Toolbar
+        tb_card = FrostedGlassCard(radius=20, elevated=True)
+        tbl = QHBoxLayout(tb_card)
+        tbl.setContentsMargins(12, 8, 12, 8)
+        tbl.setSpacing(8)
+
+        self.btn_back_archive = GlassButton("Archivio")
+        self.btn_back_archive.setObjectName("GhostBtn")
+        self.btn_back_archive.clicked.connect(lambda: self.view_switch.set_current_index(0))
+
+        lbl_ref = QLabel("Giro Rif.:")
+        lbl_ref.setObjectName("MutedText")
+        self.cmb_ref_lap = QComboBox()
+        self.cmb_ref_lap.setMinimumWidth(145)
+        self.cmb_ref_lap.currentIndexChanged.connect(self._recompute_analysis)
+
+        self.seg_axis = PillSegmentedControl([("Distanza", "ruler"), ("Tempo", "gauge")], pill_style="white", height=32)
+        self.seg_axis.currentChanged.connect(lambda _i: self._recompute_analysis())
+
+        self.seg_layout = PillSegmentedControl([("Impila", "layers"), ("Sovrapponi", "chart")], pill_style="white", height=32)
+        self.seg_layout.currentChanged.connect(lambda _i: self._recompute_analysis())
+
+        self.btn_range_toggle = GlassButton("Intervallo")
+        self.btn_range_toggle.setCheckable(True)
+        self.btn_range_toggle.toggled.connect(self._on_range_toggled)
+
+        self.btn_reset_zoom = GlassButton("Reset Zoom")
+        self.btn_reset_zoom.setObjectName("GhostBtn")
+        self.btn_reset_zoom.clicked.connect(lambda: self.charts_panel.reset_zoom())
+
+        self.btn_toggle_side = GlassButton("Espandi Grafici")
+        self.btn_toggle_side.setCheckable(True)
+        self.btn_toggle_side.toggled.connect(self._on_toggle_side_panels)
+
+        tbl.addWidget(self.btn_back_archive)
+        tbl.addWidget(lbl_ref)
+        tbl.addWidget(self.cmb_ref_lap)
+        tbl.addWidget(self.seg_axis)
+        tbl.addWidget(self.seg_layout)
+        tbl.addWidget(self.btn_range_toggle)
+        tbl.addWidget(self.btn_reset_zoom)
+        tbl.addStretch()
+        tbl.addWidget(self.btn_toggle_side)
+        root.addWidget(tb_card)
+
+        # 3-Pane Splitter: Left (Laps & Channels) | Center (Synchronized Charts) | Right (GPS Map & Summary)
+        self.analysis_splitter = QSplitter(Qt.Horizontal)
+        self.analysis_splitter.setChildrenCollapsible(False)
+
+        # LEFT PANEL: Laps checklist + Real Channels checklist & customization
+        self.left_ctrl_card = FrostedGlassCard(radius=22, elevated=True)
+        self.left_ctrl_card.setMinimumWidth(215)
+        self.left_ctrl_card.setMaximumWidth(290)
+        lcl = QVBoxLayout(self.left_ctrl_card)
+        lcl.setContentsMargins(12, 12, 12, 12)
+        lcl.setSpacing(8)
+
+        lap_hdr = QHBoxLayout()
+        lbl_laps = QLabel("Giri Sessione")
+        lbl_laps.setObjectName("SectionTitle")
+        self.btn_rename_lap = GlassButton("Rinomina")
+        self.btn_rename_lap.setObjectName("GhostBtn")
+        self.btn_rename_lap.clicked.connect(self._rename_selected_lap)
+        lap_hdr.addWidget(lbl_laps)
+        lap_hdr.addStretch()
+        lap_hdr.addWidget(self.btn_rename_lap)
+        lcl.addLayout(lap_hdr)
+
+        self.lst_laps = QListWidget()
+        self.lst_laps.setMaximumHeight(180)
+        self.lst_laps.itemChanged.connect(self._on_lap_check_changed)
+        lcl.addWidget(self.lst_laps)
+
+        ch_hdr = QHBoxLayout()
+        lbl_chs = QLabel("Canali Reali")
+        lbl_chs.setObjectName("SectionTitle")
+        ch_hdr.addWidget(lbl_chs)
+        ch_hdr.addStretch()
+        lcl.addLayout(ch_hdr)
+
+        self.lst_channels = QListWidget()
+        self.lst_channels.itemChanged.connect(self._on_channel_check_changed)
+        lcl.addWidget(self.lst_channels, 1)
+
+        ch_tools = QHBoxLayout()
+        ch_tools.setSpacing(4)
+        self.btn_ch_solo = GlassButton("Solo")
+        self.btn_ch_solo.clicked.connect(self._solo_selected_channel)
+        self.btn_ch_color = GlassButton("Colore")
+        self.btn_ch_color.clicked.connect(self._pick_channel_color)
+        self.btn_ch_scale = GlassButton("Scala Y")
+        self.btn_ch_scale.clicked.connect(self._configure_channel_scale)
+        ch_tools.addWidget(self.btn_ch_solo)
+        ch_tools.addWidget(self.btn_ch_color)
+        ch_tools.addWidget(self.btn_ch_scale)
+        lcl.addLayout(ch_tools)
+
+        # CENTER PANEL: Spacious Synchronized Multi-Channel Charts
+        self.center_charts_card = FrostedGlassCard(radius=22, elevated=True)
+        ccl = QVBoxLayout(self.center_charts_card)
+        ccl.setContentsMargins(12, 10, 12, 10)
+        ccl.setSpacing(6)
+        self.charts_panel = TelemetryChartsPanel()
+        ccl.addWidget(self.charts_panel, 1)
+
+        # RIGHT PANEL: Conditional GPS Map + Automatic Summary & Sectors
+        self.right_panel = QWidget()
+        self.right_panel.setMinimumWidth(250)
+        self.right_panel.setMaximumWidth(350)
+        rpl = QVBoxLayout(self.right_panel)
+        rpl.setContentsMargins(0, 0, 0, 0)
+        rpl.setSpacing(10)
+
+        self.gps_card = FrostedGlassCard(radius=22, elevated=True)
+        gl = QVBoxLayout(self.gps_card)
+        gl.setContentsMargins(12, 10, 12, 10)
+        gl.setSpacing(6)
+        gh = QHBoxLayout()
+        gh.addWidget(IconBadge("map", accent_role="accent", size=28))
+        gt = QLabel("Mappa Circuito GPS")
+        gt.setObjectName("SectionTitle")
+        gh.addWidget(gt, 1)
+        gl.addLayout(gh)
+        self.gps_map = TelemetryGpsMapWidget()
+        gl.addWidget(self.gps_map, 1)
+        rpl.addWidget(self.gps_card, 5)
+
+        self.summary_card = FrostedGlassCard(radius=22, elevated=True)
+        sl = QVBoxLayout(self.summary_card)
+        sl.setContentsMargins(12, 10, 12, 10)
+        sl.setSpacing(6)
+        st_lbl = QLabel("Analisi Automatica & Settori")
+        st_lbl.setObjectName("SectionTitle")
+        sl.addWidget(st_lbl)
+
+        self.lbl_summary_kpis = QLabel("Apri una sessione dall'archivio.")
+        self.lbl_summary_kpis.setWordWrap(True)
+        sl.addWidget(self.lbl_summary_kpis)
+
+        self.tbl_sectors = QTableWidget(0, 4)
+        self.tbl_sectors.setHorizontalHeaderLabels(["Giro", "S1", "S2", "S3"])
+        self.tbl_sectors.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        style_modern_table(self.tbl_sectors, editable=False, row_height=28)
+        self.tbl_sectors.setMaximumHeight(130)
+        sl.addWidget(self.tbl_sectors)
+
+        self.lbl_anomalies = QLabel("")
+        self.lbl_anomalies.setObjectName("MutedText")
+        self.lbl_anomalies.setWordWrap(True)
+        sl.addWidget(self.lbl_anomalies)
+        rpl.addWidget(self.summary_card, 5)
+
+        # Bidirectional cursor synchronization between charts and GPS map!
+        self.charts_panel.cursor_moved.connect(self.gps_map.update_cursor)
+        self.gps_map.track_position_clicked.connect(lambda x: self.charts_panel.set_cursor_x(x, emit_signal=False))
+
+        self.analysis_splitter.addWidget(self.left_ctrl_card)
+        self.analysis_splitter.addWidget(self.center_charts_card)
+        self.analysis_splitter.addWidget(self.right_panel)
+        self.analysis_splitter.setStretchFactor(0, 2)
+        self.analysis_splitter.setStretchFactor(1, 6)
+        self.analysis_splitter.setStretchFactor(2, 3)
+
+        root.addWidget(self.analysis_splitter, 1)
+        return page
+
+    def _refresh_icons(self):
+        pal = get_theme_manager().palette
+        self.btn_import_quick.setIcon(svg_icon("download", "#FFFFFF", 14))
+        self.btn_browse_files.setIcon(svg_icon("folder", "#FFFFFF", 14))
+        self.btn_scan_devices.setIcon(svg_icon("wifi", pal.accent, 14))
+        self.btn_open_analysis.setIcon(svg_icon("telemetry", "#FFFFFF", 14))
+        self.btn_edit_sess.setIcon(svg_icon("edit", pal.text_primary, 13))
+        self.btn_dup_sess.setIcon(svg_icon("copy", pal.text_primary, 13))
+        self.btn_exp_sess.setIcon(svg_icon("export", pal.text_primary, 13))
+        self.btn_del_sess.setIcon(svg_icon("trash", pal.error, 13))
+
+    # ------------------------------------------------------------------
+    # View Switching & Archive Management
+    # ------------------------------------------------------------------
+    def _on_view_switched(self, idx: int):
+        self.stack.setCurrentIndex(idx)
+        if idx == 1 and self._active_session is None and self._sessions_cache:
+            self.open_session_in_analysis(self._sessions_cache[0]["session_id"])
+
+    def refresh_archive(self):
+        cur_folder = self.cmb_folder_filter.currentData() or ""
+        cur_track = self.cmb_track_filter.currentData() or ""
+        cur_veh = self.cmb_vehicle_filter.currentData() or ""
+
+        self.cmb_folder_filter.blockSignals(True)
+        self.cmb_track_filter.blockSignals(True)
+        self.cmb_vehicle_filter.blockSignals(True)
+
+        self.cmb_folder_filter.clear()
+        self.cmb_folder_filter.addItem("Tutte le cartelle", "")
+        for fd in self.db.list_folders():
+            self.cmb_folder_filter.addItem(fd, fd)
+        fi = self.cmb_folder_filter.findData(cur_folder)
+        if fi >= 0:
+            self.cmb_folder_filter.setCurrentIndex(fi)
+
+        self.cmb_track_filter.clear()
+        self.cmb_track_filter.addItem("Tutte le piste", "")
+        for tr in self.db.distinct_values("track"):
+            self.cmb_track_filter.addItem(tr, tr)
+        ti = self.cmb_track_filter.findData(cur_track)
+        if ti >= 0:
+            self.cmb_track_filter.setCurrentIndex(ti)
+
+        self.cmb_vehicle_filter.clear()
+        self.cmb_vehicle_filter.addItem("Tutti i veicoli", "")
+        for vh in self.db.distinct_values("vehicle"):
+            self.cmb_vehicle_filter.addItem(vh, vh)
+        vi = self.cmb_vehicle_filter.findData(cur_veh)
+        if vi >= 0:
+            self.cmb_vehicle_filter.setCurrentIndex(vi)
+
+        self.cmb_folder_filter.blockSignals(False)
+        self.cmb_track_filter.blockSignals(False)
+        self.cmb_vehicle_filter.blockSignals(False)
+        self._apply_archive_filters()
+
+    def _apply_archive_filters(self):
+        rows = self.db.list_sessions(
+            search=self.ed_search.text(),
+            folder=str(self.cmb_folder_filter.currentData() or ""),
+            track=str(self.cmb_track_filter.currentData() or ""),
+            vehicle=str(self.cmb_vehicle_filter.currentData() or ""),
+        )
+        self._sessions_cache = rows
+        self.tbl_sessions.setRowCount(len(rows))
+        for r, rec in enumerate(rows):
+            vals = [
+                str(rec.get("name", "")),
+                str(rec.get("folder", "") or "—"),
+                str(rec.get("driver", "") or "—"),
+                str(rec.get("date_str", "") or "—"),
+                str(rec.get("track", "") or "—"),
+                str(rec.get("vehicle", "") or "—"),
+                str(rec.get("lap_count", 0)),
+                format_lap_time(rec.get("best_lap_s")),
+                "Sì" if rec.get("has_gps") else "No",
+            ]
+            for c, txt in enumerate(vals):
+                it = QTableWidgetItem(txt)
+                if c == 0:
+                    it.setData(Qt.UserRole, rec["session_id"])
+                if c >= 6:
+                    it.setTextAlignment(Qt.AlignCenter)
+                self.tbl_sessions.setItem(r, c, it)
+        self._on_session_row_selected()
+
+    def _selected_session_row(self) -> dict | None:
+        r = self.tbl_sessions.currentRow()
+        if 0 <= r < len(self._sessions_cache):
+            return self._sessions_cache[r]
+        return None
+
+    def _on_session_row_selected(self):
+        rec = self._selected_session_row()
+        has_sel = rec is not None
+        for btn in (self.btn_open_analysis, self.btn_edit_sess, self.btn_dup_sess, self.btn_exp_sess, self.btn_del_sess):
+            btn.setEnabled(has_sel)
+        if not rec:
+            self.lbl_session_detail.setText(
+                f"Archivio telemetrie: {len(self._sessions_cache)} sessioni visualizzate. "
+                "Importa file .xrk / .xrz / .csv / .gpx o trascinali qui."
+            )
+            return
+        notes_part = f" • Note: {rec['notes']}" if rec.get("notes") else ""
+        self.lbl_session_detail.setText(
+            f"<b>{rec['name']}</b> — Dispositivo: {rec.get('device') or '—'} • "
+            f"Durata: {format_lap_time(rec.get('duration_s'))} • "
+            f"File originale conservato: {rec.get('original_filename') or '—'}{notes_part}"
+        )
+
+    def _create_folder_prompt(self):
+        dlg = _SimpleInputDialog("Nuova Cartella Telemetrie", "Nome della nuova cartella o gruppo:", parent=self)
+        if dlg.exec() == QDialog.Accepted and dlg.text_value():
+            self.db.create_folder(dlg.text_value())
+            self.refresh_archive()
+            self._notify(f"Cartella '{dlg.text_value()}' creata.", "success")
+
+    def _delete_current_folder(self):
+        fd = str(self.cmb_folder_filter.currentData() or "")
+        if not fd:
+            self._notify("Seleziona prima una cartella specifica dal menu a tendina.", "warning")
+            return
+        dlg = GlassDialog(
+            self,
+            title="Elimina Cartella",
+            message=f"Vuoi rimuovere la cartella '{fd}'? Le sessioni contenute non verranno eliminate e torneranno nella radice.",
+            kind="warning",
+            buttons=[("Annulla", "cancel", ""), ("Rimuovi Cartella", "confirm", "DangerBtn")],
+        )
+        dlg.exec()
+        if dlg.chosen_action == "confirm":
+            self.db.delete_folder(fd)
+            self.refresh_archive()
+            self._notify(f"Cartella '{fd}' rimossa.", "info")
+
+    def _edit_selected_session(self):
+        rec = self._selected_session_row()
+        if not rec:
+            return
+        dlg = _SessionEditDialog(rec, self.db.list_folders(), parent=self)
+        if dlg.exec() == QDialog.Accepted:
+            self.db.update_session_metadata(rec["session_id"], **dlg.values())
+            self.refresh_archive()
+            if self._active_session and self._active_session.session_id == rec["session_id"]:
+                self.open_session_in_analysis(rec["session_id"], switch_view=False)
+            self._notify("Dettagli sessione aggiornati.", "success")
+
+    def _duplicate_selected_session(self):
+        rec = self._selected_session_row()
+        if not rec:
+            return
+        dup = self.db.duplicate_session(rec["session_id"])
+        self.refresh_archive()
+        self._notify(f"Sessione duplicata come '{dup.name}'.", "success")
+
+    def _delete_selected_session(self):
+        rec = self._selected_session_row()
+        if not rec:
+            return
+        dlg = GlassDialog(
+            self,
+            title="Conferma Eliminazione Sessione",
+            message=(
+                f"Vuoi eliminare definitivamente la sessione '{rec['name']}'?\n"
+                "Verranno rimossi anche i dati archiviati e la copia del file originale in KaioScale."
+            ),
+            kind="warning",
+            buttons=[("Annulla", "cancel", ""), ("Elimina Definitivamente", "confirm", "DangerBtn")],
+        )
+        dlg.exec()
+        if dlg.chosen_action == "confirm":
+            sid = rec["session_id"]
+            self.db.delete_session(sid)
+            if self._active_session and self._active_session.session_id == sid:
+                self._active_session = None
+                self.lbl_active_session_chip.setText("Nessuna sessione aperta")
+            self.refresh_archive()
+            self._notify("Sessione eliminata dall'archivio.", "info")
+
+    def _export_selected_session(self):
+        rec = self._selected_session_row()
+        if not rec:
+            return
+        def_name = f"{rec['name']}.ks_tel"
+        fp, filt = QFileDialog.getSaveFileName(
+            self,
+            "Esporta Sessione Telemetrica",
+            str(get_exports_dir() / def_name),
+            "KaioScale Telemetria (*.ks_tel);;CSV Tabellare (*.csv)",
+        )
+        if not fp:
+            return
+        fmt = "csv" if fp.lower().endswith(".csv") or "CSV" in filt else "ks_tel"
+        out = self.db.export_session(rec["session_id"], fp, fmt=fmt)
+        self._notify(f"Sessione esportata in {out.name}.", "success")
+
+    # ------------------------------------------------------------------
+    # Acquisition: Manual Import + AiM MyChron 5 / 6 Real Probe
+    # ------------------------------------------------------------------
+    def _browse_import_files(self):
+        exts = " ".join(f"*{e}" for e in supported_telemetry_extensions())
+        files, _ = QFileDialog.getOpenFileNames(
+            self,
+            "Importa File Telemetria (AiM MyChron / CSV / GPX)",
+            str(Path.home()),
+            f"File Telemetria ({exts});;Tutti i file (*.*)",
+        )
+        if files:
+            self.import_files_async(files)
+
+    def _browse_import_folder(self):
+        folder = QFileDialog.getExistingDirectory(self, "Seleziona Cartella Dati Race Studio 3 / MyChron", str(Path.home()))
+        if not folder:
+            return
+        exts = set(supported_telemetry_extensions())
+        found = [str(p) for p in sorted(Path(folder).rglob("*")) if p.is_file() and p.suffix.lower() in exts]
+        if not found:
+            self._notify("Nessun file telemetrico supportato trovato nella cartella selezionata.", "warning")
+            return
+        self.import_files_async(found[:50])
+
+    def import_files_async(self, paths: list[str]):
+        if not paths:
+            return
+        if self._import_worker and self._import_worker.isRunning():
+            self._notify("Importazione già in corso, attendi il completamento.", "info")
+            return
+        folder = str(self.cmb_folder_filter.currentData() or "")
+        self.btn_import_quick.setEnabled(False)
+        self.btn_browse_files.setEnabled(False)
+        self._import_worker = _TelemetryImportWorker(self.db, paths, folder=folder)
+        self._import_worker.finished_batch.connect(self._on_import_finished)
+        self._import_worker.start()
+
+    def _on_import_finished(self, imported: list, errors: list):
+        self.btn_import_quick.setEnabled(True)
+        self.btn_browse_files.setEnabled(True)
+        self.refresh_archive()
+
+        if imported:
+            self._notify(
+                f"Importate {len(imported)} session{'e' if len(imported) == 1 else 'i'} telemetric{'a' if len(imported) == 1 else 'he'}.",
+                "success",
+            )
+            if len(imported) == 1 and self._active_session is None:
+                self.open_session_in_analysis(imported[0].session_id, switch_view=False)
+        if errors:
+            details = "\n\n".join(f"• {fn}: {msg}" for fn, msg in errors)
+            GlassDialog.show_warning(
+                self,
+                "Avviso Importazione Telemetrie",
+                f"{len(errors)} file non importat{'o' if len(errors) == 1 else 'i'}.",
+                details=details,
+            )
+
+    def _scan_mychron_async(self):
+        if self._probe_worker and self._probe_worker.isRunning():
+            return
+        self.btn_scan_devices.setEnabled(False)
+        self.lbl_device_status.setText("Scansione reti Wi-Fi, porta TCP MyChron e cartelle Race Studio 3 / USB-C in corso…")
+        self._probe_worker = _DeviceProbeWorker(custom_host=self.ed_custom_ip.text().strip())
+        self._probe_worker.finished_probe.connect(self._on_device_probe_done)
+        self._probe_worker.start()
+
+    def _on_device_probe_done(self, res: DeviceProbeResult):
+        self.btn_scan_devices.setEnabled(True)
+        self._last_probe = res
+        self.lbl_device_status.setText(res.status_summary_it)
+
+        self.cmb_aim_wifi.clear()
+        if res.visible_aim_networks:
+            for net in res.visible_aim_networks:
+                sig = f" ({net.signal_pct}%)" if net.signal_pct is not None else ""
+                self.cmb_aim_wifi.addItem(f"{net.ssid}{sig}", net.ssid)
+            self.btn_join_wifi.setEnabled(True)
+        else:
+            self.cmb_aim_wifi.addItem("Nessuna rete AiM visibile", "")
+            self.btn_join_wifi.setEnabled(False)
+
+        n_disc = len(res.discovered_files)
+        self.btn_import_rs3.setEnabled(n_disc > 0)
+        self.btn_import_rs3.setText(f"Importa RS3 / USB-C ({n_disc})" if n_disc > 0 else "Importa da RS3 / USB-C")
+
+    def _join_selected_wifi(self):
+        ssid = str(self.cmb_aim_wifi.currentData() or "")
+        if not ssid:
+            return
+        ok, msg = connect_to_wifi_ssid(ssid)
+        self._notify(msg, "success" if ok else "warning")
+        if ok:
+            self._scan_mychron_async()
+
+    def _import_discovered_rs3_files(self):
+        if not self._last_probe or not self._last_probe.discovered_files:
+            return
+        self.import_files_async(self._last_probe.discovered_files[:25])
+
+    def _show_aim_protocol_info(self):
+        GlassDialog.show_info(
+            self,
+            "Connessione AiM MyChron 5 / 5S / 6",
+            "Dettagli tecnici e modalità ufficiali supportate per i dispositivi AiM.",
+            details=AIM_PROTOCOL_LIMITATIONS_IT,
+        )
+
+    # ------------------------------------------------------------------
+    # Lap & Channel Analysis View
+    # ------------------------------------------------------------------
+    def _open_selected_session_analysis(self):
+        rec = self._selected_session_row()
+        if rec:
+            self.open_session_in_analysis(rec["session_id"], switch_view=True)
+
+    def open_session_in_analysis(self, session_id: str, switch_view: bool = True):
+        sess = self.db.load_session(session_id)
+        self._active_session = sess
+        self._channel_colors.clear()
+        self._channel_yranges.clear()
+
+        meta_bits = [sess.name]
+        if sess.track:
+            meta_bits.append(sess.track)
+        if sess.driver:
+            meta_bits.append(sess.driver)
+        self.lbl_active_session_chip.setText("  •  ".join(meta_bits))
+
+        self._updating_controls = True
+        try:
+            # Populate reference lap dropdown + multi-lap comparison checklist
+            self.cmb_ref_lap.clear()
+            self.lst_laps.clear()
+            best_lp = sess.best_lap()
+            ref_num = best_lp.lap_number if best_lp else (sess.laps[0].lap_number if sess.laps else 1)
+
+            # Pick 2nd comparison lap automatically (second-fastest full lap if available)
+            full_sorted = sorted(
+                [lp for lp in sess.laps if lp.lap_type == "full" and lp.duration_s > 1.0],
+                key=lambda x: x.duration_s,
+            )
+            default_checked = {ref_num}
+            if len(full_sorted) >= 2:
+                default_checked.add(full_sorted[1].lap_number)
+            elif len(sess.laps) >= 2:
+                default_checked.add(sess.laps[1].lap_number)
+
+            for lp in sess.laps:
+                star = " ★" if (best_lp and lp.lap_number == best_lp.lap_number) else ""
+                delta_str = ""
+                if best_lp and lp.lap_number != best_lp.lap_number:
+                    delta_str = f" ({lp.duration_s - best_lp.duration_s:+.3f}s)"
+                txt = f"{lp.label} — {format_lap_time(lp.duration_s)}{delta_str}{star}"
+                self.cmb_ref_lap.addItem(txt, lp.lap_number)
+
+                item = QListWidgetItem(txt)
+                item.setData(Qt.UserRole, lp.lap_number)
+                item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+                item.setCheckState(Qt.Checked if lp.lap_number in default_checked else Qt.Unchecked)
+                self.lst_laps.addItem(item)
+
+            ri = self.cmb_ref_lap.findData(ref_num)
+            if ri >= 0:
+                self.cmb_ref_lap.setCurrentIndex(ri)
+
+            # Populate REAL channels grouped by category (NEVER creates fake channels!)
+            self.lst_channels.clear()
+            default_on: set[str] = set()
+            sp_ch = sess.find_speed_channel()
+            rpm_ch = sess.find_rpm_channel()
+            if sp_ch is not None:
+                default_on.add(sp_ch.name)
+            if rpm_ch is not None:
+                default_on.add(rpm_ch.name)
+            # Add first real temperature or acceleration channel if available
+            for cat_pref in ("temperature", "acceleration", "pressure", "analog"):
+                cand = next((c.name for c in sess.channels.values() if c.category == cat_pref), None)
+                if cand:
+                    default_on.add(cand)
+                    break
+            if not default_on and sess.channels:
+                default_on.add(next(iter(sess.channels.keys())))
+
+            ordered_names: list[str] = []
+            for cat in CHANNEL_CATEGORY_ORDER:
+                for nm, ch in sess.channels.items():
+                    if ch.category == cat and nm not in ordered_names:
+                        ordered_names.append(nm)
+
+            for nm in ordered_names:
+                ch = sess.channels[nm]
+                cat_it = CHANNEL_CATEGORY_LABELS_IT.get(ch.category, "Altri")
+                u = f" [{ch.unit}]" if ch.unit else ""
+                item = QListWidgetItem(f"{nm}{u}  ·  {cat_it}")
+                item.setData(Qt.UserRole, nm)
+                item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+                item.setCheckState(Qt.Checked if nm in default_on else Qt.Unchecked)
+                self.lst_channels.addItem(item)
+        finally:
+            self._updating_controls = False
+
+        if switch_view:
+            self.view_switch.set_current_index(1)
+        self._recompute_analysis()
+
+    def _selected_lap_numbers(self) -> list[int]:
+        out: list[int] = []
+        for i in range(self.lst_laps.count()):
+            it = self.lst_laps.item(i)
+            if it.checkState() == Qt.Checked:
+                out.append(int(it.data(Qt.UserRole)))
+        return out
+
+    def _selected_channel_names(self) -> list[str]:
+        out: list[str] = []
+        for i in range(self.lst_channels.count()):
+            it = self.lst_channels.item(i)
+            if it.checkState() == Qt.Checked:
+                out.append(str(it.data(Qt.UserRole)))
+        return out
+
+    def _on_lap_check_changed(self, _item):
+        if not self._updating_controls:
+            self._recompute_analysis()
+
+    def _on_channel_check_changed(self, _item):
+        if not self._updating_controls:
+            self._recompute_analysis()
+
+    def _on_range_toggled(self, checked: bool):
+        self.charts_panel.set_range_mode(checked)
+
+    def _on_toggle_side_panels(self, expanded: bool):
+        self.left_ctrl_card.setVisible(not expanded)
+        self.right_panel.setVisible(not expanded)
+        self.btn_toggle_side.setText("Mostra Pannelli" if expanded else "Espandi Grafici")
+
+    def _rename_selected_lap(self):
+        if self._active_session is None:
+            return
+        it = self.lst_laps.currentItem()
+        if it is None:
+            return
+        lnum = int(it.data(Qt.UserRole))
+        lp = next((x for x in self._active_session.laps if x.lap_number == lnum), None)
+        if lp is None:
+            return
+        dlg = _SimpleInputDialog("Rinomina Giro", f"Nuova etichetta per Giro {lnum}:", lp.label, parent=self)
+        if dlg.exec() == QDialog.Accepted and dlg.text_value():
+            self.db.rename_lap(self._active_session.session_id, lnum, dlg.text_value())
+            self.open_session_in_analysis(self._active_session.session_id, switch_view=False)
+            self._notify(f"Giro {lnum} rinominato in '{dlg.text_value()}'.", "success")
+
+    def _solo_selected_channel(self):
+        it = self.lst_channels.currentItem()
+        if it is None:
+            return
+        target = str(it.data(Qt.UserRole))
+        self._updating_controls = True
+        try:
+            for i in range(self.lst_channels.count()):
+                row_it = self.lst_channels.item(i)
+                row_it.setCheckState(Qt.Checked if str(row_it.data(Qt.UserRole)) == target else Qt.Unchecked)
+        finally:
+            self._updating_controls = False
+        self._recompute_analysis()
+
+    def _pick_channel_color(self):
+        it = self.lst_channels.currentItem()
+        if it is None:
+            return
+        ch_nm = str(it.data(Qt.UserRole))
+        init_col = QColor(self._channel_colors.get(ch_nm, get_theme_manager().palette.accent))
+        col = QColorDialog.getColor(init_col, self, f"Colore canale {ch_nm}")
+        if col.isValid():
+            self._channel_colors[ch_nm] = col.name()
+            self._recompute_analysis()
+
+    def _configure_channel_scale(self):
+        if self._active_session is None:
+            return
+        it = self.lst_channels.currentItem()
+        if it is None:
+            return
+        ch_nm = str(it.data(Qt.UserRole))
+        ch = self._active_session.channels.get(ch_nm)
+        if ch is None:
+            return
+        mn, mx, _ = ch.finite_stats()
+        dlg = _YScaleDialog(
+            ch_nm,
+            self._channel_yranges.get(ch_nm),
+            mn if mn is not None else 0.0,
+            mx if mx is not None else 100.0,
+            parent=self,
+        )
+        if dlg.exec() == QDialog.Accepted:
+            if dlg.reset_auto:
+                self._channel_yranges.pop(ch_nm, None)
+            elif dlg.spn_max.value() > dlg.spn_min.value():
+                self._channel_yranges[ch_nm] = (dlg.spn_min.value(), dlg.spn_max.value())
+            self._recompute_analysis()
+
+    def _recompute_analysis(self):
+        if self._active_session is None or self._updating_controls:
+            return
+        sess = self._active_session
+        ref_lap = int(self.cmb_ref_lap.currentData() or (sess.laps[0].lap_number if sess.laps else 1))
+        sel_laps = self._selected_lap_numbers()
+        if ref_lap not in sel_laps:
+            sel_laps = [ref_lap] + sel_laps
+        vis_chs = self._selected_channel_names()
+        axis_mode = "distance" if self.seg_axis.current_index() == 0 else "time"
+        overlay_mode = self.seg_layout.current_index() == 1
+
+        cmp_res = compare_laps(
+            sess,
+            ref_lap,
+            sel_laps,
+            vis_chs,
+            axis_mode=axis_mode,
+            n_sectors=3,
+        )
+        self._last_cmp = cmp_res
+        self.charts_panel.render_comparison(
+            sess,
+            cmp_res,
+            vis_chs,
+            overlay_mode=overlay_mode,
+            channel_colors=self._channel_colors,
+            channel_yranges=self._channel_yranges,
+        )
+
+        # Show GPS circuit map ONLY when GPS data is actually available!
+        lap_cols = {ln: self.charts_panel.lap_color(ln, i) for i, ln in enumerate(cmp_res.lap_traces.keys())}
+        has_map = self.gps_map.render_map(cmp_res, lap_cols) if sess.has_gps else False
+        self.gps_card.setVisible(has_map)
+
+        # Populate automatic summary KPIs, sector comparison table, and real measured anomalies
+        summ = build_session_summary(sess, ref_lap_number=ref_lap)
+        ref_lp_obj = next((lp for lp in sess.laps if lp.lap_number == ref_lap), None)
+        ref_t_str = format_lap_time(ref_lp_obj.duration_s if ref_lp_obj else None)
+        best_str = f"G{summ.best_lap_number} ({format_lap_time(summ.best_lap_s)})" if summ.best_lap_number else "—"
+        vmax_str = f"{summ.max_speed_kmh:.1f} km/h" if summ.max_speed_kmh is not None else "—"
+        vavg_str = f"{summ.avg_speed_kmh:.1f} km/h" if summ.avg_speed_kmh is not None else "—"
+        rpm_str = f"{summ.max_rpm:.0f} rpm" if summ.max_rpm is not None else "—"
+
+        kpi_lines = [
+            f"<b>Giro Rif. (G{ref_lap}):</b> {ref_t_str} &nbsp;•&nbsp; <b>Miglior:</b> {best_str}",
+            f"<b>Giro Medio:</b> {format_lap_time(summ.avg_lap_s)} &nbsp;•&nbsp; <b>Vmax:</b> {vmax_str} &nbsp;•&nbsp; <b>Vmed:</b> {vavg_str}",
+            f"<b>RPM Max:</b> {rpm_str} &nbsp;•&nbsp; <b>Canali:</b> {len(sess.channels)}",
+        ]
+        # Add gain/loss highlights for first compared lap vs reference
+        for ln, gl in list(cmp_res.gain_loss_segments.items())[:1]:
+            g0, g1 = gl["best_gain_range"]
+            l0, l1 = gl["worst_loss_range"]
+            u = cmp_res.x_unit
+            kpi_lines.append(
+                f"<b>G{ln} vs G{ref_lap}:</b> max guadagno {format_delta_time(gl['best_gain_delta_s'])} ({g0:.0f}–{g1:.0f}{u}), "
+                f"max perdita {format_delta_time(gl['worst_loss_delta_s'])} ({l0:.0f}–{l1:.0f}{u})"
+            )
+        self.lbl_summary_kpis.setText("<br>".join(kpi_lines))
+
+        # Sector table (S1, S2, S3 with delta vs reference)
+        lap_order = list(cmp_res.sector_times_by_lap.keys())
+        self.tbl_sectors.setRowCount(len(lap_order))
+        for r, ln in enumerate(lap_order):
+            secs = cmp_res.sector_times_by_lap[ln]
+            dels = cmp_res.sector_deltas_by_lap[ln]
+            it_l = QTableWidgetItem(f"G{ln}" + (" (Rif)" if ln == ref_lap else ""))
+            it_l.setTextAlignment(Qt.AlignCenter)
+            self.tbl_sectors.setItem(r, 0, it_l)
+            for si in range(min(3, len(secs))):
+                txt = f"{secs[si]:.2f}s" if ln == ref_lap else f"{secs[si]:.2f} ({dels[si]:+.2f})"
+                it_s = QTableWidgetItem(txt)
+                it_s.setTextAlignment(Qt.AlignCenter)
+                self.tbl_sectors.setItem(r, si + 1, it_s)
+
+        if summ.anomalies:
+            self.lbl_anomalies.setText("<b>Rilievi dati:</b><br>• " + "<br>• ".join(summ.anomalies))
+        else:
+            self.lbl_anomalies.setText("Nessuna anomalia rilevata nei segnali e nei campioni della sessione.")

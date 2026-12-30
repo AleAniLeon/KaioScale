@@ -77,6 +77,25 @@ _SVG_PATHS: dict[str, str] = {
     "trash": '<path d="M4.5 7h15M9 7V5a1.5 1.5 0 0 1 1.5-1.5h3A1.5 1.5 0 0 1 15 5v2M7 7l1 12.5a1.5 1.5 0 0 0 1.5 1.5h5a1.5 1.5 0 0 0 1.5-1.5L17 7"/>',
     "file_pdf": '<path d="M6 3.5h8l4 4v13a1.5 1.5 0 0 1-1.5 1.5h-10.5A1.5 1.5 0 0 1 4.5 20.5v-15.5A1.5 1.5 0 0 1 6 3.5z"/><path d="M14 3.5v4h4"/><path d="M8 13h8M8 16.5h5"/>',
     "cube": '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>',
+    "telemetry": (
+        '<path d="M3 13h3.2l2.3-6.5 3.4 11 2.6-7.5 1.8 3H21"/>'
+        '<circle cx="19.5" cy="6.5" r="2"/>'
+    ),
+    "wifi": (
+        '<path d="M4.5 9.5a11.5 11.5 0 0 1 15 0"/>'
+        '<path d="M7.5 13a7.2 7.2 0 0 1 9 0"/>'
+        '<path d="M10.3 16.3a3 3 0 0 1 3.4 0"/>'
+        '<circle cx="12" cy="19.2" r="0.9" fill="currentColor"/>'
+    ),
+    "map": (
+        '<path d="M3.5 6.5l5.5-2 6 2 5.5-2v13l-5.5 2-6-2-5.5 2z"/>'
+        '<line x1="9" y1="4.5" x2="9" y2="17.5"/>'
+        '<line x1="15" y1="6.5" x2="15" y2="19.5"/>'
+    ),
+    "search": '<circle cx="10.5" cy="10.5" r="6.5"/><line x1="15.5" y1="15.5" x2="20.5" y2="20.5"/>',
+    "edit": '<path d="M14.5 4.5l5 5L8 21H3v-5z"/><line x1="12.5" y1="6.5" x2="17.5" y2="11.5"/>',
+    "copy": '<rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7.5a2 2 0 0 0 2 2h2.5"/>',
+    "layers": '<polygon points="12,3 21,8 12,13 3,8"/><polyline points="3,12.5 12,17.5 21,12.5"/><polyline points="3,16.5 12,21.5 21,16.5"/>',
 }
 
 _PIXMAP_CACHE: dict[tuple[str, str, int], QPixmap] = {}
