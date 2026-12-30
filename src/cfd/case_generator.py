@@ -779,6 +779,7 @@ def parse_openfoam_forces(
     diameter_m: float,
     yaw_deg: float = 0.0,
     waterline_y_m: float = 0.0,
+    min_end_time_s: float | None = None,
 ) -> dict | None:
     """Parse OpenFOAM v2412 force.dat / moment.dat and integrate over stabilized last blade passage."""
     base_pp = os.path.join(case_dir, "postProcessing", "propellerForces")
@@ -793,7 +794,9 @@ def parse_openfoam_forces(
             pass
     t_dirs.sort(key=lambda x: x[0])
 
-    rows_f, rows_m = [], []
+    # Deduplicate overlapping timestamps deterministically (keeping latest resume write per timestamp)
+    rows_f_by_t: dict[float, list[float]] = {}
+    rows_m_by_t: dict[float, list[float]] = {}
     for _, td in t_dirs:
         fp = os.path.join(td, "force.dat")
         mp = os.path.join(td, "moment.dat")
@@ -805,7 +808,12 @@ def parse_openfoam_forces(
                         continue
                     parts = s.replace("(", " ").replace(")", " ").split()
                     if len(parts) >= 4:
-                        rows_f.append([float(x) for x in parts[:4]])
+                        try:
+                            vals = [float(x) for x in parts[:4]]
+                        except ValueError:
+                            continue
+                        if all(math.isfinite(v) for v in vals):
+                            rows_f_by_t[vals[0]] = vals
             with open(mp, "r", encoding="utf-8", errors="ignore") as f:
                 for line in f:
                     s = line.strip()
@@ -813,16 +821,24 @@ def parse_openfoam_forces(
                         continue
                     parts = s.replace("(", " ").replace(")", " ").split()
                     if len(parts) >= 4:
-                        rows_m.append([float(x) for x in parts[:4]])
+                        try:
+                            vals = [float(x) for x in parts[:4]]
+                        except ValueError:
+                            continue
+                        if all(math.isfinite(v) for v in vals):
+                            rows_m_by_t[vals[0]] = vals
 
-    if len(rows_f) < 3 or len(rows_m) < 3:
+    common_t = sorted(set(rows_f_by_t.keys()) & set(rows_m_by_t.keys()))
+    if len(common_t) < 3:
         return None
 
-    fa = np.array(rows_f, dtype=float)
-    ma = np.array(rows_m, dtype=float)
-    n = min(len(fa), len(ma))
-    t = fa[:n, 0]
-    fx, fy, fz, mz = fa[:n, 1], fa[:n, 2], fa[:n, 3], ma[:n, 3]
+    fa = np.array([rows_f_by_t[tv] for tv in common_t], dtype=float)
+    ma = np.array([rows_m_by_t[tv] for tv in common_t], dtype=float)
+    t = fa[:, 0]
+    fx, fy, fz, mz = fa[:, 1], fa[:, 2], fa[:, 3], ma[:, 3]
+
+    if min_end_time_s is not None and float(t[-1]) < float(min_end_time_s):
+        return None
 
     deg = t * (rpm_prop / 60.0) * 360.0
     deg_max = float(deg[-1])
@@ -843,6 +859,9 @@ def parse_openfoam_forces(
     Fz_m = tavg(fz)
     Q_m = abs(tavg(mz))
     Q_pp = float(np.max(np.abs(mz[mask])) - np.min(np.abs(mz[mask])))
+
+    if not all(math.isfinite(v) for v in (Fx_m, Fy_m, Fz_m, Q_m, Q_pp)):
+        return None
 
     v_ms = float(speed_kmh) / 3.6
     n_rps = float(rpm_prop) / 60.0

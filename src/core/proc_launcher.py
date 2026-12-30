@@ -17,9 +17,11 @@ from __future__ import annotations
 import ctypes
 import os
 import shlex
+import signal
 import subprocess
 import sys
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -32,6 +34,81 @@ _STD_HANDLE_IDS = (
 )
 _INVALID_HANDLE_PTRS = {0, -1, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF}
 _DEVNULL_FILES: list = []
+
+# Environment variables injected by frozen bundles (PyInstaller/Nuitka/Qt) that must NEVER
+# leak into external native toolchains such as OpenFOAM v2412 / OpenMPI on macOS or Linux.
+_SANITIZE_EXTERNAL_ENV_KEYS = (
+    "DYLD_LIBRARY_PATH",
+    "DYLD_FALLBACK_LIBRARY_PATH",
+    "DYLD_FRAMEWORK_PATH",
+    "DYLD_FALLBACK_FRAMEWORK_PATH",
+    "DYLD_INSERT_LIBRARIES",
+    "LD_LIBRARY_PATH",
+    "LD_PRELOAD",
+    "PYTHONHOME",
+    "PYTHONPATH",
+    "_MEIPASS2",
+    "QT_PLUGIN_PATH",
+    "QT_QPA_PLATFORM_PLUGIN_PATH",
+    "QML2_IMPORT_PATH",
+)
+
+_POSIX_SIGNAL_NAMES: dict[int, tuple[str, str]] = {
+    4: ("SIGILL", "Istruzione non valida / trap FPCR Apple Silicon (SIGILL)"),
+    6: ("SIGABRT", "Terminazione anomala processo / abort MPI o libreria (SIGABRT)"),
+    8: ("SIGFPE", "Eccezione aritmetica in virgola mobile (SIGFPE)"),
+    9: ("SIGKILL", "Processo terminato dal sistema / possibile esaurimento RAM (SIGKILL)"),
+    11: ("SIGSEGV", "Violazione accesso memoria / stack insufficiente (SIGSEGV)"),
+    13: ("SIGPIPE", "Pipe interrotta (SIGPIPE)"),
+    15: ("SIGTERM", "Terminazione richiesta al processo (SIGTERM)"),
+}
+
+
+def sanitize_external_env(
+    extra_env: dict[str, str] | None = None,
+    *,
+    clean_env: bool = False,
+) -> dict[str, str]:
+    """
+    Build child-process environment dict.
+    When `clean_env=True` (used for OpenFOAM / OpenMPI / system solvers), strips frozen
+    PyInstaller/Qt linker & Python vars that can conflict with OpenFOAM's own bundled dylibs.
+    """
+    run_env = dict(os.environ)
+    run_env["WSL_UTF8"] = "1"
+    if clean_env:
+        for k in _SANITIZE_EXTERNAL_ENV_KEYS:
+            run_env.pop(k, None)
+    if extra_env:
+        run_env.update(extra_env)
+    return run_env
+
+
+def describe_exit_code(rc: int) -> tuple[str, str | None, bool]:
+    """
+    Decode a process exit code into `(italian_summary, posix_signal_name_or_none, is_signal)`.
+    Handles bash signal encoding `128 + signo` (e.g. 132 -> SIGILL) and Python negative `-signo`.
+    """
+    code = int(rc)
+    if code == 0:
+        return "Completato con successo (0)", None, False
+    if code == -9:
+        return "Timeout / processo bloccato terminato dal watchdog (-9)", "TIMEOUT", True
+    signo: int | None = None
+    if 128 < code <= 192:
+        signo = code - 128
+    elif code < 0:
+        signo = -code
+    if signo is not None and signo in _POSIX_SIGNAL_NAMES:
+        sname, desc = _POSIX_SIGNAL_NAMES[signo]
+        return f"Codice {code} — {desc}", sname, True
+    if signo is not None:
+        return f"Codice {code} — Terminato da segnale POSIX {signo}", f"SIG{signo}", True
+    if code == 127:
+        return "Codice 127 — Comando o eseguibile OpenFOAM non trovato", None, False
+    if code == 126:
+        return "Codice 126 — Permessi di esecuzione insufficienti", None, False
+    return f"Codice di errore {code}", None, False
 
 
 def _is_valid_win32_handle(handle_val: int | None) -> bool:
@@ -181,7 +258,10 @@ def windows_to_wsl_path(win_path: str | Path, distro: str | None = None, wsl_exe
     s = str(win_path)
     if "\x00" in s or "\n" in s or "\r" in s:
         raise ValueError("Percorso non valido: contiene caratteri di controllo proibiti.")
-    abs_p = os.path.abspath(s).replace("\\", "/")
+    if len(s) >= 2 and s[1] == ":" and s[0].isalpha():
+        abs_p = s.replace("\\", "/")
+    else:
+        abs_p = os.path.abspath(s).replace("\\", "/")
 
     if distro and wsl_exe and os.path.isfile(wsl_exe):
         res = run_external(
@@ -208,7 +288,7 @@ class ProcResult:
 
 
 def kill_windows_process_tree(pid: int | None) -> None:
-    """Kill a Windows PID and all its descendant processes cleanly without flashing a console."""
+    """Kill a PID and all its descendant processes cleanly (taskkill /T on Windows, killpg on macOS/POSIX)."""
     if not pid or pid <= 0:
         return
     ensure_valid_stdio()
@@ -226,6 +306,20 @@ def kill_windows_process_tree(pid: int | None) -> None:
             p.wait(timeout=5.0)
         except Exception:
             pass
+    else:
+        try:
+            pgid = os.getpgid(int(pid))
+            os.killpg(pgid, signal.SIGTERM)
+            time.sleep(0.25)
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        except Exception:
+            try:
+                os.kill(int(pid), signal.SIGKILL)
+            except Exception:
+                pass
 
 
 def kill_wsl_case_processes(
@@ -268,30 +362,31 @@ def run_external(
     timeout_s: float = 30.0,
     cwd: str | Path | None = None,
     env: dict[str, str] | None = None,
+    clean_env: bool = False,
 ) -> ProcResult:
     """
     Execute a short/medium external command synchronously with zero handle inheritance,
     explicit `stdin=DEVNULL`, hidden window, timeout protection, and UTF-8/UTF-16 decoding.
     """
     ensure_valid_stdio()
-    run_env = dict(os.environ)
-    run_env["WSL_UTF8"] = "1"
-    if env:
-        run_env.update(env)
+    run_env = sanitize_external_env(env, clean_env=clean_env)
 
     proc: subprocess.Popen | None = None
     try:
-        proc = subprocess.Popen(
-            [str(x) for x in cmd],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            close_fds=True,
-            cwd=str(cwd) if cwd is not None else None,
-            env=run_env,
-            startupinfo=_build_startupinfo(hide_window=True),
-            creationflags=_creation_flags(),
-        )
+        popen_kwargs: dict = {
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.STDOUT,
+            "close_fds": True,
+            "cwd": str(cwd) if cwd is not None else None,
+            "env": run_env,
+        }
+        if os.name == "nt":
+            popen_kwargs["startupinfo"] = _build_startupinfo(hide_window=True)
+            popen_kwargs["creationflags"] = _creation_flags()
+        else:
+            popen_kwargs["start_new_session"] = True
+        proc = subprocess.Popen([str(x) for x in cmd], **popen_kwargs)
         raw_out, _ = proc.communicate(timeout=timeout_s)
         return ProcResult(
             returncode=int(proc.returncode or 0),
@@ -328,6 +423,7 @@ class ManagedProcess:
         *,
         cwd: str | Path | None = None,
         env: dict[str, str] | None = None,
+        clean_env: bool = False,
         log_file: str | Path | None = None,
         on_line: Callable[[str], None] | None = None,
         new_console: bool = False,
@@ -339,6 +435,7 @@ class ManagedProcess:
         self.cmd = [str(x) for x in cmd]
         self.cwd = str(cwd) if cwd is not None else None
         self.env = env
+        self.clean_env = bool(clean_env)
         self.log_file = Path(log_file) if log_file is not None else None
         self.on_line = on_line
         self.new_console = new_console
@@ -363,26 +460,27 @@ class ManagedProcess:
 
     def start(self) -> None:
         ensure_valid_stdio()
-        run_env = dict(os.environ)
-        run_env["WSL_UTF8"] = "1"
-        if self.env:
-            run_env.update(self.env)
+        run_env = sanitize_external_env(self.env, clean_env=self.clean_env)
 
         if self.log_file is not None:
             self.log_file.parent.mkdir(parents=True, exist_ok=True)
             self._log_fh = open(self.log_file, "w", encoding="utf-8", errors="replace")
 
-        self._proc = subprocess.Popen(
-            self.cmd,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE if not self.new_console else subprocess.DEVNULL,
-            stderr=subprocess.STDOUT if not self.new_console else subprocess.DEVNULL,
-            close_fds=True,
-            cwd=self.cwd,
-            env=run_env,
-            startupinfo=_build_startupinfo(hide_window=not self.new_console),
-            creationflags=_creation_flags(new_console=self.new_console),
-        )
+        popen_kwargs: dict = {
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.PIPE if not self.new_console else subprocess.DEVNULL,
+            "stderr": subprocess.STDOUT if not self.new_console else subprocess.DEVNULL,
+            "close_fds": True,
+            "cwd": self.cwd,
+            "env": run_env,
+        }
+        if os.name == "nt":
+            popen_kwargs["startupinfo"] = _build_startupinfo(hide_window=not self.new_console)
+            popen_kwargs["creationflags"] = _creation_flags(new_console=self.new_console)
+        else:
+            popen_kwargs["start_new_session"] = True
+
+        self._proc = subprocess.Popen(self.cmd, **popen_kwargs)
 
         if not self.new_console and self._proc.stdout is not None:
             self._reader_thread = threading.Thread(
@@ -511,6 +609,22 @@ def spawn_detached_powershell(ps_script: Path) -> None:
         stderr=subprocess.DEVNULL,
         cwd=str(ps_script.parent),
         close_fds=True,
+    )
+
+
+def spawn_detached_shell_script(sh_script: Path) -> None:
+    """
+    Spawn a detached POSIX shell updater process cleanly on macOS/Linux (`start_new_session=True`).
+    """
+    ensure_valid_stdio()
+    subprocess.Popen(
+        ["/bin/bash", str(sh_script)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        cwd=str(sh_script.parent),
+        close_fds=True,
+        start_new_session=True,
     )
 
 
