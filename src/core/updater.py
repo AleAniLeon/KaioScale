@@ -247,21 +247,26 @@ def build_apply_update_script(
     else:
         apply_block = f"""
     $stageDir = Join-Path (Split-Path -Path $pkgPath -Parent) "_ota_stage"
+    $backupDir = Join-Path (Split-Path -Path $pkgPath -Parent) "_ota_backup"
     if (Test-Path -LiteralPath $stageDir) {{
         Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
     }}
+    if (Test-Path -LiteralPath $backupDir) {{
+        Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
+    }}
     New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
+    New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
 
     Write-OtaLog ("Expanding delta patch into stage dir: " + $stageDir)
     Expand-Archive -LiteralPath $pkgPath -DestinationPath $stageDir -Force
 
     # Wait for executable lock release and rotate existing EXE to .old if needed
     $oldExe = $exeToStart + ".old"
+    $rotated = $false
     if (Test-Path -LiteralPath $oldExe) {{
         Remove-Item -LiteralPath $oldExe -Force -ErrorAction SilentlyContinue
     }}
     if (Test-Path -LiteralPath $exeToStart) {{
-        $rotated = $false
         for ($r = 0; $r -lt 25; $r++) {{
             try {{
                 Move-Item -LiteralPath $exeToStart -Destination $oldExe -Force -ErrorAction Stop
@@ -276,30 +281,57 @@ def build_apply_update_script(
 
     $files = Get-ChildItem -LiteralPath $stageDir -Recurse -File
     Write-OtaLog ("Copying " + $files.Count + " updated files into " + $installDir)
-    foreach ($f in $files) {{
-        $rel = $f.FullName.Substring($stageDir.Length).TrimStart('\\', '/')
-        $dst = Join-Path $installDir $rel
-        $dstDir = Split-Path -Path $dst -Parent
-        if (-not (Test-Path -LiteralPath $dstDir)) {{
-            [System.IO.Directory]::CreateDirectory($dstDir) | Out-Null
-        }}
-        $copied = $false
-        $lastErr = $null
-        for ($try = 0; $try -lt 12; $try++) {{
-            try {{
-                [System.IO.File]::Copy($f.FullName, $dst, $true)
-                $copied = $true
-                break
-            }} catch {{
-                $lastErr = $_
-                Start-Sleep -Milliseconds 250
+    try {{
+        foreach ($f in $files) {{
+            $rel = $f.FullName.Substring($stageDir.Length).TrimStart('\\', '/')
+            $dst = Join-Path $installDir $rel
+            $dstDir = Split-Path -Path $dst -Parent
+            if (-not (Test-Path -LiteralPath $dstDir)) {{
+                [System.IO.Directory]::CreateDirectory($dstDir) | Out-Null
+            }}
+            # Preserve backup copy for automatic rollback on copy failure
+            if (Test-Path -LiteralPath $dst) {{
+                $bakDst = Join-Path $backupDir $rel
+                $bakDir = Split-Path -Path $bakDst -Parent
+                if (-not (Test-Path -LiteralPath $bakDir)) {{
+                    [System.IO.Directory]::CreateDirectory($bakDir) | Out-Null
+                }}
+                [System.IO.File]::Copy($dst, $bakDst, $true)
+            }}
+            $copied = $false
+            $lastErr = $null
+            for ($try = 0; $try -lt 12; $try++) {{
+                try {{
+                    [System.IO.File]::Copy($f.FullName, $dst, $true)
+                    $copied = $true
+                    break
+                }} catch {{
+                    $lastErr = $_
+                    Start-Sleep -Milliseconds 250
+                }}
+            }}
+            if (-not $copied) {{
+                throw ("Failed copying " + $rel + ": " + $lastErr)
             }}
         }}
-        if (-not $copied) {{
-            throw ("Failed copying " + $rel + ": " + $lastErr)
+    }} catch {{
+        $copyErr = $_.Exception.Message
+        Write-OtaLog ("ERROR during patch copy (" + $copyErr + "); initiating automatic rollback...")
+        if (Test-Path -LiteralPath $backupDir) {{
+            foreach ($bf in (Get-ChildItem -LiteralPath $backupDir -Recurse -File -ErrorAction SilentlyContinue)) {{
+                $brel = $bf.FullName.Substring($backupDir.Length).TrimStart('\\', '/')
+                $bdst = Join-Path $installDir $brel
+                try {{ [System.IO.File]::Copy($bf.FullName, $bdst, $true) }} catch {{}}
+            }}
         }}
+        if ($rotated -and (Test-Path -LiteralPath $oldExe)) {{
+            try {{ Move-Item -LiteralPath $oldExe -Destination $exeToStart -Force -ErrorAction Stop }} catch {{}}
+        }}
+        Write-OtaLog "ROLLBACK COMPLETED: previous version restored."
+        throw $copyErr
     }}
     Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
 """
 
     ps_body = f"""$ErrorActionPreference = "Stop"

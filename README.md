@@ -8,8 +8,10 @@
 
 ---
 
-## Highlights (v2.1.0)
+## Highlights (KAIOSCALE V3 BETA — v3.0.0-beta.1)
 
+- **Standalone `Telemetrie` Module (AiM MyChron 5 / 5S / 6):** Independent Race-Studio-style workspace in the left sidebar with native `.xrk`/`.xrz`, AiM `.csv`, `.gpx`, and `.ks_tel` parsers, Drag & Drop multi-file import, immutable original-file preservation, persistent SQLite + NPZ archive with folders/filters/rename/export, GPS-aligned multi-lap comparison, Delta-Time (`Δt`), S1/S2/S3 sector splits, synchronized 60 fps `pyqtgraph` charts, interactive GPS circuit map, and real OS Wi-Fi + Race Studio 3 / USB-C archive discovery.
+- **Resilient OpenFOAM v2412 CFD Engine:** Sanitized external process environment, isolated per-run temp directories, per-point `.kaioscale_state.json` state tracking, verified-only checkpoint resume, bounded progressive-backoff recovery (`default` → `tcp_safe` → serial fallback), inactivity/total watchdogs, and strict post-run output integrity validation (blocking NaN/Inf/truncated runs).
 - **Real Desktop Transparency (Windows 10/11):** Frameless translucent window (`DWMWA_SYSTEMBACKDROP_TYPE` on Windows 11 22H2+ / Acrylic on Windows 10 with drag/resize suspension), custom titlebar with Windows 11 Snap Layouts, 8-edge resize, live **Transparency / Desktop Blur / Tint** sliders, adaptive foreground contrast from exterior desktop luminance, and automatic opaque fallback when OS transparency effects are disabled or High Contrast is active.
 - **Hardware-Accelerated Transparent 3D Viewport & Charts:** 4× MSAA OpenGL Offscreen-FBO propeller viewport (`alpha = 0`) and transparent `pyqtgraph` plots keeping frame times comfortably under `16.6 ms` (60 fps) even with heavy STEP meshes and 3-prop comparisons loaded.
 - **Hardened OpenFOAM v2412 Runner (Fixed `[WinError 6]`):** Centralized external process launcher (`src/core/proc_launcher.py`) with safe stdio sanitization for console-less Windows GUI builds, UTF-8/UTF-16 decoding, literal WSL process-tree cleanup, strict write isolation inside `%LOCALAPPDATA%\KaioScale\runs`, interactive pre-flight checklist dialog, and non-blocking async cancel/pause.

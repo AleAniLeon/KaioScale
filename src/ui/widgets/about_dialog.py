@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.core.config import get_assets_dir, get_logs_dir
-from src.core.version import APP_VERSION, OTA_GITHUB_REPO
+from src.core.version import APP_RELEASE_NAME, APP_VERSION, OTA_GITHUB_REPO
 from src.ui.design_tokens import get_theme_manager
 from src.ui.logo import BrandLogoMark, render_logo_icon
 from src.ui.mica import apply_window_backdrop
@@ -31,7 +31,7 @@ class AboutDialog(QDialog):
         self.lang = lang
         tm = get_theme_manager()
         pal = tm.palette
-        self.setWindowTitle(f"Informazioni su KaioScale v{APP_VERSION}")
+        self.setWindowTitle(f"Informazioni su {APP_RELEASE_NAME}")
         self.setWindowIcon(render_logo_icon("dark" if pal.is_dark else "light", palette=pal))
         self.setMinimumSize(560, 470)
 
@@ -46,9 +46,9 @@ class AboutDialog(QDialog):
         hl.setSpacing(8)
         hl.addWidget(BrandLogoMark(icon_size=44, show_subtitle=True))
         desc = QLabel(
-            f"<b>KaioScale v{APP_VERSION}</b> — Suite Open Source (MIT) per analisi CAD, "
-            "metrologia radiale 0.7R, simulazione CFD OpenFOAM v2412 (esterno GPLv3) "
-            "e telemetria gara UIM Formula 125 Hydro GP.<br>"
+            f"<b>{APP_RELEASE_NAME}</b> (v{APP_VERSION}) — Suite Open Source (MIT) per analisi CAD, "
+            "metrologia radiale 0.7R, simulazione CFD OpenFOAM v2412 (esterno GPLv3), "
+            "simulazione UIM Formula 125 Hydro GP e modulo autonomo Telemetrie (AiM MyChron 5/5S/6).<br>"
             "<span style='font-size:12px;'>Tutte le funzionalità sono libere e utilizzabili offline senza registrazione.</span>"
         )
         desc.setWordWrap(True)

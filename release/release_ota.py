@@ -30,6 +30,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from src.core.updater import build_signing_payload, verify_manifest_signature
+from src.core.version import APP_RELEASE_NAME
 
 VENV_PY = ROOT / ".venv" / "Scripts" / "python.exe"
 ISCC_CANDIDATES = [
@@ -74,12 +75,20 @@ def create_delta_patch_zip(dist_dir: Path, out_zip: Path) -> Path:
     with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         exe_p = dist_dir / "KaioScale.exe"
         zf.write(exe_p, "KaioScale.exe")
-        # Include new/updated root Qt6 DLLs introduced in v2.0
-        for dll_name in ("qt6svg.dll", "qt6opengl.dll", "qt6openglwidgets.dll", "qt6pdf.dll", "qt6test.dll"):
+        # Include new/updated root Qt6 + SQLite runtime binaries for delta upgrades from v2.x
+        for dll_name in (
+            "qt6svg.dll",
+            "qt6opengl.dll",
+            "qt6openglwidgets.dll",
+            "qt6pdf.dll",
+            "qt6test.dll",
+            "sqlite3.dll",
+            "_sqlite3.pyd",
+        ):
             dp = dist_dir / dll_name
             if dp.exists():
                 zf.write(dp, dll_name)
-        for sub in ("assets", "docs", "cryptography", "pyqtgraph", "PySide6"):
+        for sub in ("assets", "docs", "cryptography", "pyqtgraph", "PySide6", "sqlite3"):
             base = dist_dir / sub
             if base.exists():
                 for fp in base.rglob("*"):
@@ -174,6 +183,7 @@ def main():
 
     manifest = {
         "app": "KaioScale",
+        "release_name": APP_RELEASE_NAME,
         "version": args.version,
         "tag": tag,
         "released_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
@@ -207,13 +217,15 @@ def main():
         raise SystemExit("GitHub CLI ('gh') non installata! Installala con winget e autentica con 'gh auth login'.")
 
     # Upload strictly compiled binaries + latest.json (zero source code pushed!)
+    subprocess.run([gh, "release", "delete", tag, "--repo", args.repo, "--yes"], check=False)
     subprocess.run(
         [
             gh, "release", "create", tag,
             str(manifest_path), str(setup_dst), str(patch_dst),
             "--repo", args.repo,
-            "--title", f"KaioScale {tag}",
+            "--title", f"{APP_RELEASE_NAME} ({tag})",
             "--notes", args.notes,
+            "--latest",
         ],
         check=True,
     )

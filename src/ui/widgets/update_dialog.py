@@ -58,7 +58,9 @@ class UpdateDialog(QDialog):
         from src.core.config import is_compiled_app
         self._is_compiled = is_compiled_app()
         esc_ver = _html.escape(str(self.remote_ver), quote=True)
-        cl.addWidget(QLabel(f"<b>Nuova versione disponibile:</b> <span style='color:{pal.accent}'>v{esc_ver}</span> &nbsp; (attuale: v{APP_VERSION})"))
+        rel_name = _html.escape(str(self.manifest.get("release_name") or "").strip(), quote=True)
+        ver_label = f"{rel_name} (v{esc_ver})" if rel_name else f"v{esc_ver}"
+        cl.addWidget(QLabel(f"<b>Nuova versione disponibile:</b> <span style='color:{pal.accent}'>{ver_label}</span> &nbsp; (attuale: v{APP_VERSION})"))
         rel_date = _html.escape(str(self.manifest.get("released_at", "-")), quote=True)
         setup_mb = round(float((self.manifest.get("setup") or {}).get("size", 0)) / (1024 ** 2), 1)
         patch_mb = round(float((self.manifest.get("patch") or {}).get("size", 0)) / (1024 ** 2), 1)

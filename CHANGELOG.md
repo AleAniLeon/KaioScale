@@ -2,6 +2,25 @@
 
 Tutte le modifiche rilevanti a **KaioScale** sono documentate in questo file.
 
+## [3.0.0-beta.1] — KAIOSCALE V3 BETA: Motore CFD Resiliente & Modulo Autonomo Telemetrie
+
+### Aggiunto
+- **Nuova sezione indipendente `Telemetrie` nel menu laterale:** ambiente integrato per acquisizione, archiviazione, analisi e confronto giri completamente isolato dai moduli CFD, CAD 3D ed eliche (storage dedicato in `%LOCALAPPDATA%\KaioScale\telemetry\`).
+- **Supporto AiM MyChron 5 / 5S / 6 & importazione multi-formato:**
+  - Decoder nativo `.xrk` / `.xrz` (MyChron 5, 5S, 6 e Race Studio 3), parser `.csv` (AiM RS2/RS3 e CSV generico), `.gpx` e formato archivio lossless `.ks_tel`, con importazione multipla, Drag & Drop, conservazione immutabile dei file originali e messaggi espliciti per file non validi o `.drk` proprietari.
+  - Rilevamento reale reti Wi-Fi MyChron 5/5S/6 (`netsh wlan`), sonda di raggiungibilità TCP, ricerca automatica archivi locali Race Studio 3 e volumi USB-C MyChron 6, con guida trasparente ai limiti protocollari ufficiali AiM.
+- **Archivio telemetrico persistente (SQLite + NPZ compresso):** cartelle/gruppi personalizzati, metadati completi (pilota, pista, veicolo, dispositivo, data, note), ricerca e filtri, rinomina sessioni e giri, duplicazione, eliminazione con conferma ed export `.ks_tel`/CSV.
+- **Analisi giri, grafici sincronizzati & mappa circuito GPS:**
+  - Confronto multi-giro allineato spazialmente sul tracciato GPS (o su distanza/tempo in assenza di GPS, mai per indice campione), curva Delta-Time (`Δt`), tempi e delta nei settori S1/S2/S3, tratti di guadagno/perdita e diagnostica automatica basata esclusivamente sui dati misurati.
+  - Grafici interattivi `pyqtgraph` a 60 fps (impilati o sovrapposti) con cursore verticale sincronizzato, lettura live dei valori puntuali, selezione intervalli, personalizzazione colore/scala Y/Solo per ogni canale reale presente e mappa circuito GPS sincronizzata al clic.
+- **Auto-updater OTA con rollback automatico:** backup e ripristino automatico dei file precedenti in caso di errore durante l'applicazione delle patch delta e supporto completo SemVer pre-release (`3.0.0-beta.1` → `3.0.0`).
+
+### Corretto & Migliorato
+- **Resilienza completa del motore CFD OpenFOAM v2412 (fix definitivo errore 132 / `SIGILL` multipiattaforma):**
+  - Sanitizzazione dell'ambiente nei processi esterni (`src/core/proc_launcher.py`), decodifica esplicita dei segnali POSIX (`132/SIGILL`, `134/SIGABRT`, `137/SIGKILL`, `139/SIGSEGV`), isolamento `TMPDIR` dedicato per run con pulizia `trap EXIT` e marker di fase (`STAGE_START` / `STAGE_OK` / `STAGE_FAIL`).
+  - Manifest di stato per punto (`.kaioscale_state.json`), validazione rigorosa dei checkpoint prima di riprendere (impedisce di riutilizzare cartelle `processor*` corrotte dopo un crash), retry progressivo limitato solo per errori recuperabili con escalation di trasporto MPI (`default` → `tcp_safe` → fallback seriale), watchdog di inattività/durata totale e gate obbligatorio di integrità post-run (rifiuta NaN/Inf, log con `FOAM FATAL`, tempi troncati o batch incompleti).
+  - Deduplicazione deterministica dei timestamp in `parse_openfoam_forces()` sulle simulazioni riprese.
+
 ## [2.1.4] — Fix Crash OpenFOAM sul Punto E (Partenza con Lift -4.5 cm)
 
 ### Corretto

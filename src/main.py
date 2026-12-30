@@ -79,7 +79,7 @@ def _run_smoke_test(log) -> int:
     win = KaioScaleMainWindow(lang="it", autoload_default=True)
     win._load_all_3_examples_into_comparison()
 
-    # Exercise all 6 tabs and export outputs cleanly
+    # Exercise all tabs (including standalone Telemetrie) and export outputs cleanly
     for idx in range(win.tabs.count()):
         win.tabs.setCurrentIndex(idx)
         app.processEvents()
@@ -94,6 +94,23 @@ def _run_smoke_test(log) -> int:
     export_results_csv(str(smoke_dir / "smoke.csv"), pd, sim)
     export_results_json(str(smoke_dir / "smoke.json"), pd, sim, win._comparison_items)
     export_results_pdf(str(smoke_dir / "smoke.pdf"), pd, sim, win._comparison_items)
+
+    # Verify Telemetry SQLite database + parser round-trip in isolated smoke dir
+    import shutil
+    from src.telemetry.database import TelemetryDatabase
+    smoke_tel_dir = smoke_dir / "_telemetry_smoke"
+    shutil.rmtree(smoke_tel_dir, ignore_errors=True)
+    smoke_tel_csv = smoke_dir / "_telemetry_smoke.csv"
+    smoke_tel_csv.write_text(
+        "Time,GPS Speed,RPM\ns,km/h,rpm\n0.0,45.0,9500\n0.5,72.0,11800\n1.0,95.0,13200\n",
+        encoding="utf-8",
+    )
+    tdb = TelemetryDatabase(smoke_tel_dir)
+    tsess = tdb.import_file(smoke_tel_csv)
+    assert len(tdb.list_sessions()) == 1 and len(tsess.channels) >= 2
+    tdb.delete_session(tsess.session_id)
+    smoke_tel_csv.unlink(missing_ok=True)
+    shutil.rmtree(smoke_tel_dir, ignore_errors=True)
 
     log.info("Smoke test passed cleanly: lap=%s s, vmax=%s km/h", sim["lap"]["lap_time_s"], sim["lap"]["vmax_kmh"])
     print(f"SMOKE_TEST_OK lap={sim['lap']['lap_time_s']} vmax={sim['lap']['vmax_kmh']} cmp={len(win._comparison_items)}")
