@@ -414,6 +414,53 @@ def test_ui_telemetry_tab_charts_gps_sync_and_large_session_performance(tmp_path
     app.processEvents()
     assert tab.gps_card.isHidden() is True
 
+    # Exercise ALL interactive controls on Liquid Glass selectors (Solo, filter, color, scale, axis, expand, dark mode)
+    tab.open_session_in_analysis(sess_big.session_id, switch_view=True)
+    app.processEvents()
+    assert tab.lst_laps.count() >= 2
+    assert tab.lst_channels.count() >= 3
+
+    # Channel search filter
+    tab.ed_channel_search.setText("RPM")
+    app.processEvents()
+    vis_rows = [r for r in tab.lst_channels._rows if not r.isHidden()]
+    assert len(vis_rows) == 1 and "RPM" in vis_rows[0].title
+    tab.ed_channel_search.clear()
+    app.processEvents()
+
+    # Solo selected channel -> exactly 1 channel active
+    tab.lst_channels.set_selected_key("RPM")
+    tab._solo_selected_channel()
+    app.processEvents()
+    assert tab._selected_channel_names() == ["RPM"]
+
+    # Custom channel color + Y-range + time axis + expand panels + reset zoom
+    tab._channel_colors["RPM"] = "#E11D48"
+    tab._channel_yranges["RPM"] = (6000.0, 14500.0)
+    tab.seg_axis.set_current_index(1, animate=False, emit_signal=True)
+    app.processEvents()
+    assert tab._last_cmp.axis_mode == "time"
+
+    tab.btn_toggle_side.setChecked(True)
+    app.processEvents()
+    assert tab.left_ctrl_card.isHidden() is True and tab.right_panel.isHidden() is True
+    tab.btn_toggle_side.setChecked(False)
+    tab.charts_panel.reset_zoom()
+    app.processEvents()
+    assert tab.left_ctrl_card.isHidden() is False
+
+    # Verify Dark Mode switching & no truncated action button text on 1280x720
+    from PySide6.QtGui import QFontMetrics
+    from src.ui.design_tokens import get_theme_manager
+    tm = get_theme_manager()
+    tm.set_mode("dark")
+    tab.resize(1220, 720)
+    app.processEvents()
+    for btn in (tab.btn_ch_solo, tab.btn_ch_color, tab.btn_ch_scale, tab.btn_rename_lap):
+        fm = QFontMetrics(btn.font())
+        assert btn.width() >= fm.horizontalAdvance(btn.text()) + 8, f"Button '{btn.text()}' too narrow ({btn.width()}px)"
+    tm.set_mode("light")
+
     tab.close()
 
 

@@ -235,6 +235,31 @@ QPushButton#GhostBtn:hover {{
     color: {t.text_primary};
 }}
 
+QPushButton#CompactPillBtn {{
+    background-color: {t.bg_control};
+    color: {t.text_primary};
+    border: 1px solid {t.border_card};
+    border-radius: 13px;
+    padding: 5px 10px;
+    font-weight: 600;
+    font-size: {TYPE_CAPTION}px;
+}}
+
+QPushButton#CompactPillBtn:hover {{
+    background-color: {t.bg_control_hover};
+    border-color: {t.border_control};
+}}
+
+QPushButton#CompactPillBtn:pressed {{
+    background-color: {t.bg_surface};
+}}
+
+QPushButton#CompactPillBtn:checked {{
+    background-color: {t.accent_soft};
+    color: {t.accent};
+    border-color: {t.accent};
+}}
+
 QLineEdit, QDoubleSpinBox, QSpinBox, QComboBox, QTextEdit, QPlainTextEdit {{
     background-color: {t.bg_control};
     color: {t.text_primary};
@@ -357,6 +382,32 @@ QHeaderView::section {{
 QTableCornerButton::section {{
     background: transparent;
     border: none;
+}}
+
+/* Gridless Frosted Lists (Dark & Light coherent — never Win7 white box) */
+QListWidget, QListView {{
+    background: transparent;
+    color: {t.text_primary};
+    border: none;
+    outline: 0;
+    padding: 2px;
+}}
+
+QListWidget::item, QListView::item {{
+    background: transparent;
+    color: {t.text_primary};
+    border-radius: 10px;
+    padding: 5px 8px;
+    margin: 1px 0px;
+}}
+
+QListWidget::item:hover, QListView::item:hover {{
+    background-color: {t.bg_control_hover};
+}}
+
+QListWidget::item:selected, QListView::item:selected {{
+    background-color: {t.indigo_soft};
+    color: {t.text_primary};
 }}
 
 QProgressBar {{

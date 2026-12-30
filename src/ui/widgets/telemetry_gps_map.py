@@ -36,6 +36,7 @@ class TelemetryGpsMapWidget(QWidget):
 
         self.lbl_hint = QLabel("Clicca un punto del circuito per sincronizzare il cursore sui grafici.")
         self.lbl_hint.setObjectName("MutedText")
+        self.lbl_hint.setWordWrap(True)
         self.lbl_hint.setFont(make_tabular_font(8))
         lay.addWidget(self.lbl_hint)
 

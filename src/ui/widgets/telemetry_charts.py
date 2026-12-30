@@ -36,6 +36,15 @@ _LAP_LINE_STYLES = (Qt.SolidLine, Qt.DashLine, Qt.DotLine, Qt.DashDotLine)
 _DEFAULT_LAP_COLORS = ("#2D7869", "#D96B27", "#3A7BD5", "#A855F7", "#E11D48", "#0EA5E9")
 
 
+def _compact_axis_label(name: str, unit: str = "") -> str:
+    """Short, never-clipped left Y-axis label with unit."""
+    clean = (name or "").strip()
+    max_n = 11 if unit else 15
+    if len(clean) > max_n:
+        clean = clean[: max_n - 1].rstrip() + "…"
+    return f"{clean} ({unit})" if unit else clean
+
+
 def _style_tel_plot(pw: pg.PlotWidget, ylabel: str = "", xlabel: str = "", show_x_axis: bool = True):
     pal = get_theme_manager().palette
     pw.setAttribute(Qt.WA_TranslucentBackground, True)
@@ -61,15 +70,16 @@ def _style_tel_plot(pw: pg.PlotWidget, ylabel: str = "", xlabel: str = "", show_
     grid_col.setAlpha(120)
     for ax_name in ("bottom", "left"):
         ax = pi.getAxis(ax_name)
+        ax.enableAutoSIPrefix(False)
         ax.setPen(pg.mkPen(grid_col, width=1.0))
         ax.setTextPen(pg.mkPen(pal.chart_axis))
         ax.setTickFont(make_tabular_font(8))
         if ax_name == "left":
-            ax.setWidth(56)
+            ax.setWidth(66)
     if ylabel:
-        pi.setLabel("left", ylabel, color=pal.text_secondary)
+        pi.setLabel("left", ylabel, color=pal.text_secondary, **{"font-size": "9pt"})
     if xlabel and show_x_axis:
-        pi.setLabel("bottom", xlabel, color=pal.text_muted)
+        pi.setLabel("bottom", xlabel, color=pal.text_muted, **{"font-size": "9pt"})
     pw.setMouseEnabled(x=True, y=True)
     return pi
 
@@ -255,13 +265,12 @@ class TelemetryChartsPanel(QWidget):
             pw.setMinimumHeight(112 if kind == "delta" else (240 if kind == "overlay" else 145))
 
             if kind == "delta":
-                ylabel = "Δ Tempo (s)"
+                ylabel = "Δt (s)"
             elif kind == "overlay":
-                ylabel = "Canali Sovrapposti"
+                ylabel = "Sovrapposti"
             else:
                 ch_obj = session.channels.get(ch_list[0])
-                u_str = f" ({ch_obj.unit})" if (ch_obj and ch_obj.unit) else ""
-                ylabel = f"{ch_list[0]}{u_str}"
+                ylabel = _compact_axis_label(ch_list[0], ch_obj.unit if ch_obj else "")
 
             pi = _style_tel_plot(pw, ylabel=ylabel, xlabel=cmp_res.x_label if is_last else "", show_x_axis=is_last)
             if master_pw is None:
@@ -279,7 +288,15 @@ class TelemetryChartsPanel(QWidget):
                 )
                 pw.addItem(sline, ignoreBounds=True)
 
-            pw.addLegend(offset=(8, 4), labelTextColor=pal.text_secondary)
+            leg_bg = QColor(255, 255, 255, 175) if not pal.is_dark else QColor(20, 26, 36, 175)
+            leg_bd = parse_color(pal.border_subtle)
+            pw.addLegend(
+                offset=(10, 4),
+                labelTextColor=pal.text_primary,
+                brush=pg.mkBrush(leg_bg),
+                pen=pg.mkPen(leg_bd, width=0.8),
+                verSpacing=-4,
+            )
 
             if kind == "delta":
                 pw.addItem(pg.InfiniteLine(pos=0.0, angle=0, pen=pg.mkPen(pal.text_muted, width=1.1, style=Qt.DashLine)))

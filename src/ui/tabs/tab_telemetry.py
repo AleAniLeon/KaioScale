@@ -7,10 +7,21 @@ propeller physics (`src/physics/`). Persists all data in `<data_root>/telemetry/
 """
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent
+from PySide6.QtCore import QPointF, QRectF, Qt, QThread, Signal
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QDragEnterEvent,
+    QDropEvent,
+    QFont,
+    QFontMetrics,
+    QPainter,
+    QPainterPath,
+    QPen,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QColorDialog,
@@ -23,8 +34,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
-    QListWidget,
-    QListWidgetItem,
+    QSizePolicy,
     QSplitter,
     QStackedWidget,
     QTableWidget,
@@ -63,7 +73,7 @@ from src.ui.components import (
     PillSegmentedControl,
     svg_icon,
 )
-from src.ui.design_tokens import get_theme_manager
+from src.ui.design_tokens import get_theme_manager, make_tabular_font, parse_color
 from src.ui.mica import apply_window_backdrop
 from src.ui.theme import style_modern_table
 from src.ui.widgets.glass_dialog import GlassDialog
@@ -271,6 +281,308 @@ class _YScaleDialog(QDialog):
         self.accept()
 
 
+def _format_short_date(raw: str) -> str:
+    """Shorten verbose English/ISO telemetry date strings so archive table cells never clip."""
+    s = (raw or "").strip()
+    if not s:
+        return "—"
+    for fmt in (
+        "%A, %B %d, %Y",
+        "%B %d, %Y",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d",
+        "%m/%d/%Y",
+        "%d/%m/%Y",
+    ):
+        try:
+            dt = datetime.strptime(s, fmt)
+            return dt.strftime("%d/%m/%Y")
+        except ValueError:
+            continue
+    return s[:16]
+
+
+class _GlassToggleRow(QWidget):
+    """
+    Modern Liquid Glass pill row replacing legacy Win7-style QListWidget checkboxes.
+    Displays an antialiased color-matched circular check indicator, crisp elided title,
+    and a right-aligned tabular badge (lap time / delta or channel unit).
+    """
+
+    clicked = Signal(object, bool)   # key, new_checked_state
+    selected = Signal(object)        # key
+
+    def __init__(
+        self,
+        key: object,
+        title: str,
+        badge: str = "",
+        *,
+        color_hex: str = "#2D7869",
+        checked: bool = False,
+        tooltip: str = "",
+        badge_color_hex: str | None = None,
+        search_blob: str = "",
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.key = key
+        self.title = title
+        self.badge = badge
+        self.color_hex = color_hex
+        self._checked = bool(checked)
+        self._selected = False
+        self._hovered = False
+        self.badge_color_hex = badge_color_hex
+        self.search_blob = (search_blob or f"{title} {badge}").lower()
+
+        self.setFixedHeight(32)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setMouseTracking(True)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        if tooltip:
+            self.setToolTip(tooltip)
+
+    def is_checked(self) -> bool:
+        return self._checked
+
+    def set_checked(self, state: bool) -> None:
+        val = bool(state)
+        if self._checked != val:
+            self._checked = val
+            self.update()
+
+    def set_selected(self, state: bool) -> None:
+        val = bool(state)
+        if self._selected != val:
+            self._selected = val
+            self.update()
+
+    def set_color(self, color_hex: str) -> None:
+        if self.color_hex != color_hex:
+            self.color_hex = color_hex
+            self.update()
+
+    def enterEvent(self, event):
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._checked = not self._checked
+            self.selected.emit(self.key)
+            self.clicked.emit(self.key, self._checked)
+            self.update()
+            event.accept()
+            return
+        if event.button() == Qt.RightButton:
+            self.selected.emit(self.key)
+            self.update()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def paintEvent(self, _event):
+        pal = get_theme_manager().palette
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setRenderHint(QPainter.TextAntialiasing, True)
+
+        rect = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
+        accent_col = parse_color(self.color_hex or pal.accent)
+
+        if self._checked:
+            fill = QColor(accent_col.red(), accent_col.green(), accent_col.blue(), 34 if not pal.is_dark else 48)
+            bd = QColor(accent_col.red(), accent_col.green(), accent_col.blue(), 135 if not pal.is_dark else 165)
+        elif self._hovered:
+            fill = QColor(255, 255, 255, 110) if not pal.is_dark else QColor(255, 255, 255, 24)
+            bd = parse_color(pal.border_control)
+        else:
+            fill = QColor(255, 255, 255, 58) if not pal.is_dark else QColor(255, 255, 255, 11)
+            bd = parse_color(pal.border_subtle)
+
+        if self._selected:
+            bd = parse_color(pal.accent)
+
+        path = QPainterPath()
+        path.addRoundedRect(rect, 11.0, 11.0)
+        p.fillPath(path, fill)
+        p.setPen(QPen(bd, 1.35 if self._selected else 0.9))
+        p.drawPath(path)
+
+        # Left circular antialiased toggle indicator (colored like the curve/channel!)
+        cy = rect.center().y()
+        cx = 16.0
+        r_dot = 7.5
+        dot_rect = QRectF(cx - r_dot, cy - r_dot, 2 * r_dot, 2 * r_dot)
+        if self._checked:
+            p.setPen(Qt.NoPen)
+            p.setBrush(accent_col)
+            p.drawEllipse(dot_rect)
+            chk_pen = QPen(QColor("#FFFFFF"), 1.75, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+            p.setPen(chk_pen)
+            p.drawLine(QPointF(cx - 3.3, cy + 0.1), QPointF(cx - 0.8, cy + 2.6))
+            p.drawLine(QPointF(cx - 0.8, cy + 2.6), QPointF(cx + 3.6, cy - 2.6))
+        else:
+            ring_col = parse_color(pal.border_control)
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(ring_col, 1.4))
+            p.drawEllipse(dot_rect)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(accent_col.red(), accent_col.green(), accent_col.blue(), 110))
+            p.drawEllipse(QRectF(cx - 2.5, cy - 2.5, 5.0, 5.0))
+
+        # Right-aligned tabular badge (lap time / delta or channel unit)
+        right_edge = rect.right() - 8.0
+        badge_w = 0.0
+        if self.badge:
+            bfont = make_tabular_font(8, QFont.DemiBold)
+            p.setFont(bfont)
+            bfm = QFontMetrics(bfont)
+            tw = bfm.horizontalAdvance(self.badge)
+            badge_w = tw + 12.0
+            brect = QRectF(right_edge - badge_w, cy - 9.5, badge_w, 19.0)
+            b_bg = QColor(255, 255, 255, 115) if not pal.is_dark else QColor(255, 255, 255, 18)
+            b_fg = parse_color(self.badge_color_hex or pal.text_secondary)
+            if self.badge_color_hex:
+                b_bg = QColor(b_fg.red(), b_fg.green(), b_fg.blue(), 26 if not pal.is_dark else 38)
+            p.setPen(Qt.NoPen)
+            p.setBrush(b_bg)
+            p.drawRoundedRect(brect, 7.5, 7.5)
+            p.setPen(b_fg)
+            p.drawText(brect, Qt.AlignCenter, self.badge)
+
+        # Main title with crisp elision (never clips)
+        tfont = make_tabular_font(9, QFont.DemiBold if self._checked else QFont.Normal)
+        p.setFont(tfont)
+        tfm = QFontMetrics(tfont)
+        tx0 = 30.0
+        tx1 = (right_edge - badge_w - 6.0) if badge_w > 0 else right_edge
+        avail = max(24, int(tx1 - tx0))
+        elided = tfm.elidedText(self.title, Qt.ElideRight, avail)
+        p.setPen(parse_color(pal.text_primary if self._checked else pal.text_secondary))
+        p.drawText(QRectF(tx0, rect.top(), max(24.0, tx1 - tx0), rect.height()), Qt.AlignVCenter | Qt.AlignLeft, elided)
+        p.end()
+
+
+class _GlassToggleList(QWidget):
+    """Scrollable Liquid Glass container hosting _GlassToggleRow pill items."""
+
+    item_toggled = Signal(object, bool)
+    current_changed = Signal(object)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+
+        self._scroll = AutoFadeScrollArea()
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._host = QWidget()
+        self._host.setAttribute(Qt.WA_TranslucentBackground, True)
+        self._host.setStyleSheet("background: transparent;")
+        self._vlay = QVBoxLayout(self._host)
+        self._vlay.setContentsMargins(1, 1, 5, 2)
+        self._vlay.setSpacing(4)
+        self._vlay.addStretch(1)
+        self._scroll.setWidget(self._host)
+        lay.addWidget(self._scroll, 1)
+
+        self._rows: list[_GlassToggleRow] = []
+        self._by_key: dict[object, _GlassToggleRow] = {}
+        self._selected_key: object = None
+
+    def clear(self) -> None:
+        for row in self._rows:
+            row.setParent(None)
+            row.deleteLater()
+        self._rows.clear()
+        self._by_key.clear()
+        self._selected_key = None
+
+    def count(self) -> int:
+        return len(self._rows)
+
+    def add_item(
+        self,
+        key: object,
+        title: str,
+        badge: str = "",
+        *,
+        color_hex: str = "#2D7869",
+        checked: bool = False,
+        tooltip: str = "",
+        badge_color_hex: str | None = None,
+        search_blob: str = "",
+    ) -> _GlassToggleRow:
+        row = _GlassToggleRow(
+            key,
+            title,
+            badge,
+            color_hex=color_hex,
+            checked=checked,
+            tooltip=tooltip,
+            badge_color_hex=badge_color_hex,
+            search_blob=search_blob,
+            parent=self._host,
+        )
+        row.clicked.connect(self._on_row_clicked)
+        row.selected.connect(self._on_row_selected)
+        self._vlay.insertWidget(len(self._rows), row)
+        self._rows.append(row)
+        self._by_key[key] = row
+        if self._selected_key is None:
+            self.set_selected_key(key)
+        return row
+
+    def _on_row_clicked(self, key: object, state: bool) -> None:
+        self.item_toggled.emit(key, state)
+
+    def _on_row_selected(self, key: object) -> None:
+        self.set_selected_key(key)
+        self.current_changed.emit(key)
+
+    def set_selected_key(self, key: object) -> None:
+        self._selected_key = key
+        for r in self._rows:
+            r.set_selected(r.key == key)
+
+    def selected_key(self) -> object:
+        return self._selected_key
+
+    def checked_keys(self) -> list:
+        return [r.key for r in self._rows if r.is_checked()]
+
+    def set_checked(self, key: object, state: bool) -> None:
+        row = self._by_key.get(key)
+        if row is not None:
+            row.set_checked(state)
+
+    def set_item_color(self, key: object, color_hex: str) -> None:
+        row = self._by_key.get(key)
+        if row is not None:
+            row.set_color(color_hex)
+
+    def set_filter(self, text: str) -> None:
+        q = (text or "").strip().lower()
+        for r in self._rows:
+            r.setVisible((not q) or (q in r.search_blob))
+
+    def refresh_theme(self) -> None:
+        for r in self._rows:
+            r.update()
+
+
 class TabTelemetry(QWidget):
     """Independent TELEMETRIE section (Archive + Acquisition + Synchronized Lap & GPS Analysis)."""
 
@@ -302,6 +614,10 @@ class TabTelemetry(QWidget):
 
     def _on_theme_changed(self, _p=None):
         self._refresh_icons()
+        if hasattr(self, "lst_laps"):
+            self.lst_laps.refresh_theme()
+        if hasattr(self, "lst_channels"):
+            self.lst_channels.refresh_theme()
 
     # ------------------------------------------------------------------
     # Drag & Drop Multi-File Telemetry Import
@@ -328,11 +644,11 @@ class TabTelemetry(QWidget):
         root.setContentsMargins(2, 2, 2, 2)
         root.setSpacing(10)
 
-        # Top View Switcher: Archivio & Acquisizione | Analisi Telemetrica
+        # Top View Switcher: Archivio e Acquisizione | Analisi Giri (no '&' mnemonic underline!)
         top_bar = QHBoxLayout()
         top_bar.setSpacing(10)
         self.view_switch = PillSegmentedControl(
-            [("Archivio & Acquisizione", "folder"), ("Analisi Giri", "telemetry")],
+            [("Archivio e Acquisizione", "folder"), ("Analisi Giri", "telemetry")],
             pill_style="gradient",
             height=38,
         )
@@ -399,34 +715,39 @@ class TabTelemetry(QWidget):
         self.lbl_device_status.setWordWrap(True)
         mcl.addWidget(self.lbl_device_status)
 
-        mc_btns = QHBoxLayout()
-        mc_btns.setSpacing(8)
+        mc_btns_1 = QHBoxLayout()
+        mc_btns_1.setSpacing(8)
         self.btn_scan_devices = GlassButton("Scansiona Dispositivi")
         self.btn_scan_devices.clicked.connect(self._scan_mychron_async)
 
         self.cmb_aim_wifi = QComboBox()
         self.cmb_aim_wifi.addItem("Nessuna rete AiM rilevata", "")
-        self.cmb_aim_wifi.setMinimumWidth(160)
+        self.cmb_aim_wifi.setMinimumWidth(185)
 
         self.btn_join_wifi = GlassButton("Connetti Wi-Fi")
         self.btn_join_wifi.setEnabled(False)
         self.btn_join_wifi.clicked.connect(self._join_selected_wifi)
 
+        mc_btns_1.addWidget(self.btn_scan_devices)
+        mc_btns_1.addWidget(self.cmb_aim_wifi, 1)
+        mc_btns_1.addWidget(self.btn_join_wifi)
+        mcl.addLayout(mc_btns_1)
+
+        mc_btns_2 = QHBoxLayout()
+        mc_btns_2.setSpacing(8)
         self.ed_custom_ip = QLineEdit()
         self.ed_custom_ip.setPlaceholderText("IP MyChron (es. 10.0.0.1)")
-        self.ed_custom_ip.setMaximumWidth(155)
+        self.ed_custom_ip.setMinimumWidth(175)
+        self.ed_custom_ip.setMaximumWidth(220)
 
         self.btn_import_rs3 = GlassButton("Importa da RS3 / USB-C")
         self.btn_import_rs3.setEnabled(False)
         self.btn_import_rs3.clicked.connect(self._import_discovered_rs3_files)
 
-        mc_btns.addWidget(self.btn_scan_devices)
-        mc_btns.addWidget(self.cmb_aim_wifi)
-        mc_btns.addWidget(self.btn_join_wifi)
-        mc_btns.addWidget(self.ed_custom_ip)
-        mc_btns.addWidget(self.btn_import_rs3)
-        mc_btns.addStretch()
-        mcl.addLayout(mc_btns)
+        mc_btns_2.addWidget(self.ed_custom_ip)
+        mc_btns_2.addWidget(self.btn_import_rs3)
+        mc_btns_2.addStretch()
+        mcl.addLayout(mc_btns_2)
 
         # Card B: Manual Multi-File Import & Drag-and-Drop
         imp_card = FrostedGlassCard(radius=24, elevated=True)
@@ -443,9 +764,10 @@ class TabTelemetry(QWidget):
         il.addLayout(ih)
 
         lbl_drop = QLabel(
-            "Trascina uno o più file in questa schermata oppure selezionali manualmente.\n"
-            "Formati nativi: <b>.xrk</b>, <b>.xrz</b> (MyChron 5/5S/6 & RS3), <b>.csv</b> (RS2/RS3), <b>.gpx</b>, <b>.ks_tel</b>."
+            "Trascina uno o più file in questa schermata oppure selezionali manualmente.<br>"
+            "Formati nativi: <b>.xrk</b>, <b>.xrz</b> (MyChron 5/5S/6 &amp; RS3), <b>.csv</b> (RS2/RS3), <b>.gpx</b>, <b>.ks_tel</b>."
         )
+        lbl_drop.setTextFormat(Qt.RichText)
         lbl_drop.setObjectName("MutedText")
         lbl_drop.setWordWrap(True)
         il.addWidget(lbl_drop)
@@ -511,7 +833,10 @@ class TabTelemetry(QWidget):
             "Sessione", "Cartella", "Pilota", "Data", "Pista", "Veicolo", "Giri", "Miglior", "GPS"
         ])
         hh = self.tbl_sessions.horizontalHeader()
-        hh.setSectionResizeMode(QHeaderView.Stretch)
+        hh.setSectionResizeMode(0, QHeaderView.Stretch)
+        for col_i, w_px in ((1, 118), (2, 115), (3, 98), (4, 122), (5, 145)):
+            hh.setSectionResizeMode(col_i, QHeaderView.Interactive)
+            self.tbl_sessions.setColumnWidth(col_i, w_px)
         hh.setSectionResizeMode(6, QHeaderView.ResizeToContents)
         hh.setSectionResizeMode(7, QHeaderView.ResizeToContents)
         hh.setSectionResizeMode(8, QHeaderView.ResizeToContents)
@@ -560,6 +885,7 @@ class TabTelemetry(QWidget):
         self.lbl_session_detail = QLabel(
             "Seleziona una sessione dall'archivio per vederne i dettagli o fai doppio clic per aprire l'analisi."
         )
+        self.lbl_session_detail.setTextFormat(Qt.RichText)
         self.lbl_session_detail.setObjectName("MutedText")
         self.lbl_session_detail.setWordWrap(True)
         al.addWidget(self.lbl_session_detail)
@@ -624,10 +950,10 @@ class TabTelemetry(QWidget):
         self.analysis_splitter = QSplitter(Qt.Horizontal)
         self.analysis_splitter.setChildrenCollapsible(False)
 
-        # LEFT PANEL: Laps checklist + Real Channels checklist & customization
+        # LEFT PANEL: Modern Liquid Glass Laps & Real Channels selectors (zero Win7 listboxes!)
         self.left_ctrl_card = FrostedGlassCard(radius=22, elevated=True)
-        self.left_ctrl_card.setMinimumWidth(215)
-        self.left_ctrl_card.setMaximumWidth(290)
+        self.left_ctrl_card.setMinimumWidth(258)
+        self.left_ctrl_card.setMaximumWidth(315)
         lcl = QVBoxLayout(self.left_ctrl_card)
         lcl.setContentsMargins(12, 12, 12, 12)
         lcl.setSpacing(8)
@@ -636,17 +962,18 @@ class TabTelemetry(QWidget):
         lbl_laps = QLabel("Giri Sessione")
         lbl_laps.setObjectName("SectionTitle")
         self.btn_rename_lap = GlassButton("Rinomina")
-        self.btn_rename_lap.setObjectName("GhostBtn")
+        self.btn_rename_lap.setObjectName("CompactPillBtn")
         self.btn_rename_lap.clicked.connect(self._rename_selected_lap)
         lap_hdr.addWidget(lbl_laps)
         lap_hdr.addStretch()
         lap_hdr.addWidget(self.btn_rename_lap)
         lcl.addLayout(lap_hdr)
 
-        self.lst_laps = QListWidget()
-        self.lst_laps.setMaximumHeight(180)
-        self.lst_laps.itemChanged.connect(self._on_lap_check_changed)
-        lcl.addWidget(self.lst_laps)
+        self.lst_laps = _GlassToggleList()
+        self.lst_laps.setMinimumHeight(168)
+        self.lst_laps.setMaximumHeight(240)
+        self.lst_laps.item_toggled.connect(self._on_lap_check_changed)
+        lcl.addWidget(self.lst_laps, 4)
 
         ch_hdr = QHBoxLayout()
         lbl_chs = QLabel("Canali Reali")
@@ -655,21 +982,33 @@ class TabTelemetry(QWidget):
         ch_hdr.addStretch()
         lcl.addLayout(ch_hdr)
 
-        self.lst_channels = QListWidget()
-        self.lst_channels.itemChanged.connect(self._on_channel_check_changed)
-        lcl.addWidget(self.lst_channels, 1)
+        self.ed_channel_search = QLineEdit()
+        self.ed_channel_search.setPlaceholderText("Filtra canali…")
+        self.ed_channel_search.setFixedHeight(30)
+        self.ed_channel_search.textChanged.connect(lambda txt: self.lst_channels.set_filter(txt))
+        lcl.addWidget(self.ed_channel_search)
+
+        self.lst_channels = _GlassToggleList()
+        self.lst_channels.item_toggled.connect(self._on_channel_check_changed)
+        lcl.addWidget(self.lst_channels, 6)
 
         ch_tools = QHBoxLayout()
-        ch_tools.setSpacing(4)
+        ch_tools.setSpacing(6)
         self.btn_ch_solo = GlassButton("Solo")
+        self.btn_ch_solo.setObjectName("CompactPillBtn")
+        self.btn_ch_solo.setToolTip("Mostra solo il canale selezionato")
         self.btn_ch_solo.clicked.connect(self._solo_selected_channel)
         self.btn_ch_color = GlassButton("Colore")
+        self.btn_ch_color.setObjectName("CompactPillBtn")
+        self.btn_ch_color.setToolTip("Personalizza il colore del canale selezionato")
         self.btn_ch_color.clicked.connect(self._pick_channel_color)
         self.btn_ch_scale = GlassButton("Scala Y")
+        self.btn_ch_scale.setObjectName("CompactPillBtn")
+        self.btn_ch_scale.setToolTip("Imposta scala Y manuale o automatica")
         self.btn_ch_scale.clicked.connect(self._configure_channel_scale)
-        ch_tools.addWidget(self.btn_ch_solo)
-        ch_tools.addWidget(self.btn_ch_color)
-        ch_tools.addWidget(self.btn_ch_scale)
+        ch_tools.addWidget(self.btn_ch_solo, 1)
+        ch_tools.addWidget(self.btn_ch_color, 1)
+        ch_tools.addWidget(self.btn_ch_scale, 1)
         lcl.addLayout(ch_tools)
 
         # CENTER PANEL: Spacious Synchronized Multi-Channel Charts
@@ -682,8 +1021,8 @@ class TabTelemetry(QWidget):
 
         # RIGHT PANEL: Conditional GPS Map + Automatic Summary & Sectors
         self.right_panel = QWidget()
-        self.right_panel.setMinimumWidth(250)
-        self.right_panel.setMaximumWidth(350)
+        self.right_panel.setMinimumWidth(285)
+        self.right_panel.setMaximumWidth(365)
         rpl = QVBoxLayout(self.right_panel)
         rpl.setContentsMargins(0, 0, 0, 0)
         rpl.setSpacing(10)
@@ -711,17 +1050,21 @@ class TabTelemetry(QWidget):
         sl.addWidget(st_lbl)
 
         self.lbl_summary_kpis = QLabel("Apri una sessione dall'archivio.")
+        self.lbl_summary_kpis.setTextFormat(Qt.RichText)
         self.lbl_summary_kpis.setWordWrap(True)
         sl.addWidget(self.lbl_summary_kpis)
 
         self.tbl_sectors = QTableWidget(0, 4)
         self.tbl_sectors.setHorizontalHeaderLabels(["Giro", "S1", "S2", "S3"])
         self.tbl_sectors.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        style_modern_table(self.tbl_sectors, editable=False, row_height=28)
-        self.tbl_sectors.setMaximumHeight(130)
+        self.tbl_sectors.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        style_modern_table(self.tbl_sectors, editable=False, row_height=36)
+        self.tbl_sectors.setWordWrap(True)
+        self.tbl_sectors.setMaximumHeight(148)
         sl.addWidget(self.tbl_sectors)
 
         self.lbl_anomalies = QLabel("")
+        self.lbl_anomalies.setTextFormat(Qt.RichText)
         self.lbl_anomalies.setObjectName("MutedText")
         self.lbl_anomalies.setWordWrap(True)
         sl.addWidget(self.lbl_anomalies)
@@ -808,11 +1151,12 @@ class TabTelemetry(QWidget):
         self._sessions_cache = rows
         self.tbl_sessions.setRowCount(len(rows))
         for r, rec in enumerate(rows):
+            raw_date = str(rec.get("date_str", "") or "")
             vals = [
                 str(rec.get("name", "")),
                 str(rec.get("folder", "") or "—"),
                 str(rec.get("driver", "") or "—"),
-                str(rec.get("date_str", "") or "—"),
+                _format_short_date(raw_date),
                 str(rec.get("track", "") or "—"),
                 str(rec.get("vehicle", "") or "—"),
                 str(rec.get("lap_count", 0)),
@@ -821,6 +1165,7 @@ class TabTelemetry(QWidget):
             ]
             for c, txt in enumerate(vals):
                 it = QTableWidgetItem(txt)
+                it.setToolTip(raw_date if (c == 3 and raw_date) else txt)
                 if c == 0:
                     it.setData(Qt.UserRole, rec["session_id"])
                 if c >= 6:
@@ -1087,23 +1432,39 @@ class TabTelemetry(QWidget):
             elif len(sess.laps) >= 2:
                 default_checked.add(sess.laps[1].lap_number)
 
-            for lp in sess.laps:
+            pal = get_theme_manager().palette
+            series = tuple(pal.chart_series) if len(pal.chart_series) >= 4 else ("#2D7869", "#D96B27", "#3A7BD5", "#A855F7")
+            self.ed_channel_search.clear()
+
+            for li, lp in enumerate(sess.laps):
                 star = " ★" if (best_lp and lp.lap_number == best_lp.lap_number) else ""
                 delta_str = ""
+                badge_col = None
                 if best_lp and lp.lap_number != best_lp.lap_number:
-                    delta_str = f" ({lp.duration_s - best_lp.duration_s:+.3f}s)"
-                txt = f"{lp.label} — {format_lap_time(lp.duration_s)}{delta_str}{star}"
-                self.cmb_ref_lap.addItem(txt, lp.lap_number)
+                    dt_b = lp.duration_s - best_lp.duration_s
+                    delta_str = f" ({dt_b:+.3f}s)"
+                    badge_col = pal.success if dt_b < 0 else (pal.error if dt_b > 0.5 else None)
+                cmb_txt = f"{lp.label} — {format_lap_time(lp.duration_s)}{delta_str}{star}"
+                self.cmb_ref_lap.addItem(cmb_txt, lp.lap_number)
 
-                item = QListWidgetItem(txt)
-                item.setData(Qt.UserRole, lp.lap_number)
-                item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
-                item.setCheckState(Qt.Checked if lp.lap_number in default_checked else Qt.Unchecked)
-                self.lst_laps.addItem(item)
+                lap_col = series[li % len(series)]
+                badge_txt = format_lap_time(lp.duration_s)
+                if best_lp and lp.lap_number == best_lp.lap_number:
+                    badge_col = pal.accent
+                self.lst_laps.add_item(
+                    lp.lap_number,
+                    f"{lp.label}{star}",
+                    badge_txt,
+                    color_hex=lap_col,
+                    checked=(lp.lap_number in default_checked),
+                    tooltip=cmb_txt,
+                    badge_color_hex=badge_col,
+                )
 
             ri = self.cmb_ref_lap.findData(ref_num)
             if ri >= 0:
                 self.cmb_ref_lap.setCurrentIndex(ri)
+            self.lst_laps.set_selected_key(ref_num)
 
             # Populate REAL channels grouped by category (NEVER creates fake channels!)
             self.lst_channels.clear()
@@ -1129,15 +1490,19 @@ class TabTelemetry(QWidget):
                     if ch.category == cat and nm not in ordered_names:
                         ordered_names.append(nm)
 
-            for nm in ordered_names:
+            for ci, nm in enumerate(ordered_names):
                 ch = sess.channels[nm]
                 cat_it = CHANNEL_CATEGORY_LABELS_IT.get(ch.category, "Altri")
-                u = f" [{ch.unit}]" if ch.unit else ""
-                item = QListWidgetItem(f"{nm}{u}  ·  {cat_it}")
-                item.setData(Qt.UserRole, nm)
-                item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
-                item.setCheckState(Qt.Checked if nm in default_on else Qt.Unchecked)
-                self.lst_channels.addItem(item)
+                ch_col = self._channel_colors.get(nm) or series[ci % len(series)]
+                self.lst_channels.add_item(
+                    nm,
+                    nm,
+                    ch.unit or cat_it[:4],
+                    color_hex=ch_col,
+                    checked=(nm in default_on),
+                    tooltip=f"{nm}" + (f" [{ch.unit}]" if ch.unit else "") + f" — {cat_it}",
+                    search_blob=f"{nm} {ch.unit} {cat_it}",
+                )
         finally:
             self._updating_controls = False
 
@@ -1146,26 +1511,16 @@ class TabTelemetry(QWidget):
         self._recompute_analysis()
 
     def _selected_lap_numbers(self) -> list[int]:
-        out: list[int] = []
-        for i in range(self.lst_laps.count()):
-            it = self.lst_laps.item(i)
-            if it.checkState() == Qt.Checked:
-                out.append(int(it.data(Qt.UserRole)))
-        return out
+        return [int(k) for k in self.lst_laps.checked_keys()]
 
     def _selected_channel_names(self) -> list[str]:
-        out: list[str] = []
-        for i in range(self.lst_channels.count()):
-            it = self.lst_channels.item(i)
-            if it.checkState() == Qt.Checked:
-                out.append(str(it.data(Qt.UserRole)))
-        return out
+        return [str(k) for k in self.lst_channels.checked_keys()]
 
-    def _on_lap_check_changed(self, _item):
+    def _on_lap_check_changed(self, _key=None, _state=None):
         if not self._updating_controls:
             self._recompute_analysis()
 
-    def _on_channel_check_changed(self, _item):
+    def _on_channel_check_changed(self, _key=None, _state=None):
         if not self._updating_controls:
             self._recompute_analysis()
 
@@ -1180,10 +1535,10 @@ class TabTelemetry(QWidget):
     def _rename_selected_lap(self):
         if self._active_session is None:
             return
-        it = self.lst_laps.currentItem()
-        if it is None:
+        sel = self.lst_laps.selected_key()
+        if sel is None:
             return
-        lnum = int(it.data(Qt.UserRole))
+        lnum = int(sel)
         lp = next((x for x in self._active_session.laps if x.lap_number == lnum), None)
         if lp is None:
             return
@@ -1194,37 +1549,37 @@ class TabTelemetry(QWidget):
             self._notify(f"Giro {lnum} rinominato in '{dlg.text_value()}'.", "success")
 
     def _solo_selected_channel(self):
-        it = self.lst_channels.currentItem()
-        if it is None:
+        sel = self.lst_channels.selected_key()
+        if sel is None:
             return
-        target = str(it.data(Qt.UserRole))
+        target = str(sel)
         self._updating_controls = True
         try:
-            for i in range(self.lst_channels.count()):
-                row_it = self.lst_channels.item(i)
-                row_it.setCheckState(Qt.Checked if str(row_it.data(Qt.UserRole)) == target else Qt.Unchecked)
+            for row in self.lst_channels._rows:
+                row.set_checked(str(row.key) == target)
         finally:
             self._updating_controls = False
         self._recompute_analysis()
 
     def _pick_channel_color(self):
-        it = self.lst_channels.currentItem()
-        if it is None:
+        sel = self.lst_channels.selected_key()
+        if sel is None:
             return
-        ch_nm = str(it.data(Qt.UserRole))
+        ch_nm = str(sel)
         init_col = QColor(self._channel_colors.get(ch_nm, get_theme_manager().palette.accent))
         col = QColorDialog.getColor(init_col, self, f"Colore canale {ch_nm}")
         if col.isValid():
             self._channel_colors[ch_nm] = col.name()
+            self.lst_channels.set_item_color(ch_nm, col.name())
             self._recompute_analysis()
 
     def _configure_channel_scale(self):
         if self._active_session is None:
             return
-        it = self.lst_channels.currentItem()
-        if it is None:
+        sel = self.lst_channels.selected_key()
+        if sel is None:
             return
-        ch_nm = str(it.data(Qt.UserRole))
+        ch_nm = str(sel)
         ch = self._active_session.channels.get(ch_nm)
         if ch is None:
             return
@@ -1251,6 +1606,7 @@ class TabTelemetry(QWidget):
         sel_laps = self._selected_lap_numbers()
         if ref_lap not in sel_laps:
             sel_laps = [ref_lap] + sel_laps
+            self.lst_laps.set_checked(ref_lap, True)
         vis_chs = self._selected_channel_names()
         axis_mode = "distance" if self.seg_axis.current_index() == 0 else "time"
         overlay_mode = self.seg_layout.current_index() == 1
@@ -1273,8 +1629,10 @@ class TabTelemetry(QWidget):
             channel_yranges=self._channel_yranges,
         )
 
-        # Show GPS circuit map ONLY when GPS data is actually available!
+        # Sync lap toggle pill colors with actual plotted curve colors + GPS map!
         lap_cols = {ln: self.charts_panel.lap_color(ln, i) for i, ln in enumerate(cmp_res.lap_traces.keys())}
+        for ln, col_hex in lap_cols.items():
+            self.lst_laps.set_item_color(ln, col_hex)
         has_map = self.gps_map.render_map(cmp_res, lap_cols) if sess.has_gps else False
         self.gps_card.setVisible(has_map)
 
@@ -1303,19 +1661,28 @@ class TabTelemetry(QWidget):
             )
         self.lbl_summary_kpis.setText("<br>".join(kpi_lines))
 
-        # Sector table (S1, S2, S3 with delta vs reference)
+        # Sector table (S1, S2, S3 with color-coded 2-line delta vs reference — zero ellipsis!)
+        pal = get_theme_manager().palette
         lap_order = list(cmp_res.sector_times_by_lap.keys())
         self.tbl_sectors.setRowCount(len(lap_order))
         for r, ln in enumerate(lap_order):
             secs = cmp_res.sector_times_by_lap[ln]
             dels = cmp_res.sector_deltas_by_lap[ln]
-            it_l = QTableWidgetItem(f"G{ln}" + (" (Rif)" if ln == ref_lap else ""))
+            it_l = QTableWidgetItem(f"G{ln}" + (" Rif" if ln == ref_lap else ""))
             it_l.setTextAlignment(Qt.AlignCenter)
+            it_l.setFont(make_tabular_font(8, QFont.DemiBold))
             self.tbl_sectors.setItem(r, 0, it_l)
             for si in range(min(3, len(secs))):
-                txt = f"{secs[si]:.2f}s" if ln == ref_lap else f"{secs[si]:.2f} ({dels[si]:+.2f})"
+                if ln == ref_lap:
+                    txt = f"{secs[si]:.2f}s"
+                    fg = pal.text_primary
+                else:
+                    txt = f"{secs[si]:.2f}s\n{dels[si]:+.2f}s"
+                    fg = pal.success if dels[si] < -0.005 else (pal.error if dels[si] > 0.005 else pal.text_secondary)
                 it_s = QTableWidgetItem(txt)
                 it_s.setTextAlignment(Qt.AlignCenter)
+                it_s.setFont(make_tabular_font(8, QFont.DemiBold if ln != ref_lap else QFont.Normal))
+                it_s.setForeground(QBrush(parse_color(fg)))
                 self.tbl_sectors.setItem(r, si + 1, it_s)
 
         if summ.anomalies:
