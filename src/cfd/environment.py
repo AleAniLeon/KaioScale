@@ -292,12 +292,13 @@ _run_stage "blockMesh" blockMesh > log.blockMesh 2>&1
 _run_stage "surfaceFeatureExtract" surfaceFeatureExtract > log.surfaceFeatureExtract 2>&1
 _run_stage "snappyHexMesh" snappyHexMesh -overwrite > log.snappyHexMesh 2>&1
 _run_stage "createBaffles" createBaffles -overwrite > log.createBaffles 2>&1
+_run_stage "mergeOrSplitBaffles" mergeOrSplitBaffles -split -overwrite > log.mergeOrSplitBaffles 2>&1
 echo "=== [STAGE 5/6] checkMesh ==="
 checkMesh > log.checkMesh 2>&1 || true
 """
             prep_section = (
                 f"{mesh_section}\n"
-                "rm -f 0/cellLevel 0/pointLevel 0/cellToRegion 0/surfaceIndex\n"
+                "rm -f 0/cellLevel 0/pointLevel 0/cellToRegion 0/surfaceIndex constant/polyMesh/cellLevel constant/polyMesh/pointLevel constant/polyMesh/level0Edge constant/polyMesh/surfaceIndex constant/polyMesh/refinementHistory\n"
                 '_run_stage "setFields" setFields > log.setFields 2>&1\n'
             )
             if np_int > 1:
@@ -368,12 +369,14 @@ echo === [STAGE 3/6] snappyHexMesh ===
 snappyHexMesh -overwrite > log.snappyHexMesh 2>&1 || exit /b 1
 echo === [STAGE 4/6] createBaffles ===
 createBaffles -overwrite > log.createBaffles 2>&1 || exit /b 1
+echo === [STAGE 4b/6] mergeOrSplitBaffles ===
+mergeOrSplitBaffles -split -overwrite > log.mergeOrSplitBaffles 2>&1 || exit /b 1
 echo === [STAGE 5/6] checkMesh ===
 checkMesh > log.checkMesh 2>&1
 """
         prep_steps = (
             f"{mesh_steps}\n"
-            "del /q 0\\cellLevel 0\\pointLevel 0\\cellToRegion 0\\surfaceIndex 2>nul\n"
+            "del /q 0\\cellLevel 0\\pointLevel 0\\cellToRegion 0\\surfaceIndex constant\\polyMesh\\cellLevel constant\\polyMesh\\pointLevel constant\\polyMesh\\level0Edge constant\\polyMesh\\surfaceIndex constant\\polyMesh\\refinementHistory 2>nul\n"
             "echo === [STAGE 5b/6] setFields ===\n"
             "setFields > log.setFields 2>&1 || exit /b 1\n"
         )
@@ -469,7 +472,7 @@ def run_cfd_self_check(n_procs: int = 4, progress_cb=None) -> dict:
     dt_s = round(time.time() - t0, 1)
     if proc.returncode != 0:
         err_detail = (proc.stdout or "").strip()
-        for lg in ("log.interFoam", "log.decomposePar", "log.setFields", "log.createBaffles", "log.snappyHexMesh", "log.blockMesh"):
+        for lg in ("log.interFoam", "log.decomposePar", "log.setFields", "log.mergeOrSplitBaffles", "log.createBaffles", "log.snappyHexMesh", "log.blockMesh"):
             lp = os.path.join(sc_dir, lg)
             if os.path.exists(lp):
                 try:

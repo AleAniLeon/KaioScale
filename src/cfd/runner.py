@@ -44,7 +44,7 @@ log = logging.getLogger("KaioScale")
 STATE_FILENAME = ".kaioscale_state.json"
 _ESSENTIAL_FIELD_FILES = ("U", "p_rgh", "alpha.water", "k", "omega", "nut")
 _MESH_ESSENTIAL_FILES = ("boundary", "points", "faces", "owner", "neighbour")
-_MESH_STAGES = frozenset({"blockMesh", "surfaceFeatureExtract", "snappyHexMesh", "createBaffles"})
+_MESH_STAGES = frozenset({"blockMesh", "surfaceFeatureExtract", "snappyHexMesh", "createBaffles", "mergeOrSplitBaffles"})
 _FATAL_LOG_PATTERNS = (
     "foam fatal error",
     "foam fatal io error",
@@ -608,6 +608,7 @@ def _collect_failure_diagnostics(case_dir: str) -> str:
         "log.interFoam",
         "log.decomposePar",
         "log.setFields",
+        "log.mergeOrSplitBaffles",
         "log.createBaffles",
         "log.snappyHexMesh",
         "log.surfaceFeatureExtract",
@@ -665,6 +666,8 @@ def _detect_current_stage(case_dir: str, end_t: float) -> tuple[str, float, dict
         return "decomposePar (partizionamento MPI)...", 0.15, {}
     if os.path.isfile(os.path.join(case_dir, "log.setFields")):
         return "setFields (inizializzazione linea acqua VOF)...", 0.13, {}
+    if os.path.isfile(os.path.join(case_dir, "log.mergeOrSplitBaffles")):
+        return "mergeOrSplitBaffles (separazione topologica vertici cyclicAMI)...", 0.12, {}
     if os.path.isfile(os.path.join(case_dir, "log.createBaffles")):
         return "createBaffles (interfaccia rotante cyclicAMI)...", 0.11, {}
     if os.path.isfile(os.path.join(case_dir, "log.snappyHexMesh")):
@@ -718,6 +721,7 @@ def _measure_case_log_activity(case_dir: str) -> tuple[int, float]:
         "log.surfaceFeatureExtract",
         "log.snappyHexMesh",
         "log.createBaffles",
+        "log.mergeOrSplitBaffles",
         "log.setFields",
         "log.decomposePar",
         "log.interFoam",

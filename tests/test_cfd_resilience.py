@@ -142,20 +142,26 @@ def test_macos_runner_script_prevents_sigill_132_and_pmix_hazards(tmp_path):
         assert "_run_stage" in sh_txt
         assert "STAGE_FAIL" in sh_txt
         assert 'OMPI_MCA_btl="self,tcp"' in sh_txt
+        assert "mergeOrSplitBaffles -split -overwrite" in sh_txt
+        assert "constant/polyMesh/pointLevel" in sh_txt
         assert "mktemp -d /tmp/ks_of.XXXXXX" in sh_txt
         return
 
     assert btype == "macos_native"
     sh_txt = (case_d / "run_macos.sh").read_text(encoding="utf-8")
     assert "export FOAM_SIGFPE=false" in sh_txt
-    assert "export FOAM_SETNAN=false" in sh_txt
-    assert "unset DYLD_LIBRARY_PATH" in sh_txt
+    assert "unset FOAM_SETNAN" in sh_txt
+    assert "unset PYTHONHOME" in sh_txt
+    assert "unset DYLD_LIBRARY_PATH" not in sh_txt
     assert "mktemp -d /tmp/ks_of.XXXXXX" in sh_txt
     assert "trap 'rm -rf \"$KS_TMPDIR\"" in sh_txt
-    assert "export PMIX_MCA_gds=hash" in sh_txt
+    assert 'export TMPDIR="$KS_TMPDIR"' in sh_txt
+    assert "PMIX_MCA_ptl_base_if_include" not in sh_txt
     assert "--bind-to none" in sh_txt
     assert 'OMPI_MCA_btl="self,tcp"' in sh_txt
     assert "STAGE_FAIL" in sh_txt
+    assert "mergeOrSplitBaffles -split -overwrite" in sh_txt
+    assert "constant/polyMesh/pointLevel" in sh_txt
     assert "ulimit -n 4096" in sh_txt
 
 
