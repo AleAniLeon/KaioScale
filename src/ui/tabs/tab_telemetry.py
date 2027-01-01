@@ -1069,6 +1069,12 @@ class TabTelemetry(QWidget):
         self.btn_add_func.setToolTip("Crea una funzione matematica sui grafici stile Race Studio (es. Slip Elica, dV/dt, G Combinato)")
         self.btn_add_func.clicked.connect(self._open_add_math_channel_dialog)
 
+        self.btn_toggle_sectors = GlassButton("Analisi & Settori")
+        self.btn_toggle_sectors.setCheckable(True)
+        self.btn_toggle_sectors.setChecked(False)
+        self.btn_toggle_sectors.setToolTip("Mostra o nascondi il pannello di analisi automatica e tabella settori")
+        self.btn_toggle_sectors.toggled.connect(self._on_toggle_sectors_panel)
+
         self.btn_toggle_side = GlassButton("Espandi Grafici")
         self.btn_toggle_side.setCheckable(True)
         self.btn_toggle_side.toggled.connect(self._on_toggle_side_panels)
@@ -1080,6 +1086,7 @@ class TabTelemetry(QWidget):
         tbl.addWidget(self.seg_layout)
         tbl.addStretch()
         tbl.addWidget(self.btn_add_func)
+        tbl.addWidget(self.btn_toggle_sectors)
         tbl.addWidget(self.btn_toggle_side)
         tb_outer.addLayout(tbl)
 
@@ -1117,7 +1124,7 @@ class TabTelemetry(QWidget):
         self.btn_range_toggle.setCheckable(True)
         self.btn_range_toggle.toggled.connect(self._on_range_toggled)
 
-        lbl_zoom_hint = QLabel("Trascina in orizzontale per zoomare • Rotella = zoom X • Doppio clic = 100%")
+        lbl_zoom_hint = QLabel("Due dita sul trackpad = scorri grafico • Trascina = zoom • Doppio clic = 100%")
         lbl_zoom_hint.setObjectName("MutedText")
 
         tbl2.addWidget(self.seg_zoom_mode)
@@ -1136,24 +1143,25 @@ class TabTelemetry(QWidget):
         self.analysis_splitter = QSplitter(Qt.Horizontal)
         self.analysis_splitter.setChildrenCollapsible(False)
 
-        # LEFT PANEL: Modern Liquid Glass Laps & Real Channels selectors (zero Win7 listboxes!)
+        # LEFT PANEL: Ultra-Compact Laps & Channel Names Selector (minimal width, zero unit clutter!)
         self.left_ctrl_card = FrostedGlassCard(radius=22, elevated=True)
-        self.left_ctrl_card.setMinimumWidth(258)
-        self.left_ctrl_card.setMaximumWidth(315)
+        self.left_ctrl_card.setMinimumWidth(174)
+        self.left_ctrl_card.setMaximumWidth(212)
         lcl = QVBoxLayout(self.left_ctrl_card)
-        lcl.setContentsMargins(12, 12, 12, 12)
-        lcl.setSpacing(8)
+        lcl.setContentsMargins(9, 10, 9, 10)
+        lcl.setSpacing(6)
 
         lap_hdr = QHBoxLayout()
-        lap_hdr.setSpacing(4)
-        lbl_laps = QLabel("Giri Sessione")
+        lap_hdr.setSpacing(3)
+        lbl_laps = QLabel("Giri")
         lbl_laps.setObjectName("SectionTitle")
-        self.btn_detect_oval_laps = GlassButton("Ovale GPS")
+        self.btn_detect_oval_laps = GlassButton("Ovale")
         self.btn_detect_oval_laps.setObjectName("CompactPillBtn")
         self.btn_detect_oval_laps.setToolTip("Rileva automaticamente i giri su circuito ovale/boe dai dati GPS")
         self.btn_detect_oval_laps.clicked.connect(self._redetect_oval_laps)
-        self.btn_rename_lap = GlassButton("Rinomina")
+        self.btn_rename_lap = GlassButton("Rin.")
         self.btn_rename_lap.setObjectName("CompactPillBtn")
+        self.btn_rename_lap.setToolTip("Rinomina il giro selezionato")
         self.btn_rename_lap.clicked.connect(self._rename_selected_lap)
         lap_hdr.addWidget(lbl_laps)
         lap_hdr.addStretch()
@@ -1162,21 +1170,21 @@ class TabTelemetry(QWidget):
         lcl.addLayout(lap_hdr)
 
         self.lst_laps = _GlassToggleList()
-        self.lst_laps.setMinimumHeight(158)
-        self.lst_laps.setMaximumHeight(225)
+        self.lst_laps.setMinimumHeight(140)
+        self.lst_laps.setMaximumHeight(210)
         self.lst_laps.item_toggled.connect(self._on_lap_check_changed)
         lcl.addWidget(self.lst_laps, 4)
 
         ch_hdr = QHBoxLayout()
-        ch_hdr.setSpacing(4)
-        lbl_chs = QLabel("Canali & Funzioni")
+        ch_hdr.setSpacing(3)
+        lbl_chs = QLabel("Canali")
         lbl_chs.setObjectName("SectionTitle")
-        self.btn_edit_func = GlassButton("Mod. fx")
+        self.btn_edit_func = GlassButton("Mod.")
         self.btn_edit_func.setObjectName("CompactPillBtn")
         self.btn_edit_func.setToolTip("Modifica la funzione matematica selezionata")
         self.btn_edit_func.setVisible(False)
         self.btn_edit_func.clicked.connect(self._edit_selected_math_channel)
-        self.btn_del_func = GlassButton("✕ fx")
+        self.btn_del_func = GlassButton("✕")
         self.btn_del_func.setObjectName("CompactPillBtn")
         self.btn_del_func.setToolTip("Elimina la funzione matematica selezionata")
         self.btn_del_func.setVisible(False)
@@ -1188,8 +1196,8 @@ class TabTelemetry(QWidget):
         lcl.addLayout(ch_hdr)
 
         self.ed_channel_search = QLineEdit()
-        self.ed_channel_search.setPlaceholderText("Filtra canali o funzioni…")
-        self.ed_channel_search.setFixedHeight(30)
+        self.ed_channel_search.setPlaceholderText("Filtra canali…")
+        self.ed_channel_search.setFixedHeight(28)
         self.ed_channel_search.textChanged.connect(lambda txt: self.lst_channels.set_filter(txt))
         lcl.addWidget(self.ed_channel_search)
 
@@ -1199,12 +1207,12 @@ class TabTelemetry(QWidget):
         lcl.addWidget(self.lst_channels, 6)
 
         ch_tools = QHBoxLayout()
-        ch_tools.setSpacing(6)
+        ch_tools.setSpacing(4)
         self.btn_ch_solo = GlassButton("Solo")
         self.btn_ch_solo.setObjectName("CompactPillBtn")
         self.btn_ch_solo.setToolTip("Mostra solo il canale selezionato")
         self.btn_ch_solo.clicked.connect(self._solo_selected_channel)
-        self.btn_ch_color = GlassButton("Colore")
+        self.btn_ch_color = GlassButton("Col.")
         self.btn_ch_color.setObjectName("CompactPillBtn")
         self.btn_ch_color.setToolTip("Personalizza il colore del canale selezionato")
         self.btn_ch_color.clicked.connect(self._pick_channel_color)
@@ -1220,33 +1228,98 @@ class TabTelemetry(QWidget):
         # CENTER PANEL: Spacious Synchronized Multi-Channel Charts
         self.center_charts_card = FrostedGlassCard(radius=22, elevated=True)
         ccl = QVBoxLayout(self.center_charts_card)
-        ccl.setContentsMargins(12, 10, 12, 10)
-        ccl.setSpacing(6)
+        ccl.setContentsMargins(10, 8, 10, 8)
+        ccl.setSpacing(4)
         self.charts_panel = TelemetryChartsPanel()
         ccl.addWidget(self.charts_panel, 1)
 
-        # RIGHT PANEL: Conditional GPS Map + Automatic Summary & Sectors
+        # RIGHT PANEL:
+        #   TOP-RIGHT: High-Legibility Live Values + Dual Delta (TEMPO & METRI always visible!)
+        #   BOTTOM-RIGHT: GPS Circuit Map
+        #   OPTIONAL (hidden by default): Automatic Sector Analysis toggled by 'Analisi & Settori'
         self.right_panel = QWidget()
-        self.right_panel.setMinimumWidth(285)
-        self.right_panel.setMaximumWidth(365)
+        self.right_panel.setMinimumWidth(295)
+        self.right_panel.setMaximumWidth(380)
         rpl = QVBoxLayout(self.right_panel)
         rpl.setContentsMargins(0, 0, 0, 0)
         rpl.setSpacing(10)
 
-        self.gps_card = FrostedGlassCard(radius=22, elevated=True)
-        gl = QVBoxLayout(self.gps_card)
-        gl.setContentsMargins(12, 10, 12, 10)
-        gl.setSpacing(6)
-        gh = QHBoxLayout()
-        gh.addWidget(IconBadge("map", accent_role="accent", size=28))
-        gt = QLabel("Mappa Circuito GPS")
-        gt.setObjectName("SectionTitle")
-        gh.addWidget(gt, 1)
-        gl.addLayout(gh)
-        self.gps_map = TelemetryGpsMapWidget()
-        gl.addWidget(self.gps_map, 1)
-        rpl.addWidget(self.gps_card, 5)
+        # TOP-RIGHT CARD: Live Cursor Channels + Prominent TEMPO & METRI Dual Deltas
+        self.live_readout_card = FrostedGlassCard(radius=22, elevated=True)
+        lrl = QVBoxLayout(self.live_readout_card)
+        lrl.setContentsMargins(12, 10, 12, 10)
+        lrl.setSpacing(8)
 
+        lr_hdr = QHBoxLayout()
+        lr_hdr.setSpacing(8)
+        lr_hdr.addWidget(IconBadge("gauge", accent_role="accent", size=26))
+        lr_title = QLabel("Valori Live al Cursore")
+        lr_title.setObjectName("SectionTitle")
+        self.lbl_live_sector = QLabel("")
+        self.lbl_live_sector.setFont(make_tabular_font(9, QFont.Bold))
+        lr_hdr.addWidget(lr_title, 1)
+        lr_hdr.addWidget(self.lbl_live_sector)
+        lrl.addLayout(lr_hdr)
+
+        # Dual Hero Delta Tiles: TEMPO (s + Δt) & METRI (m + Δm) — ALWAYS computed in both modes!
+        hero_row = QHBoxLayout()
+        hero_row.setSpacing(8)
+
+        self._time_tile = FrostedGlassCard(radius=16, elevated=False, enable_tilt=False)
+        ttl = QVBoxLayout(self._time_tile)
+        ttl.setContentsMargins(10, 8, 10, 8)
+        ttl.setSpacing(2)
+        lbl_th = QLabel("TEMPO  •  Δt")
+        lbl_th.setObjectName("MutedText")
+        lbl_th.setStyleSheet("font-size: 10px; font-weight: 800; letter-spacing: 0.4px;")
+        self.lbl_live_time_val = QLabel("— s")
+        self.lbl_live_time_val.setFont(make_tabular_font(16, QFont.Bold))
+        self.lbl_live_dt_deltas = QLabel("")
+        self.lbl_live_dt_deltas.setTextFormat(Qt.RichText)
+        self.lbl_live_dt_deltas.setWordWrap(True)
+        self.lbl_live_dt_deltas.setFont(make_tabular_font(10, QFont.Bold))
+        ttl.addWidget(lbl_th)
+        ttl.addWidget(self.lbl_live_time_val)
+        ttl.addWidget(self.lbl_live_dt_deltas)
+
+        self._dist_tile = FrostedGlassCard(radius=16, elevated=False, enable_tilt=False)
+        dtl = QVBoxLayout(self._dist_tile)
+        dtl.setContentsMargins(10, 8, 10, 8)
+        dtl.setSpacing(2)
+        lbl_dh = QLabel("METRI  •  Δm")
+        lbl_dh.setObjectName("MutedText")
+        lbl_dh.setStyleSheet("font-size: 10px; font-weight: 800; letter-spacing: 0.4px;")
+        self.lbl_live_dist_val = QLabel("— m")
+        self.lbl_live_dist_val.setFont(make_tabular_font(16, QFont.Bold))
+        self.lbl_live_dm_deltas = QLabel("")
+        self.lbl_live_dm_deltas.setTextFormat(Qt.RichText)
+        self.lbl_live_dm_deltas.setWordWrap(True)
+        self.lbl_live_dm_deltas.setFont(make_tabular_font(10, QFont.Bold))
+        dtl.addWidget(lbl_dh)
+        dtl.addWidget(self.lbl_live_dist_val)
+        dtl.addWidget(self.lbl_live_dm_deltas)
+
+        hero_row.addWidget(self._time_tile, 1)
+        hero_row.addWidget(self._dist_tile, 1)
+        lrl.addLayout(hero_row)
+
+        # Scrollable High-Contrast Selected Channels Real-Time Values
+        self._live_ch_scroll = AutoFadeScrollArea()
+        self._live_ch_scroll.setWidgetResizable(True)
+        self._live_ch_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._live_ch_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        self._live_ch_host = QWidget()
+        self._live_ch_host.setAttribute(Qt.WA_TranslucentBackground, True)
+        self._live_ch_host.setStyleSheet("background: transparent;")
+        self._live_ch_lay = QVBoxLayout(self._live_ch_host)
+        self._live_ch_lay.setContentsMargins(0, 2, 4, 2)
+        self._live_ch_lay.setSpacing(5)
+        self._live_ch_lay.addStretch(1)
+        self._live_ch_scroll.setWidget(self._live_ch_host)
+        lrl.addWidget(self._live_ch_scroll, 1)
+        rpl.addWidget(self.live_readout_card, 6)
+
+        # OPTIONAL ON-DEMAND PANEL: Automatic Summary & Sectors (HIDDEN by default, toggled via button!)
         self.summary_card = FrostedGlassCard(radius=22, elevated=True)
         sl = QVBoxLayout(self.summary_card)
         sl.setContentsMargins(12, 10, 12, 10)
@@ -1264,9 +1337,9 @@ class TabTelemetry(QWidget):
         self.tbl_sectors.setHorizontalHeaderLabels(["Giro", "S1", "S2", "S3"])
         self.tbl_sectors.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.tbl_sectors.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        style_modern_table(self.tbl_sectors, editable=False, row_height=36)
+        style_modern_table(self.tbl_sectors, editable=False, row_height=34)
         self.tbl_sectors.setWordWrap(True)
-        self.tbl_sectors.setMaximumHeight(148)
+        self.tbl_sectors.setMaximumHeight(138)
         sl.addWidget(self.tbl_sectors)
 
         self.lbl_anomalies = QLabel("")
@@ -1274,17 +1347,34 @@ class TabTelemetry(QWidget):
         self.lbl_anomalies.setObjectName("MutedText")
         self.lbl_anomalies.setWordWrap(True)
         sl.addWidget(self.lbl_anomalies)
-        rpl.addWidget(self.summary_card, 5)
+        self.summary_card.setVisible(False)
+        rpl.addWidget(self.summary_card, 4)
 
-        # Bidirectional cursor synchronization between charts and GPS map!
+        # BOTTOM-RIGHT CARD: GPS Track Map
+        self.gps_card = FrostedGlassCard(radius=22, elevated=True)
+        gl = QVBoxLayout(self.gps_card)
+        gl.setContentsMargins(12, 10, 12, 10)
+        gl.setSpacing(6)
+        gh = QHBoxLayout()
+        gh.addWidget(IconBadge("map", accent_role="accent", size=26))
+        gt = QLabel("Mappa Circuito GPS")
+        gt.setObjectName("SectionTitle")
+        gh.addWidget(gt, 1)
+        gl.addLayout(gh)
+        self.gps_map = TelemetryGpsMapWidget()
+        gl.addWidget(self.gps_map, 1)
+        rpl.addWidget(self.gps_card, 4)
+
+        # Bidirectional cursor synchronization between charts, live readout dashboard, and GPS map!
         self.charts_panel.cursor_moved.connect(self.gps_map.update_cursor)
+        self.charts_panel.cursor_snapshot.connect(self._update_live_readout_panel)
         self.gps_map.track_position_clicked.connect(lambda x: self.charts_panel.set_cursor_x(x, emit_signal=False))
 
         self.analysis_splitter.addWidget(self.left_ctrl_card)
         self.analysis_splitter.addWidget(self.center_charts_card)
         self.analysis_splitter.addWidget(self.right_panel)
-        self.analysis_splitter.setStretchFactor(0, 2)
-        self.analysis_splitter.setStretchFactor(1, 6)
+        self.analysis_splitter.setStretchFactor(0, 1)
+        self.analysis_splitter.setStretchFactor(1, 7)
         self.analysis_splitter.setStretchFactor(2, 3)
 
         root.addWidget(self.analysis_splitter, 1)
@@ -1833,12 +1923,12 @@ class TabTelemetry(QWidget):
                 if mdef is not None:
                     ch_col = self._channel_colors.setdefault(nm, mdef.color)
                     disp_title = f"fx · {nm}"
-                    badge_txt = ch.unit or "fx"
+                    badge_txt = "fx"
                     tip = f"Funzione: {nm} = {mdef.expression}"
                 else:
                     ch_col = self._channel_colors.get(nm) or series[ci % len(series)]
                     disp_title = nm
-                    badge_txt = ch.unit or cat_it[:4]
+                    badge_txt = ""
                     tip = f"{nm}" + (f" [{ch.unit}]" if ch.unit else "") + f" — {cat_it}"
                 self.lst_channels.add_item(
                     nm,
@@ -1979,12 +2069,12 @@ class TabTelemetry(QWidget):
                 if mdef is not None:
                     ch_col = self._channel_colors.setdefault(nm, mdef.color)
                     disp_title = f"fx · {nm}"
-                    badge_txt = ch.unit or "fx"
+                    badge_txt = "fx"
                     tip = f"Funzione: {nm} = {mdef.expression}"
                 else:
                     ch_col = self._channel_colors.get(nm) or series[ci % len(series)]
                     disp_title = nm
-                    badge_txt = ch.unit or cat_it[:4]
+                    badge_txt = ""
                     tip = f"{nm}" + (f" [{ch.unit}]" if ch.unit else "") + f" — {cat_it}"
                 self.lst_channels.add_item(
                     nm,
@@ -2003,10 +2093,147 @@ class TabTelemetry(QWidget):
             self._updating_controls = False
         self._recompute_analysis()
 
+    def _on_toggle_sectors_panel(self, visible: bool):
+        self.summary_card.setVisible(bool(visible))
+        if visible and self.btn_toggle_side.isChecked():
+            self.btn_toggle_side.setChecked(False)
+
     def _on_toggle_side_panels(self, expanded: bool):
         self.left_ctrl_card.setVisible(not expanded)
         self.right_panel.setVisible(not expanded)
+        if not expanded:
+            self.summary_card.setVisible(self.btn_toggle_sectors.isChecked())
         self.btn_toggle_side.setText("Mostra Pannelli" if expanded else "Espandi Grafici")
+
+    def _update_live_readout_panel(self, snap: dict):
+        """
+        Update the top-right high-legibility live dashboard:
+          - Prominent TEMPO (s + Δt) & METRI (m + Δm) hero cards (BOTH always computed!)
+          - Crisp real-time selected channel value rows with per-lap values & deltas.
+        """
+        if not snap or self._last_cmp is None:
+            return
+        pal = get_theme_manager().palette
+        ref_ln = int(snap.get("ref_lap_number", 1))
+        sec_lbl = str(snap.get("sector_label", "") or "")
+        self.lbl_live_sector.setText(f"[{sec_lbl}]" if sec_lbl else "")
+        self.lbl_live_sector.setStyleSheet(
+            f"color: {pal.accent}; background: {pal.accent_soft}; border-radius: 8px; padding: 2px 8px;"
+            if sec_lbl
+            else "background: transparent;"
+        )
+
+        t_ref = float(snap.get("ref_time_s", 0.0))
+        d_ref = snap.get("ref_dist_m")
+        self.lbl_live_time_val.setText(f"{t_ref:.2f} s")
+        self.lbl_live_dist_val.setText(f"{d_ref:.1f} m" if d_ref is not None else "— m")
+
+        lap_deltas: dict = snap.get("lap_deltas", {})
+        dt_bits: list[str] = []
+        dm_bits: list[str] = []
+        for ln, info in lap_deltas.items():
+            if ln == ref_ln:
+                continue
+            dt_v = info.get("delta_t_s")
+            dm_v = info.get("delta_m")
+            if dt_v is not None:
+                c_dt = pal.success if dt_v < -0.005 else (pal.error if dt_v > 0.005 else pal.text_secondary)
+                dt_bits.append(f'<span style="color:{c_dt}">G{ln}: {format_delta_time(dt_v)}</span>')
+            if dm_v is not None:
+                c_dm = pal.success if dm_v > 0.15 else (pal.error if dm_v < -0.15 else pal.text_secondary)
+                dm_bits.append(f'<span style="color:{c_dm}">G{ln}: {dm_v:+.1f} m</span>')
+
+        if dt_bits:
+            self.lbl_live_dt_deltas.setText("<br>".join(dt_bits))
+        else:
+            self.lbl_live_dt_deltas.setText(f'<span style="color:{pal.text_muted}">Rif. Giro {ref_ln}</span>')
+
+        if dm_bits:
+            self.lbl_live_dm_deltas.setText("<br>".join(dm_bits))
+        else:
+            self.lbl_live_dm_deltas.setText(
+                f'<span style="color:{pal.text_muted}">Rif. Giro {ref_ln}</span>'
+                if d_ref is not None
+                else f'<span style="color:{pal.text_muted}">GPS non disp.</span>'
+            )
+
+        # Zero-allocation widget cache for 60 fps live channel cursor updates
+        vis_order = [nm for nm in self._selected_channel_names() if nm in snap.get("channels", {})]
+        ch_vals: dict = snap.get("channels", {})
+        lap_nums = list(lap_deltas.keys())
+        cache_sig = (tuple(vis_order), tuple(lap_nums), pal.name, pal.theme_id)
+        if getattr(self, "_live_ch_cache_sig", None) != cache_sig:
+            self._live_ch_cache_sig = cache_sig
+            self._live_ch_widgets: dict[str, tuple[QLabel, QLabel]] = {}
+            while self._live_ch_lay.count() > 1:
+                it = self._live_ch_lay.takeAt(0)
+                w = it.widget()
+                if w is not None:
+                    w.deleteLater()
+
+            bg_row = "rgba(255, 255, 255, 0.44)" if not pal.is_dark else "rgba(255, 255, 255, 0.06)"
+            for ci, ch_nm in enumerate(vis_order):
+                col = self._channel_colors.get(ch_nm) or pal.chart_series[ci % len(pal.chart_series)]
+                row_f = QWidget()
+                row_f.setStyleSheet(
+                    f"QWidget {{ background-color: {bg_row}; border: 1px solid {pal.border_subtle}; border-radius: 12px; }}"
+                )
+                rl = QHBoxLayout(row_f)
+                rl.setContentsMargins(10, 6, 10, 6)
+                rl.setSpacing(8)
+
+                dot = QLabel("●")
+                dot.setStyleSheet(f"color: {col}; font-size: 13px; background: transparent; border: none;")
+                nm_lbl = QLabel(ch_nm)
+                nm_lbl.setStyleSheet(
+                    f"color: {pal.text_primary}; font-size: 12px; font-weight: 700; background: transparent; border: none;"
+                )
+                nm_lbl.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+                rl.addWidget(dot, 0)
+                rl.addWidget(nm_lbl, 1)
+
+                val_col = QVBoxLayout()
+                val_col.setContentsMargins(0, 0, 0, 0)
+                val_col.setSpacing(1)
+                lbl_v = QLabel("—")
+                lbl_v.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                lbl_v.setFont(make_tabular_font(13, QFont.Bold))
+                lbl_v.setStyleSheet(f"color: {pal.text_primary}; background: transparent; border: none;")
+                val_col.addWidget(lbl_v)
+
+                lbl_sub = QLabel("")
+                lbl_sub.setTextFormat(Qt.RichText)
+                lbl_sub.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                lbl_sub.setFont(make_tabular_font(9, QFont.DemiBold))
+                lbl_sub.setStyleSheet("background: transparent; border: none;")
+                lbl_sub.setVisible(len(lap_nums) >= 2)
+                val_col.addWidget(lbl_sub)
+
+                rl.addLayout(val_col, 0)
+                self._live_ch_lay.insertWidget(self._live_ch_lay.count() - 1, row_f)
+                self._live_ch_widgets[ch_nm] = (lbl_v, lbl_sub)
+
+        for ch_nm in vis_order:
+            per_lap = ch_vals.get(ch_nm) or {}
+            pair = self._live_ch_widgets.get(ch_nm)
+            if not pair:
+                continue
+            lbl_v, lbl_sub = pair
+            ch_obj = self._effective_channels.get(ch_nm)
+            dp = ch_obj.dec_pts if ch_obj else 1
+            ref_v = per_lap.get(ref_ln)
+            lbl_v.setText(f"{ref_v:.{dp}f}" if ref_v is not None else "—")
+            if len(lap_nums) >= 2:
+                cmp_bits = []
+                for li, ln in enumerate(lap_nums):
+                    if ln == ref_ln or ln not in per_lap:
+                        continue
+                    lv = per_lap[ln]
+                    lcol = self.charts_panel.lap_color(ln, li)
+                    d_str = f" ({lv - ref_v:+.{dp}f})" if ref_v is not None else ""
+                    cmp_bits.append(f'<span style="color:{lcol}">G{ln}: {lv:.{dp}f}{d_str}</span>')
+                lbl_sub.setText("  ".join(cmp_bits))
+                lbl_sub.setVisible(bool(cmp_bits))
 
     def _rename_selected_lap(self):
         if self._active_session is None:

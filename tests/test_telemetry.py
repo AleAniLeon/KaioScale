@@ -797,4 +797,53 @@ def test_boat_oval_gps_lap_detection_4_sectors_and_zoom_auto_y(tmp_path):
     app.processEvents()
     reset_xr = cp.current_x_range()
     assert reset_xr is not None and abs(reset_xr[1] - full_xr[1]) < 5.0
+
+    # --- V4 Beta 2 UX Verification ---
+    # 1. Automatic Sector Analysis is hidden by default and toggled via 'Analisi & Settori' button
+    assert tab.summary_card.isVisible() is False
+    assert tab.btn_toggle_sectors.isChecked() is False
+    tab.btn_toggle_sectors.click()
+    app.processEvents()
+    assert tab.summary_card.isVisible() is True
+    tab.btn_toggle_sectors.click()
+    app.processEvents()
+    assert tab.summary_card.isVisible() is False
+
+    # 2. Live Readout Panel sits TOP-RIGHT, GPS Map sits BOTTOM-RIGHT, small chart readout stays hidden
+    assert tab.live_readout_card.isVisible() is True
+    assert tab.gps_card.isVisible() is True
+    assert tab.gps_card.y() > tab.live_readout_card.y()
+    assert tab.charts_panel.lbl_readout.isVisible() is False
+
+    # 3. Narrow channel sidebar without unit badges on regular channels
+    assert tab.left_ctrl_card.width() <= 215
+    for row in tab.lst_channels._rows:
+        if not str(row.title).startswith("fx"):
+            assert row.badge == "", f"Regular channel should not display unit badge: {row.title} ({row.badge})"
+
+    # 4. Dual deltas (BOTH Tempo Δt AND Metri Δm) computed & displayed in BOTH Distance and Time modes!
+    for axis_idx in (0, 1):  # 0 = Distanza, 1 = Tempo
+        tab.seg_axis.set_current_index(axis_idx, animate=False, emit_signal=True)
+        app.processEvents()
+        xr_mode = cp.current_x_range()
+        assert xr_mode is not None
+        cp.set_cursor_x(0.5 * (xr_mode[0] + xr_mode[1]), emit_signal=True)
+        app.processEvents()
+        assert "s" in tab.lbl_live_time_val.text() and "—" not in tab.lbl_live_time_val.text()
+        assert "m" in tab.lbl_live_dist_val.text() and "—" not in tab.lbl_live_dist_val.text()
+        assert "G" in tab.lbl_live_dt_deltas.text(), f"Missing Δ Tempo in axis mode {axis_idx}"
+        assert "m" in tab.lbl_live_dm_deltas.text(), f"Missing Δ Metri in axis mode {axis_idx}"
+
+    # 5. Two-finger trackpad horizontal slide pans zoomed X window WITHOUT changing zoom span!
+    tab.seg_axis.set_current_index(0, animate=False, emit_signal=True)
+    app.processEvents()
+    cp.zoom_in(0.35)
+    app.processEvents()
+    before_x0, before_x1 = cp.current_x_range()
+    span_before = before_x1 - before_x0
+    cp.pan_x_by_fraction(0.25)
+    app.processEvents()
+    after_x0, after_x1 = cp.current_x_range()
+    assert after_x0 > before_x0 + 5.0, f"Trackpad horizontal slide did not shift X: {before_x0} -> {after_x0}"
+    assert abs((after_x1 - after_x0) - span_before) < 2.0, "Horizontal slide unexpectedly altered zoom span!"
     tab.close()

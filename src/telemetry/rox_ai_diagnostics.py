@@ -303,6 +303,91 @@ def _detect_temperature_findings(
     if temp_stats:
         metrics["temperature"] = temp_stats
 
+    # --- High-Performance 2-Stroke Thermal Coupling & WOT EGT Climb Diagnostics ---
+    egt_ch = next((c for c in temp_chs if any(k in c.name.lower() for k in ("egt", "exhaust", "scarico", "gas"))), None)
+    h2o_ch = next(
+        (c for c in temp_chs if c is not egt_ch and any(k in c.name.lower() for k in ("h2o", "water", "acqua", "cool"))),
+        None,
+    )
+    if egt_ch is not None and h2o_ch is not None:
+        e_max = temp_stats.get(egt_ch.name, {}).get("max")
+        w_max = temp_stats.get(h2o_ch.name, {}).get("max")
+        if e_max is not None and w_max is not None:
+            w_warn = 65.0 if is_boat else 72.0
+            if e_max >= 675.0 and w_max <= (w_warn - 3.0):
+                findings.append(
+                    RoxFinding(
+                        category="thermal",
+                        severity="warning",
+                        title="Diagnostica 2T: EGT alta con H2O regolare (Carburazione magra)",
+                        detail=(
+                            f"EGT a {e_max:.0f} °C mentre l'acqua H2O resta stabile a {w_max:.1f} °C: "
+                            "il raffreddamento funziona, lo stress termico nasce in camera di combustione."
+                        ),
+                        recommendation="Aumenta il getto massimo (+3/+5 punti), verifica spillo/livello vaschetta, anticipo accensione e possibili aspirazioni d'aria.",
+                        metric_badge="Magro 2T",
+                        follow_up_prompt="Perché l'EGT è alta mentre l'H2O è normale sul mio 2 tempi?",
+                    )
+                )
+            elif w_max >= w_warn and e_max <= 635.0:
+                findings.append(
+                    RoxFinding(
+                        category="thermal",
+                        severity="warning",
+                        title="Diagnostica 2T: H2O alta con EGT regolare (Portata raffreddamento)",
+                        detail=(
+                            f"Acqua H2O a {w_max:.1f} °C mentre EGT resta contenuta ({e_max:.0f} °C): "
+                            "la combustione non è magra, il limite è lo smaltimento termico del circuito acqua."
+                        ),
+                        recommendation=(
+                            "Controlla presa acqua sul piede/scafo, tubazioni strozzate, termostato/by-pass o girante pompa."
+                            if is_boat
+                            else "Controlla portata pompa acqua, spurgo aria radiatore e apertura tendina radiatore."
+                        ),
+                        metric_badge="Flusso H2O",
+                        follow_up_prompt="Come distinguo un problema di raffreddamento H2O da carburazione magra sul 2T?",
+                    )
+                )
+
+    # End-of-straight WOT EGT Climb (classic 2T lean main jet / float bowl fuel starvation detector)
+    speed_ch_ref = session.find_speed_channel()
+    if egt_ch is not None and speed_ch_ref is not None and len(egt_ch.values) >= 40:
+        ev = np.asarray(egt_ch.values, dtype=np.float64)
+        et = np.asarray(egt_ch.time_s, dtype=np.float64)
+        fin_e = np.isfinite(ev) & np.isfinite(et)
+        if int(np.sum(fin_e)) >= 30:
+            ev, et = ev[fin_e], et[fin_e]
+            sp_e = np.interp(et, speed_ch_ref.time_s, speed_ch_ref.values)
+            vmax_e = float(np.nanmax(sp_e))
+            wot = sp_e >= 0.90 * vmax_e
+            if int(np.sum(wot)) >= 12:
+                # Check sharpest continuous WOT segment EGT slope
+                idx_w = np.where(wot)[0]
+                splits = np.where(np.diff(idx_w) > 3)[0] + 1
+                segs = np.split(idx_w, splits)
+                max_climb = 0.0
+                for seg in segs:
+                    if len(seg) >= 8 and (et[seg[-1]] - et[seg[0]]) >= 1.8:
+                        climb = float(ev[seg[-1]] - ev[seg[0]])
+                        if climb > max_climb:
+                            max_climb = climb
+                if max_climb >= 45.0 and float(np.max(ev[wot])) >= 655.0:
+                    metrics["wot_egt_climb_c"] = round(max_climb, 1)
+                    findings.append(
+                        RoxFinding(
+                            category="thermal",
+                            severity="warning",
+                            title=f"Salita EGT a pieno gas (+{max_climb:.0f} °C in rettilineo)",
+                            detail=(
+                                f"Durante l'allungo (>90% Vmax) l'EGT sale di +{max_climb:.0f} °C fino a {float(np.max(ev[wot])):.0f} °C: "
+                                "sintomo tipico di getto massimo scarso o svuotamento vaschetta/pescaggio carburante."
+                            ),
+                            recommendation="Controlla livello galleggiante, portata rubinetto/pompa benzina e aumenta il getto massimo.",
+                            metric_badge=f"WOT +{max_climb:.0f} °C",
+                            follow_up_prompt="L'EGT che sale in fondo al rettilineo indica getto massimo magro o pescaggio?",
+                        )
+                    )
+
 
 def _detect_engine_and_prop_findings(
     session: TelemetrySession,
@@ -331,6 +416,88 @@ def _detect_engine_and_prop_findings(
         "p98": round(rpm_p98, 0),
         "mean": round(rpm_mean, 0),
     }
+
+    # 0. High-Performance 2-Stroke Powerband ("On-The-Pipe") Zone Breakdown
+    if is_boat:
+        pipe_lo, pipe_hi = 11600.0, 14350.0
+    else:
+        pipe_lo = max(8500.0, rpm_p98 * 0.78)
+        pipe_hi = max(pipe_lo + 1200.0, rpm_p98 * 0.985)
+    active_rv = rv[rv >= 4000.0]
+    if len(active_rv) >= 25:
+        pct_off_pipe = float(np.mean(active_rv < pipe_lo) * 100.0)
+        pct_on_pipe = float(np.mean((active_rv >= pipe_lo) & (active_rv <= pipe_hi)) * 100.0)
+        pct_overrev = float(np.mean(active_rv > pipe_hi) * 100.0)
+        metrics["powerband_2t"] = {
+            "band_rpm": [round(pipe_lo, 0), round(pipe_hi, 0)],
+            "pct_off_pipe": round(pct_off_pipe, 1),
+            "pct_on_pipe": round(pct_on_pipe, 1),
+            "pct_overrev": round(pct_overrev, 1),
+        }
+        if pct_off_pipe >= 32.0:
+            findings.append(
+                RoxFinding(
+                    category="engine",
+                    severity="insight",
+                    title=f"2T fuori coppia ('off-pipe') per il {pct_off_pipe:.0f}% del giro",
+                    detail=(
+                        f"Il 2 tempi rimane in risonanza/coppia piena ({pipe_lo:.0f}–{pipe_hi:.0f} RPM) solo per il {pct_on_pipe:.0f}% del tempo "
+                        f"e scende sotto {pipe_lo:.0f} RPM per il {pct_off_pipe:.0f}%."
+                    ),
+                    recommendation=(
+                        "Velocità in boa troppo bassa o elica troppo carica: mantieni più scorrimento in curva, anticipa il pedale lift o valuta passo -0.25\"."
+                        if is_boat
+                        else "Rapporto finale troppo lungo o spillo/carburazione ai medi grassa: prova +1/+2 denti di corona e verifica ingresso curva."
+                    ),
+                    metric_badge=f"On-Pipe {pct_on_pipe:.0f}%",
+                    follow_up_prompt="Come tengo il mio 2 tempi più a lungo in coppia (on the pipe)?",
+                )
+            )
+        elif pct_overrev >= 14.0 and is_boat:
+            findings.append(
+                RoxFinding(
+                    category="propeller",
+                    severity="warning",
+                    title=f"2T oltre il picco di espansione ({pct_overrev:.0f}% > {pipe_hi:.0f} RPM)",
+                    detail=(
+                        f"Per il {pct_overrev:.0f}% del giro giri oltre {pipe_hi:.0f} RPM, dove l'espansione 125 2T mura "
+                        "e aumenta calore su pistone e banco senza guadagnare spinta."
+                    ),
+                    recommendation="Carica leggermente l'elica (+0.25\" passo o cup) oppure verifica la curva di ritardo anticipo oltre 14.000 RPM.",
+                    metric_badge=f"Over-rev {pct_overrev:.0f}%",
+                    follow_up_prompt="Come sfrutto la curva dell'espansione 2T senza murare in fuorigiri?",
+                )
+            )
+
+    # 0b. 2-Stroke Off-Throttle High-RPM Seize Risk ("Grippaggio in Rilascio")
+    if len(rv) >= 40:
+        dt_r = np.diff(rt)
+        drpm_s = np.diff(rv) / np.maximum(0.02, dt_r)
+        # Sustained sharp RPM drop starting from >12.800 RPM (closed throttle at high piston speed -> oil starvation!)
+        decel_hi = (rv[:-1] >= 12800.0) & (drpm_s <= -1800.0)
+        if int(np.sum(decel_hi)) >= 8:
+            metrics["high_rpm_offthrottle_events"] = int(np.sum(decel_hi))
+            # Raise explicit 2T lubrication insight if EGT/H2O is also warm
+            temp_m = metrics.get("temperature") or {}
+            any_hot = any(
+                (v.get("max", 0) >= 655.0 if "egt" in k.lower() else v.get("max", 0) >= 64.0)
+                for k, v in temp_m.items()
+            )
+            if any_hot:
+                findings.append(
+                    RoxFinding(
+                        category="engine",
+                        severity="insight",
+                        title="Attenzione lubrificazione 2T in rilascio ad alti giri",
+                        detail=(
+                            "Rilevati rilasci netti da >12.800 RPM con temperature motore elevate: "
+                            "sul 2 tempi a gas chiuso cala l'apporto di olio/miscela con pistone ad alta velocità."
+                        ),
+                        recommendation="Verifica getto minimo/vite aria (mai troppo magro in chiusura), parzializza dolcemente prima della boa o dai un micro-colpetto di gas.",
+                        metric_badge="Rilascio 2T",
+                        follow_up_prompt="Come prevengo il grippaggio in rilascio sul motore 2 tempi ad alte prestazioni?",
+                    )
+                )
 
     # 1. Over-rev / powerband balance (UIM F125 2T peaks 13.800-14.100, drops >14.350, danger >14.800)
     if is_boat:

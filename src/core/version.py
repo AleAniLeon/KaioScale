@@ -4,7 +4,7 @@ KaioScale Application Semantic Version & OTA GitHub Releases Feed Coordinates.
 import os
 import re
 
-APP_VERSION = "4.0.0-beta.1"
+APP_VERSION = "4.0.0-beta.2"
 APP_RELEASE_NAME = "KAIOSCALE V4 BETA — AI POWERED"
 APP_VERSION_SHORT = "v4.0b"
 

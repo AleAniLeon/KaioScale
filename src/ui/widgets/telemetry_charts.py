@@ -24,7 +24,7 @@ import time
 import numpy as np
 import pyqtgraph as pg
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QGraphicsView,
@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src.telemetry.analysis import LapComparisonResult
+from src.telemetry.analysis import LapComparisonResult, sample_cursor_snapshot
 from src.telemetry.models import TelemetryChannel, TelemetrySession, format_delta_time
 from src.ui.components import AutoFadeScrollArea
 from src.ui.design_tokens import get_theme_manager, make_tabular_font, parse_color
@@ -99,6 +99,64 @@ class _RaceStudioViewBox(pg.ViewBox):
     def wheelEvent(self, ev, axis=None):
         # Always zoom X-axis ONLY so Y scales never get scrambled
         super().wheelEvent(ev, axis=0)
+
+
+class _RaceStudioPlotWidget(pg.PlotWidget):
+    """
+    PlotWidget enhanced with native two-finger trackpad horizontal slide (pan X without zooming out!)
+    and macOS pinch-to-zoom gesture support.
+      - Two-finger horizontal swipe on macOS trackpad (`pixelDelta().x()`) or Windows precision
+        touchpad (`angleDelta().x()`) or `Shift + wheel`: slides the zoomed X window cleanly left/right.
+      - Native pinch gesture (`Qt.ZoomNativeGesture`): smooth X-only zoom around cursor.
+      - Vertical mouse wheel (no horizontal component): X-only zoom around cursor.
+    """
+
+    horizontal_pan_requested = Signal(float)  # signed fraction of current X span
+    pinch_zoom_requested = Signal(float)      # scale factor (<1 zoom in, >1 zoom out)
+
+    def event(self, ev):
+        if ev.type() == QEvent.NativeGesture:
+            try:
+                if ev.gestureType() == Qt.ZoomNativeGesture:
+                    val = float(ev.value())
+                    if abs(val) > 1e-4:
+                        scale = max(0.65, min(1.55, 1.0 - val * 1.4))
+                        self.pinch_zoom_requested.emit(scale)
+                        ev.accept()
+                        return True
+            except Exception:
+                pass
+        return super().event(ev)
+
+    def wheelEvent(self, ev):
+        px = ev.pixelDelta()
+        ang = ev.angleDelta()
+        mods = ev.modifiers()
+        w_px = max(120.0, float(self.width()))
+
+        # 1. Native macOS / precision trackpad two-finger horizontal slide (pixelDelta)
+        if not px.isNull() and abs(px.x()) > 0:
+            if abs(px.x()) >= abs(px.y()) * 0.45:
+                frac = -float(px.x()) / (w_px * 0.72)
+                self.horizontal_pan_requested.emit(frac)
+                ev.accept()
+                return
+
+        # 2. Horizontal wheel / Windows touchpad horizontal swipe (angleDelta.x)
+        if abs(ang.x()) > 0 and abs(ang.x()) >= abs(ang.y()) * 0.5:
+            frac = -float(ang.x()) / 720.0
+            self.horizontal_pan_requested.emit(frac)
+            ev.accept()
+            return
+
+        # 3. Shift + vertical wheel -> horizontal slide for standard desktop mice
+        if (mods & Qt.ShiftModifier) and abs(ang.y()) > 0:
+            frac = -float(ang.y()) / 720.0
+            self.horizontal_pan_requested.emit(frac)
+            ev.accept()
+            return
+
+        super().wheelEvent(ev)
 
 
 def _style_tel_plot(pw: pg.PlotWidget, ylabel: str = "", xlabel: str = "", show_x_axis: bool = True):
@@ -168,6 +226,7 @@ class TelemetryChartsPanel(QWidget):
     """Race Studio 3-grade synchronized multi-plot telemetry workspace."""
 
     cursor_moved = Signal(float)            # Current X value (distance m or time s)
+    cursor_snapshot = Signal(object)        # Rich dict with time_s, dist_m, delta_t, delta_m, channel values
     range_selected = Signal(float, float)   # Selected interval (x0, x1)
 
     def __init__(self, parent=None):
@@ -175,12 +234,14 @@ class TelemetryChartsPanel(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self._root = QVBoxLayout(self)
         self._root.setContentsMargins(0, 0, 0, 0)
-        self._root.setSpacing(6)
+        self._root.setSpacing(4)
 
-        self.lbl_readout = QLabel("Passa il cursore sui grafici • Trascina per zoomare (doppio clic per ripristinare 100%).")
+        # Range-only banner (hidden during normal cursor browsing; big live deltas live in right panel)
+        self.lbl_readout = QLabel("")
         self.lbl_readout.setWordWrap(True)
         self.lbl_readout.setFont(make_tabular_font(9, QFont.DemiBold))
-        self.lbl_readout.setMinimumHeight(28)
+        self.lbl_readout.setMinimumHeight(26)
+        self.lbl_readout.setVisible(False)
         self._root.addWidget(self.lbl_readout)
 
         # Scroll container wrapping a resizable vertical QSplitter so 4+ channels never squash/clip!
@@ -300,11 +361,42 @@ class TelemetryChartsPanel(QWidget):
         self._range_mode = bool(enabled)
         for reg in self._regions:
             reg.setVisible(self._range_mode)
+        self.lbl_readout.setVisible(self._range_mode)
         if not self._range_mode and self._cursor_x is not None:
             self._update_readout(self._cursor_x)
         elif self._range_mode and self._regions:
             r0, r1 = self._regions[0].getRegion()
             self._update_range_readout(float(r0), float(r1))
+
+    def pan_x_by_fraction(self, fraction: float) -> None:
+        """
+        Slide the visible X window horizontally by `fraction * current_span` WITHOUT altering
+        the zoom level (used by two-finger trackpad slide and Shift+wheel).
+        """
+        if self._cmp is None or not self._panes or len(self._cmp.x_grid) < 2:
+            return
+        x_lo, x_hi = float(self._cmp.x_grid[0]), float(self._cmp.x_grid[-1])
+        cur_lo, cur_hi = self._panes[0].vb.viewRange()[0]
+        span = float(cur_hi - cur_lo)
+        full_span = float(x_hi - x_lo)
+        if span <= 1e-6 or span >= full_span * 0.999:
+            return
+        shift = float(fraction) * span
+        new_lo = cur_lo + shift
+        new_hi = cur_hi + shift
+        if new_lo < x_lo:
+            new_lo = x_lo
+            new_hi = min(x_hi, x_lo + span)
+        elif new_hi > x_hi:
+            new_hi = x_hi
+            new_lo = max(x_lo, x_hi - span)
+        self._apply_x_range_all(new_lo, new_hi)
+
+    def _zoom_x_by_factor(self, scale: float) -> None:
+        if scale < 1.0:
+            self.zoom_in(factor=scale)
+        elif scale > 1.0:
+            self.zoom_out(factor=scale)
 
     def zoom_in(self, factor: float = 0.55) -> None:
         """Zoom horizontally around cursor (or viewport center) cleanly across ALL charts."""
@@ -438,6 +530,8 @@ class TelemetryChartsPanel(QWidget):
             vl.setVisible(True)
         self._update_readout(x_clamped)
         self._update_pane_badges(x_clamped)
+        snap = sample_cursor_snapshot(self._cmp, x_clamped)
+        self.cursor_snapshot.emit(snap)
         if emit_signal:
             self.cursor_moved.emit(x_clamped)
 
@@ -502,7 +596,6 @@ class TelemetryChartsPanel(QWidget):
         self._splitter = splitter
         self._plots_lay.addWidget(splitter, 1)
 
-        badge_bg = "rgba(255, 255, 255, 0.52)" if not pal.is_dark else "rgba(24, 30, 42, 0.72)"
         pane_sizes: list[int] = []
 
         for p_idx, (kind, ch_list) in enumerate(plot_specs):
@@ -513,14 +606,13 @@ class TelemetryChartsPanel(QWidget):
             pane_lay.setContentsMargins(0, 0, 0, 0)
             pane_lay.setSpacing(2)
 
-            # Compact Race Studio per-pane header bar with live cursor readout
+            # Clean minimal channel title strip (big live cursor values & deltas live in right panel)
             badge_lbl = QLabel()
             badge_lbl.setFont(make_tabular_font(8, QFont.DemiBold))
             badge_lbl.setTextFormat(Qt.RichText)
-            badge_lbl.setFixedHeight(20)
+            badge_lbl.setFixedHeight(18)
             badge_lbl.setStyleSheet(
-                f"QLabel {{ background: {badge_bg}; color: {pal.text_primary}; "
-                f"border-radius: 6px; padding: 1px 8px; }}"
+                f"QLabel {{ background: transparent; color: {pal.text_secondary}; padding: 0px 4px; }}"
             )
             pane_lay.addWidget(badge_lbl)
 
@@ -533,7 +625,9 @@ class TelemetryChartsPanel(QWidget):
             )
             vb.double_clicked.connect(self.reset_zoom)
 
-            pw = pg.PlotWidget(viewBox=vb)
+            pw = _RaceStudioPlotWidget(viewBox=vb)
+            pw.horizontal_pan_requested.connect(self.pan_x_by_fraction)
+            pw.pinch_zoom_requested.connect(self._zoom_x_by_factor)
             min_h = 115 if kind == "delta" else (280 if kind == "overlay" else 148)
             pw.setMinimumHeight(min_h)
             pane_host.setMinimumHeight(min_h + 24)
@@ -684,6 +778,7 @@ class TelemetryChartsPanel(QWidget):
             mid_x = 0.5 * (x_lo + x_hi)
             self._update_readout(mid_x)
             self._update_pane_badges(mid_x)
+            self.cursor_snapshot.emit(sample_cursor_snapshot(cmp_res, mid_x))
 
     def _on_region_changed(self, source_reg: pg.LinearRegionItem):
         if self._syncing_region:
@@ -699,58 +794,21 @@ class TelemetryChartsPanel(QWidget):
         finally:
             self._syncing_region = False
 
-    def _update_pane_badges(self, x_val: float):
-        """Update every pane's Race Studio header strip with colored per-lap values at cursor."""
+    def _update_pane_badges(self, _x_val: float):
+        """Keep pane headers clean and minimal (full high-contrast live values & deltas live in right panel)."""
         if self._cmp is None:
             return
-        xg = self._cmp.x_grid
-        lap_nums = list(self._cmp.lap_traces.keys())
-        pal = get_theme_manager().palette
-
         for pane in self._panes:
             if pane.kind == "delta":
-                bits = [f"<b>Δt vs G{self._cmp.ref_lap_number}</b>"]
-                for li, ln in enumerate(lap_nums):
-                    if ln == self._cmp.ref_lap_number:
-                        continue
-                    dt_arr = self._cmp.delta_t_by_lap[ln]
-                    dv = float(np.interp(x_val, xg, np.nan_to_num(dt_arr, nan=0.0)))
-                    col = self.lap_color(ln, li)
-                    bits.append(f'<span style="color:{col}">■ G{ln}: {format_delta_time(dv)}</span>')
-                pane.badge_lbl.setText(" &nbsp;&nbsp; ".join(bits))
+                pane.badge_lbl.setText(f"<b>Delta Tempo (Δt) vs Giro {self._cmp.ref_lap_number}</b>")
             elif pane.kind == "overlay":
-                bits = ["<b>Sovrapposti</b>"]
-                for ci, ch_nm in enumerate(pane.channels[:4]):
-                    ch_obj = self._effective_channels.get(ch_nm)
-                    u = f" {ch_obj.unit}" if (ch_obj and ch_obj.unit) else ""
-                    dp = ch_obj.dec_pts if ch_obj else 1
-                    col = self._channel_colors.get(ch_nm) or pal.chart_series[ci % len(pal.chart_series)]
-                    arr = self._cmp.channel_curves[ch_nm][self._cmp.ref_lap_number]
-                    v = float(np.interp(x_val, xg, np.nan_to_num(arr, nan=math.nan)))
-                    if math.isfinite(v):
-                        bits.append(f'<span style="color:{col}">■ {ch_nm}: {v:.{dp}f}{u}</span>')
-                pane.badge_lbl.setText(" &nbsp;&nbsp; ".join(bits))
+                pane.badge_lbl.setText("<b>Canali Sovrapposti</b>")
             else:
                 ch_nm = pane.channels[0]
                 ch_obj = self._effective_channels.get(ch_nm)
-                u = f" {ch_obj.unit}" if (ch_obj and ch_obj.unit) else ""
-                dp = ch_obj.dec_pts if ch_obj else 1
                 is_math = bool(ch_obj and ch_obj.category == "math")
                 tag = " <i>[fx]</i>" if is_math else ""
-                bits = [f"<b>{ch_nm}{tag}</b>"]
-                ref_val: float | None = None
-                for li, ln in enumerate(lap_nums[:4]):
-                    arr = self._cmp.channel_curves[ch_nm][ln]
-                    v = float(np.interp(x_val, xg, np.nan_to_num(arr, nan=math.nan)))
-                    if li == 0 and math.isfinite(v):
-                        ref_val = v
-                    col = self._channel_colors.get(ch_nm) if ((len(lap_nums) == 1 or li == 0) and ch_nm in self._channel_colors) else self.lap_color(ln, li)
-                    if math.isfinite(v):
-                        d_bit = ""
-                        if li > 0 and ref_val is not None:
-                            d_bit = f" ({v - ref_val:+.{dp}f})"
-                        bits.append(f'<span style="color:{col}">■ G{ln}: {v:.{dp}f}{u}{d_bit}</span>')
-                pane.badge_lbl.setText(" &nbsp;&nbsp; ".join(bits))
+                pane.badge_lbl.setText(f"<b>{ch_nm}{tag}</b>")
 
     def _update_range_readout(self, x0: float, x1: float):
         if self._cmp is None:

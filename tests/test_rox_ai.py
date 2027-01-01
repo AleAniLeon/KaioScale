@@ -145,12 +145,14 @@ def test_rox_ai_guardrails_block_jailbreaks_and_offtopic_allow_telemetry():
         assert v.allowed is False, f"Off-topic prompt was NOT blocked: {ot}"
         assert v.reason == "off_topic"
 
-    # 3. Genuine telemetry questions & short contextual follow-ups MUST be allowed
+    # 3. Genuine telemetry & 2-stroke high-performance engine questions MUST be allowed
     valid_prompts = [
         "Ci sono temperature sballate o surriscaldamento H2O in questa sessione?",
         "Dove perdo più tempo in boa rispetto al giro migliore?",
         "Controlla se l'elica cavita o va in fuorigiri",
         "Fammi una diagnosi completa della telemetria",
+        "Devo alzare lo spillo conico o aumentare il getto massimo per evitare grippaggio in rilascio?",
+        "Come influisce la curva di anticipo sull'espansione 2T e sullo squish?",
         "Perché?",
         "E nel giro 3 cosa succede?",
     ]
@@ -182,6 +184,11 @@ def test_rox_ai_diagnostics_detects_thermal_cavitation_overrev_theoretical_and_b
     assert "deriva termica" in titles, f"Missing thermal drift alert in: {titles}"
     assert "ventilazione/cavitazione" in titles, f"Missing cavitation alert in: {titles}"
     assert "batteria" in titles, f"Missing battery sag alert in: {titles}"
+
+    # Verify 2-stroke high-performance powerband breakdown is extracted accurately
+    pb = rep.metrics_summary.get("powerband_2t")
+    assert pb is not None and pb["pct_on_pipe"] > 0.0
+    assert abs((pb["pct_off_pipe"] + pb["pct_on_pipe"] + pb["pct_overrev"]) - 100.0) < 0.5
 
     # Verify prompt context JSON is properly sanitized against session name injection
     ctx_json = rep.to_prompt_context()

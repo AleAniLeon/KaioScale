@@ -55,6 +55,10 @@ class LapComparisonResult:
     gain_loss_segments: dict[int, dict]        # lap_num -> {best_gain, worst_loss}
     is_oval_course: bool = False
     buoy_points_xy: list[tuple[float, float, str]] = field(default_factory=list)
+    delta_m_by_lap: dict[int, np.ndarray] = field(default_factory=dict)   # >0 ahead in meters, <0 behind
+    time_s_on_grid: dict[int, np.ndarray] = field(default_factory=dict)   # lap elapsed time [s] on x_grid
+    dist_m_on_grid: dict[int, np.ndarray] = field(default_factory=dict)   # lap meters covered [m] on x_grid
+    has_distance: bool = False
 
 
 @dataclass
@@ -616,6 +620,18 @@ def compare_laps(
 
     t_rel_on_grid: dict[int, np.ndarray] = {ref_lap_number: t_ref_on_grid}
     delta_t_by_lap: dict[int, np.ndarray] = {ref_lap_number: np.zeros(n_pts, dtype=np.float64)}
+    has_dist_any = bool(ref_trace.has_distance and ref_trace.lap_length_m > 10.0)
+    if eff_mode == "distance":
+        d_ref_on_grid = x_grid.copy()
+    elif has_dist_any:
+        d_ref_on_grid = np.interp(np.minimum(x_grid, ref_trace.t_rel_s[-1]), ref_trace.t_rel_s, ref_trace.dist_m)
+    else:
+        d_ref_on_grid = np.full(n_pts, np.nan, dtype=np.float64)
+
+    dist_m_on_grid: dict[int, np.ndarray] = {ref_lap_number: d_ref_on_grid}
+    delta_m_by_lap: dict[int, np.ndarray] = {
+        ref_lap_number: np.zeros(n_pts, dtype=np.float64) if has_dist_any else np.full(n_pts, np.nan, dtype=np.float64)
+    }
 
     for ln in ordered_laps:
         if ln == ref_lap_number:
@@ -625,10 +641,25 @@ def compare_laps(
             t_comp = _align_lap_time_to_ref_gps(ref_trace, tr, x_grid)
             t_rel_on_grid[ln] = t_comp
             delta_t_by_lap[ln] = t_comp - t_ref_on_grid
+            if has_dist_any and tr.has_distance and tr.lap_length_m > 10.0:
+                # Where is compared lap on track at the exact same elapsed timestamp t_ref_on_grid?
+                d_comp_at_tref = np.interp(
+                    np.minimum(t_ref_on_grid, tr.t_rel_s[-1]),
+                    tr.t_rel_s,
+                    tr.dist_m,
+                )
+                dist_m_on_grid[ln] = d_comp_at_tref
+                delta_m_by_lap[ln] = d_comp_at_tref - x_grid
+            else:
+                dist_m_on_grid[ln] = np.full(n_pts, np.nan, dtype=np.float64)
+                delta_m_by_lap[ln] = np.full(n_pts, np.nan, dtype=np.float64)
         else:
             t_rel_on_grid[ln] = np.minimum(x_grid, float(tr.lap.duration_s))
-            if ref_trace.has_distance and tr.has_distance and ref_trace.lap_length_m > 10.0:
-                s_ref_at_t = np.interp(np.minimum(x_grid, ref_trace.t_rel_s[-1]), ref_trace.t_rel_s, ref_trace.dist_m)
+            if has_dist_any and tr.has_distance and tr.lap_length_m > 10.0:
+                s_ref_at_t = d_ref_on_grid
+                s_comp_at_t = np.interp(np.minimum(x_grid, tr.t_rel_s[-1]), tr.t_rel_s, tr.dist_m)
+                dist_m_on_grid[ln] = s_comp_at_t
+                delta_m_by_lap[ln] = s_comp_at_t - s_ref_at_t
                 t_comp_at_s = np.interp(
                     s_ref_at_t * (tr.lap_length_m / ref_trace.lap_length_m),
                     tr.dist_m,
@@ -636,6 +667,8 @@ def compare_laps(
                 )
                 delta_t_by_lap[ln] = t_comp_at_s - np.minimum(x_grid, ref_trace.t_rel_s[-1])
             else:
+                dist_m_on_grid[ln] = np.full(n_pts, np.nan, dtype=np.float64)
+                delta_m_by_lap[ln] = np.full(n_pts, np.nan, dtype=np.float64)
                 frac = np.clip(x_grid / max(float(ref_trace.lap.duration_s), 1e-6), 0.0, 1.0)
                 delta_t_by_lap[ln] = frac * (float(tr.lap.duration_s) - float(ref_trace.lap.duration_s))
 
@@ -708,7 +741,89 @@ def compare_laps(
         gain_loss_segments=gain_loss_segments,
         is_oval_course=is_oval,
         buoy_points_xy=buoy_pts,
+        delta_m_by_lap=delta_m_by_lap,
+        time_s_on_grid=t_rel_on_grid,
+        dist_m_on_grid=dist_m_on_grid,
+        has_distance=has_dist_any,
     )
+
+
+def sample_cursor_snapshot(cmp_res: LapComparisonResult, x_val: float) -> dict:
+    """
+    Sample exact cursor telemetry across ALL laps at `x_val`, ALWAYS providing BOTH
+    elapsed time / Δ Tempo (s) AND meters covered / Δ Metri (m) regardless of whether
+    the chart X-axis is currently in Distance or Time mode.
+    """
+    xg = cmp_res.x_grid
+    if len(xg) < 2:
+        return {}
+    xc = max(float(xg[0]), min(float(xg[-1]), float(x_val)))
+
+    sec_lbl = ""
+    for k in range(len(cmp_res.sector_labels)):
+        if k + 1 < len(cmp_res.sector_bounds_x):
+            if cmp_res.sector_bounds_x[k] <= xc <= cmp_res.sector_bounds_x[k + 1]:
+                sec_lbl = cmp_res.sector_labels[k]
+                break
+
+    ref_ln = cmp_res.ref_lap_number
+    t_ref_arr = cmp_res.time_s_on_grid.get(ref_ln)
+    d_ref_arr = cmp_res.dist_m_on_grid.get(ref_ln)
+    ref_time_s = float(np.interp(xc, xg, t_ref_arr)) if t_ref_arr is not None else (xc if cmp_res.axis_mode == "time" else 0.0)
+    ref_dist_m: float | None = None
+    if cmp_res.has_distance and d_ref_arr is not None and np.any(np.isfinite(d_ref_arr)):
+        val_d = float(np.interp(xc, xg, np.nan_to_num(d_ref_arr, nan=0.0)))
+        if math.isfinite(val_d):
+            ref_dist_m = val_d
+
+    lap_deltas: dict[int, dict[str, float | None]] = {}
+    for ln in cmp_res.lap_traces.keys():
+        t_arr = cmp_res.time_s_on_grid.get(ln)
+        d_arr = cmp_res.dist_m_on_grid.get(ln)
+        dt_arr = cmp_res.delta_t_by_lap.get(ln)
+        dm_arr = cmp_res.delta_m_by_lap.get(ln)
+
+        t_ln = float(np.interp(xc, xg, t_arr)) if t_arr is not None else ref_time_s
+        dt_ln = float(np.interp(xc, xg, np.nan_to_num(dt_arr, nan=0.0))) if dt_arr is not None else 0.0
+        d_ln: float | None = None
+        dm_ln: float | None = None
+        if cmp_res.has_distance and d_arr is not None and np.any(np.isfinite(d_arr)):
+            dv = float(np.interp(xc, xg, np.nan_to_num(d_arr, nan=0.0)))
+            if math.isfinite(dv):
+                d_ln = dv
+        if cmp_res.has_distance and dm_arr is not None and np.any(np.isfinite(dm_arr)):
+            mv = float(np.interp(xc, xg, np.nan_to_num(dm_arr, nan=0.0)))
+            if math.isfinite(mv):
+                dm_ln = mv
+        lap_deltas[ln] = {
+            "time_s": t_ln,
+            "dist_m": d_ln,
+            "delta_t_s": dt_ln,
+            "delta_m": dm_ln,
+        }
+
+    ch_vals: dict[str, dict[int, float]] = {}
+    for ch_nm, per_lap in cmp_res.channel_curves.items():
+        row: dict[int, float] = {}
+        for ln, arr in per_lap.items():
+            if len(arr) == len(xg):
+                v = float(np.interp(xc, xg, arr))
+                if math.isfinite(v):
+                    row[ln] = v
+        ch_vals[ch_nm] = row
+
+    return {
+        "x_val": xc,
+        "axis_mode": cmp_res.axis_mode,
+        "x_unit": cmp_res.x_unit,
+        "sector_label": sec_lbl,
+        "ref_lap_number": ref_ln,
+        "ref_time_s": ref_time_s,
+        "ref_dist_m": ref_dist_m,
+        "has_distance": cmp_res.has_distance,
+        "lap_deltas": lap_deltas,
+        "channels": ch_vals,
+    }
 
 
 def build_session_summary(session: TelemetrySession, ref_lap_number: int | None = None) -> SessionSummaryReport:
