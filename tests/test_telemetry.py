@@ -404,10 +404,11 @@ def test_ui_telemetry_tab_charts_gps_sync_and_large_session_performance(tmp_path
     assert f"{mid_x:.1f}" in tab.charts_panel.lbl_readout.text()
 
     # Toggle range selection and overlay layout cleanly
-    tab.btn_range_toggle.setChecked(True)
+    tab.charts_panel.set_range_mode(True)
     tab.seg_layout.set_current_index(1, animate=False, emit_signal=True)
     app.processEvents()
     assert tab.charts_panel._overlay_mode is True
+    tab.charts_panel.set_range_mode(False)
 
     # Open GPS-absent session -> GPS map card MUST be hidden automatically!
     tab.open_session_in_analysis(sess_nogps.session_id, switch_view=True)
@@ -809,30 +810,50 @@ def test_boat_oval_gps_lap_detection_4_sectors_and_zoom_auto_y(tmp_path):
     app.processEvents()
     assert tab.summary_card.isVisible() is False
 
-    # 2. Live Readout Panel sits TOP-RIGHT, GPS Map sits BOTTOM-RIGHT, small chart readout stays hidden
+    # 2. Live Readout Panel sits TOP-RIGHT, GPS Map sits BOTTOM-RIGHT, zoom toolbar removed, charts dominate!
     assert tab.live_readout_card.isVisible() is True
     assert tab.gps_card.isVisible() is True
     assert tab.gps_card.y() > tab.live_readout_card.y()
     assert tab.charts_panel.lbl_readout.isVisible() is False
+    assert not hasattr(tab, "btn_zoom_in") and not hasattr(tab, "btn_auto_y")
+    assert tab.left_ctrl_card.width() <= 190
+    assert tab.right_panel.width() <= 238
+    assert tab.center_charts_card.width() >= int(tab.width() * 0.62), (
+        f"Center charts should dominate width: {tab.center_charts_card.width()} / {tab.width()}"
+    )
 
     # 3. Narrow channel sidebar without unit badges on regular channels
-    assert tab.left_ctrl_card.width() <= 215
     for row in tab.lst_channels._rows:
         if not str(row.title).startswith("fx"):
             assert row.badge == "", f"Regular channel should not display unit badge: {row.title} ({row.badge})"
 
-    # 4. Dual deltas (BOTH Tempo Δt AND Metri Δm) computed & displayed in BOTH Distance and Time modes!
+    # 4. TRUE lap-vs-lap dual deltas (Δ Tempo AND Δ Metri) with consistent signs in BOTH Distance and Time modes!
+    from src.telemetry.analysis import sample_cursor_snapshot
+
     for axis_idx in (0, 1):  # 0 = Distanza, 1 = Tempo
         tab.seg_axis.set_current_index(axis_idx, animate=False, emit_signal=True)
         app.processEvents()
         xr_mode = cp.current_x_range()
         assert xr_mode is not None
-        cp.set_cursor_x(0.5 * (xr_mode[0] + xr_mode[1]), emit_signal=True)
+        mid_x = 0.55 * (xr_mode[0] + xr_mode[1])
+        cp.set_cursor_x(mid_x, emit_signal=True)
         app.processEvents()
+        snap = sample_cursor_snapshot(tab._last_cmp, mid_x)
+        ref_ln = snap["ref_lap_number"]
+        for ln, info in snap["lap_deltas"].items():
+            if ln == ref_ln:
+                continue
+            dt_v, dm_v = info["delta_t_s"], info["delta_m"]
+            assert dt_v is not None and dm_v is not None
+            # Delta must be strictly smaller than elapsed lap time (never raw session time!)
+            assert abs(dt_v) < 10.0, f"Delta time looks like raw elapsed time: {dt_v}"
+            # Sign consistency: faster (dt < -0.02) <=> ahead in meters (dm > 0)
+            if abs(dt_v) > 0.05:
+                assert (dt_v < 0) == (dm_v > 0), f"Inconsistent Δt={dt_v} vs Δm={dm_v} in mode {axis_idx}"
         assert "s" in tab.lbl_live_time_val.text() and "—" not in tab.lbl_live_time_val.text()
         assert "m" in tab.lbl_live_dist_val.text() and "—" not in tab.lbl_live_dist_val.text()
-        assert "G" in tab.lbl_live_dt_deltas.text(), f"Missing Δ Tempo in axis mode {axis_idx}"
-        assert "m" in tab.lbl_live_dm_deltas.text(), f"Missing Δ Metri in axis mode {axis_idx}"
+        assert "G" in tab.lbl_live_dt_deltas.text(), f"Missing Δ Tempo in top bar (mode {axis_idx})"
+        assert "m" in tab.lbl_live_dm_deltas.text(), f"Missing Δ Metri in top bar (mode {axis_idx})"
 
     # 5. Two-finger trackpad horizontal slide pans zoomed X window WITHOUT changing zoom span!
     tab.seg_axis.set_current_index(0, animate=False, emit_signal=True)

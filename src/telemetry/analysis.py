@@ -623,10 +623,13 @@ def compare_laps(
     has_dist_any = bool(ref_trace.has_distance and ref_trace.lap_length_m > 10.0)
     if eff_mode == "distance":
         d_ref_on_grid = x_grid.copy()
+        s_ref_dense = x_grid
     elif has_dist_any:
         d_ref_on_grid = np.interp(np.minimum(x_grid, ref_trace.t_rel_s[-1]), ref_trace.t_rel_s, ref_trace.dist_m)
+        s_ref_dense = np.linspace(0.0, float(ref_trace.lap_length_m), n_pts)
     else:
         d_ref_on_grid = np.full(n_pts, np.nan, dtype=np.float64)
+        s_ref_dense = None
 
     dist_m_on_grid: dict[int, np.ndarray] = {ref_lap_number: d_ref_on_grid}
     delta_m_by_lap: dict[int, np.ndarray] = {
@@ -642,30 +645,27 @@ def compare_laps(
             t_rel_on_grid[ln] = t_comp
             delta_t_by_lap[ln] = t_comp - t_ref_on_grid
             if has_dist_any and tr.has_distance and tr.lap_length_m > 10.0:
-                # Where is compared lap on track at the exact same elapsed timestamp t_ref_on_grid?
-                d_comp_at_tref = np.interp(
-                    np.minimum(t_ref_on_grid, tr.t_rel_s[-1]),
-                    tr.t_rel_s,
-                    tr.dist_m,
-                )
-                dist_m_on_grid[ln] = d_comp_at_tref
-                delta_m_by_lap[ln] = d_comp_at_tref - x_grid
+                # Project compared lap onto the EXACT reference track axis at timestamp t_ref_on_grid:
+                # guarantees exact sign consistency (delta_t < 0 faster <=> delta_m > 0 ahead in meters!).
+                t_comp_mono = np.maximum.accumulate(t_comp)
+                s_comp_proj = np.interp(t_ref_on_grid, t_comp_mono, x_grid)
+                dist_m_on_grid[ln] = s_comp_proj
+                delta_m_by_lap[ln] = s_comp_proj - x_grid
             else:
                 dist_m_on_grid[ln] = np.full(n_pts, np.nan, dtype=np.float64)
                 delta_m_by_lap[ln] = np.full(n_pts, np.nan, dtype=np.float64)
         else:
             t_rel_on_grid[ln] = np.minimum(x_grid, float(tr.lap.duration_s))
-            if has_dist_any and tr.has_distance and tr.lap_length_m > 10.0:
+            if has_dist_any and tr.has_distance and tr.lap_length_m > 10.0 and s_ref_dense is not None:
+                # Use the exact same GPS track alignment as distance mode so Δt and Δm match 1:1 in BOTH modes!
+                t_comp_on_s = np.maximum.accumulate(_align_lap_time_to_ref_gps(ref_trace, tr, s_ref_dense))
+                t_query = np.minimum(x_grid, float(ref_trace.t_rel_s[-1]))
                 s_ref_at_t = d_ref_on_grid
-                s_comp_at_t = np.interp(np.minimum(x_grid, tr.t_rel_s[-1]), tr.t_rel_s, tr.dist_m)
-                dist_m_on_grid[ln] = s_comp_at_t
-                delta_m_by_lap[ln] = s_comp_at_t - s_ref_at_t
-                t_comp_at_s = np.interp(
-                    s_ref_at_t * (tr.lap_length_m / ref_trace.lap_length_m),
-                    tr.dist_m,
-                    tr.t_rel_s,
-                )
-                delta_t_by_lap[ln] = t_comp_at_s - np.minimum(x_grid, ref_trace.t_rel_s[-1])
+                s_comp_proj_at_t = np.interp(np.minimum(x_grid, float(t_comp_on_s[-1])), t_comp_on_s, s_ref_dense)
+                dist_m_on_grid[ln] = s_comp_proj_at_t
+                delta_m_by_lap[ln] = s_comp_proj_at_t - s_ref_at_t
+                t_comp_at_sref = np.interp(s_ref_at_t, s_ref_dense, t_comp_on_s)
+                delta_t_by_lap[ln] = t_comp_at_sref - t_query
             else:
                 dist_m_on_grid[ln] = np.full(n_pts, np.nan, dtype=np.float64)
                 delta_m_by_lap[ln] = np.full(n_pts, np.nan, dtype=np.float64)

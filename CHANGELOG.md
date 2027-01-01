@@ -2,6 +2,13 @@
 
 Tutte le modifiche rilevanti a **KaioScale** sono documentate in questo file.
 
+## [4.0.0-beta.3] — KAIOSCALE V4 BETA — AI POWERED: Barra Delta Superiore Reale (Δ Tempo & Δ Metri) & Massima Area Grafici
+
+### Corretto & Migliorato
+- **Fix Delta reale (`Δ TEMPO` e `Δ METRI`) spostato nella barra superiore:** rimossa la confusione con il tempo trascorso dall'inizio del giro; ora la barra superiore mostra in grande e a colpo d'occhio i veri delta giro-vs-giro (`Δt` in secondi e `Δm` in metri proiettati sul tracciato GPS con coerenza di segno 1:1 sia in modalità **Distanza** sia in modalità **Tempo**), con la posizione del cursore separata sulla destra.
+- **Rimossa la barra Zoom+/−/Adatta/Auto-Y:** tutte le operazioni di zoom e scorrimento avvengono via gesture (trascina = zoom, 2 dita touchpad/Shift+rotella = scorri, doppio clic = 100%, Auto-Y sempre attivo), recuperando spazio verticale per i grafici.
+- **Grafici protagonisti al centro:** ristretti ulteriormente la colonna canali a sinistra (`154–186 px`) e la colonna valori live + mappa GPS a destra (`196–234 px`) per lasciare massima larghezza e altezza ai grafici telemetrici.
+
 ## [4.0.0-beta.2] — KAIOSCALE V4 BETA — AI POWERED: Dashboard Live Delta Tempo/Metri, Slide Trackpad 2 Dita & RoxAI 2T High-Performance
 
 ### Migliorato

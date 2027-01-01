@@ -2,7 +2,7 @@
 ; Never bundles GPL OpenFOAM binaries (downloaded separately on user request).
 
 #define MyAppName "KaioScale"
-#define MyAppVersion "4.0.0-beta.2"
+#define MyAppVersion "4.0.0-beta.3"
 #define MyAppPublisher "KaioScale Engineering"
 #define MyAppExeName "KaioScale.exe"
 #ifndef DistDir
