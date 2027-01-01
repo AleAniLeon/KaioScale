@@ -2,6 +2,16 @@
 
 Tutte le modifiche rilevanti a **KaioScale** sono documentate in questo file.
 
+## [4.0.0-beta.4] — KAIOSCALE V4 BETA — AI POWERED: Barra Delta ad Alto Contrasto, Pannelli 100% Modulabili & Ottimizzazione 60–120 FPS
+
+### Corretto & Migliorato
+- **Barra Delta (`Δ TEMPO` e `Δ METRI`) sempre visibile e ad alto contrasto:** ripristinata in primo piano con due pillole dedicate con bordo e tinta dinamica verde/rosso (più veloce / più lento, avanti / indietro in metri) sempre leggibili anche in tema Scuro e sia in modalità Distanza sia in modalità Tempo, mantenendo il grafico dedicato `Delta Tempo (Δt)` in cima allo stack.
+- **Pannelli Telemetrie 100% modulabili e ridimensionabili:** rimossi i limiti di larghezza rigidi sugli splitter laterali, aggiunti splitter verticali modulabili sia a sinistra (Giri / Canali) sia a destra (Valori Live / Analisi & Settori / Circuito GPS), aggiunti pulsanti rapidi indipendenti **`Canali`** e **`Live & GPS`** nella barra superiore e salvataggio automatico delle proporzioni scelte tra un avvio e l'altro.
+- **Ottimizzazione profonda fluidità UI su Windows e macOS Apple Silicon (60–120 fps):**
+  - Motore grafico **Liquid Glass** ottimizzato: rimossa la riallocazione continua full-window del backdrop (cache compatta scalata al volo + pausa drift durante interazione + card sempre disegnate dalla cache statica `_shell_pm` senza ricalcoli completi sul movimento mouse).
+  - **Grafici telemetrie e Mappa GPS ultra-fluidi:** superficie plot ottimizzata con `SmartViewportUpdate` + `CacheBackground`, coalescing frame degli eventi mouse/trackpad (zero coda lag a 120–240 Hz), campionamento cursore **O(1)** senza allocazioni NumPy, cache brush/pen della mappa GPS e zero `setStyleSheet`/`setText` ridondanti.
+  - **Navigazione tra schede istantanea:** eliminati i blocchi offscreen `QGraphicsOpacityEffect` sulle pagine con grafici e 3D; frequenza campionamento luminanza desktop ridotta per minore carico CPU in background.
+
 ## [4.0.0-beta.3] — KAIOSCALE V4 BETA — AI POWERED: Barra Delta Superiore Reale (Δ Tempo & Δ Metri) & Massima Area Grafici
 
 ### Corretto & Migliorato

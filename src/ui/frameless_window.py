@@ -388,7 +388,7 @@ class FramelessGlassWindowMixin:
         self._header_drag_widget: QWidget | None = None
 
         self._desktop_lum_timer = QTimer(self)
-        self._desktop_lum_timer.setInterval(850)
+        self._desktop_lum_timer.setInterval(2500)
         self._desktop_lum_timer.timeout.connect(self._poll_desktop_luminance)
         self.setMouseTracking(True)
 

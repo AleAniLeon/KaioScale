@@ -19,7 +19,7 @@ from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QGraphicsView, QLabel, QVBoxLayout, QWidget
 
 from src.telemetry.analysis import LapComparisonResult
-from src.ui.design_tokens import get_theme_manager, make_tabular_font, parse_color
+from src.ui.design_tokens import blend_over, get_theme_manager, make_tabular_font, parse_color
 
 
 class TelemetryGpsMapWidget(QWidget):
@@ -41,17 +41,21 @@ class TelemetryGpsMapWidget(QWidget):
         lay.addWidget(self.lbl_hint)
 
         self.plot = pg.PlotWidget()
-        self.plot.setMinimumHeight(210)
-        self.plot.setAttribute(Qt.WA_TranslucentBackground, True)
-        self.plot.setAutoFillBackground(False)
-        self.plot.setBackground(None)
-        self.plot.setStyleSheet("background: transparent; border: none;")
-        self.plot.setViewportUpdateMode(QGraphicsView.BoundingRectViewportUpdate)
+        self.plot.setMinimumHeight(140)
+        pal = get_theme_manager().palette
+        surf_col = blend_over(pal.glass_fill_top, pal.bg_canvas)
+        self.plot.setAttribute(Qt.WA_TranslucentBackground, False)
+        self.plot.setAutoFillBackground(True)
+        self.plot.setBackground(surf_col)
+        self.plot.setStyleSheet("border: none;")
+        self.plot.setViewportUpdateMode(QGraphicsView.SmartViewportUpdate)
+        self.plot.setCacheMode(QGraphicsView.CacheBackground)
+        self.plot.setOptimizationFlag(QGraphicsView.DontSavePainterState, True)
+        self.plot.setOptimizationFlag(QGraphicsView.DontAdjustForAntialiasing, True)
         vp = self.plot.viewport()
         if vp is not None:
-            vp.setAttribute(Qt.WA_TranslucentBackground, True)
-            vp.setAutoFillBackground(False)
-            vp.setStyleSheet("background: transparent; border: none;")
+            vp.setAttribute(Qt.WA_TranslucentBackground, False)
+            vp.setAttribute(Qt.WA_OpaquePaintEvent, True)
         pi = self.plot.getPlotItem()
         pi.setMenuEnabled(False)
         pi.setAspectLocked(True)
@@ -64,6 +68,11 @@ class TelemetryGpsMapWidget(QWidget):
         self._cmp: LapComparisonResult | None = None
         self._lap_colors: dict[int, str] = {}
         self._ref_xy: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None  # (x_grid, rx, ry)
+        self._lap_xy_on_grid: list[tuple[np.ndarray, np.ndarray]] = []
+        self._cursor_brushes: list = []
+        self._cursor_pens: list = []
+        self._cursor_sizes: list[int] = []
+        self._last_cursor_x: float | None = None
         self._cursor_scatter: pg.ScatterPlotItem | None = None
 
         self.plot.scene().sigMouseClicked.connect(self._on_map_clicked)
@@ -77,8 +86,15 @@ class TelemetryGpsMapWidget(QWidget):
         """Render overlaid GPS trajectories, S/F line, and sectors. Returns False if GPS missing."""
         self._cmp = cmp_res
         self._lap_colors = dict(lap_colors or {})
+        pal = get_theme_manager().palette
+        self.plot.setBackground(blend_over(pal.glass_fill_top, pal.bg_canvas))
         self.plot.clear()
         self._ref_xy = None
+        self._lap_xy_on_grid = []
+        self._cursor_brushes = []
+        self._cursor_pens = []
+        self._cursor_sizes = []
+        self._last_cursor_x = None
         self._cursor_scatter = None
 
         ref_tr = cmp_res.lap_traces.get(cmp_res.ref_lap_number)
@@ -160,6 +176,31 @@ class TelemetryGpsMapWidget(QWidget):
             btxt.setPos(bx_m, by_m)
             self.plot.addItem(btxt)
 
+        # Pre-compute aligned XY tracks & cached brush/pen arrays ONCE per render
+        # so 60-120Hz cursor updates are O(1) with ZERO QBrush/QPen/np.interp allocations!
+        self._lap_xy_on_grid = [(rx, ry)]
+        ref_col = self._lap_colors.get(cmp_res.ref_lap_number, pal.accent)
+        self._cursor_brushes = [pg.mkBrush(ref_col)]
+        self._cursor_pens = [pg.mkPen("#FFFFFF", width=2.2)]
+        self._cursor_sizes = [13]
+        x_end = float(xg[-1]) if len(xg) > 0 else 1.0
+        for idx, (ln, tr) in enumerate(cmp_res.lap_traces.items()):
+            if ln == cmp_res.ref_lap_number or not tr.has_gps or tr.x_m is None or tr.y_m is None:
+                continue
+            if cmp_res.axis_mode == "distance" and tr.lap_length_m > 1.0 and x_end > 1.0:
+                s_q = xg * (tr.lap_length_m / x_end)
+                lx = np.interp(s_q, tr.dist_m, tr.x_m)
+                ly = np.interp(s_q, tr.dist_m, tr.y_m)
+            else:
+                tq = np.minimum(xg, float(tr.t_rel_s[-1]))
+                lx = np.interp(tq, tr.t_rel_s, tr.x_m)
+                ly = np.interp(tq, tr.t_rel_s, tr.y_m)
+            self._lap_xy_on_grid.append((lx, ly))
+            col = self._lap_colors.get(ln) or pal.chart_series[idx % len(pal.chart_series)]
+            self._cursor_brushes.append(pg.mkBrush(col))
+            self._cursor_pens.append(pg.mkPen("#FFFFFF", width=1.8))
+            self._cursor_sizes.append(10)
+
         # Live synchronized cursor markers
         self._cursor_scatter = pg.ScatterPlotItem(pxMode=True)
         self.plot.addItem(self._cursor_scatter, ignoreBounds=True)
@@ -168,44 +209,39 @@ class TelemetryGpsMapWidget(QWidget):
         return True
 
     def update_cursor(self, x_val: float) -> None:
-        if self._cmp is None or self._cursor_scatter is None or self._ref_xy is None:
+        if self._cmp is None or self._cursor_scatter is None or self._ref_xy is None or not self._lap_xy_on_grid:
             return
-        pal = get_theme_manager().palette
-        xg, rx, ry = self._ref_xy
-        x_c = max(float(xg[0]), min(float(xg[-1]), float(x_val)))
-        pts = []
+        xg = self._ref_xy[0]
+        n = len(xg)
+        if n < 2:
+            return
+        x0, x1 = float(xg[0]), float(xg[-1])
+        x_c = max(x0, min(x1, float(x_val)))
+        if self._last_cursor_x is not None and abs(x_c - self._last_cursor_x) < 1e-4:
+            return
+        self._last_cursor_x = x_c
 
-        # Reference lap marker
-        ref_x = float(np.interp(x_c, xg, rx))
-        ref_y = float(np.interp(x_c, xg, ry))
-        ref_col = self._lap_colors.get(self._cmp.ref_lap_number, pal.accent)
-        pts.append({
-            "pos": (ref_x, ref_y),
-            "size": 13,
-            "brush": pg.mkBrush(ref_col),
-            "pen": pg.mkPen("#FFFFFF", width=2.2),
-        })
-
-        # Compared lap markers at the corresponding track distance / time
-        for idx, (ln, tr) in enumerate(self._cmp.lap_traces.items()):
-            if ln == self._cmp.ref_lap_number or not tr.has_gps or tr.x_m is None or tr.y_m is None:
-                continue
-            if self._cmp.axis_mode == "distance" and tr.lap_length_m > 1.0 and float(xg[-1]) > 1.0:
-                s_q = x_c * (tr.lap_length_m / float(xg[-1]))
-                cx = float(np.interp(s_q, tr.dist_m, tr.x_m))
-                cy = float(np.interp(s_q, tr.dist_m, tr.y_m))
+        span = x1 - x0
+        if span > 1e-12:
+            pos = (x_c - x0) / span * (n - 1)
+            i0 = int(pos)
+            if i0 >= n - 1:
+                i0, i1, frac = n - 2, n - 1, 1.0
             else:
-                cx = float(np.interp(min(x_c, float(tr.t_rel_s[-1])), tr.t_rel_s, tr.x_m))
-                cy = float(np.interp(min(x_c, float(tr.t_rel_s[-1])), tr.t_rel_s, tr.y_m))
-            col = self._lap_colors.get(ln) or pal.chart_series[idx % len(pal.chart_series)]
-            pts.append({
-                "pos": (cx, cy),
-                "size": 10,
-                "brush": pg.mkBrush(col),
-                "pen": pg.mkPen("#FFFFFF", width=1.8),
-            })
+                i1, frac = i0 + 1, pos - i0
+        else:
+            i0 = i1 = 0
+            frac = 0.0
 
-        self._cursor_scatter.setData(pts)
+        xs = [float(lx[i0]) + (float(lx[i1]) - float(lx[i0])) * frac for lx, _ in self._lap_xy_on_grid]
+        ys = [float(ly[i0]) + (float(ly[i1]) - float(ly[i0])) * frac for _, ly in self._lap_xy_on_grid]
+        self._cursor_scatter.setData(
+            x=xs,
+            y=ys,
+            size=self._cursor_sizes,
+            brush=self._cursor_brushes,
+            pen=self._cursor_pens,
+        )
 
     def _on_map_clicked(self, ev) -> None:
         if self._ref_xy is None or ev.button() != Qt.LeftButton:

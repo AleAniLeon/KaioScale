@@ -140,9 +140,11 @@ class GlassBackdropWidget(QWidget):
         ]
 
         self._drift_timer = QTimer(self)
-        self._drift_timer.setInterval(95)
+        self._drift_timer.setInterval(450)
         self._drift_timer.timeout.connect(self._on_drift_tick)
         self._window_active = True
+        self._last_interact_ts = 0.0
+        self._static_sig: tuple = ()
 
         tm = get_theme_manager()
         tm.theme_changed.connect(self._invalidate_cache)
@@ -175,6 +177,10 @@ class GlassBackdropWidget(QWidget):
                 if ch.isVisible():
                     ch.update()
 
+    def mark_interaction(self):
+        """Temporarily pause ambient backdrop drift during active mouse/chart/scroll interaction."""
+        self._last_interact_ts = time.monotonic()
+
     def set_mouse_parallax(self, norm_x: float, norm_y: float):
         """Update target parallax (-1..+1) from top-level window mouse tracking."""
         tm = get_theme_manager()
@@ -186,16 +192,20 @@ class GlassBackdropWidget(QWidget):
     def _on_drift_tick(self):
         if not self.isVisible() or self.isMinimized():
             return
-        tm = get_theme_manager()
-        if tm.effective_quality == "low":
+        # Never compete with active chart panning, cursor scrubbing, or UI interaction!
+        if (time.monotonic() - self._last_interact_ts) < 0.75:
             return
-        self._phase = (self._phase + (0.095 / DRIFT_CYCLE_S) * 2.0 * math.pi) % (2.0 * math.pi)
-        # Smooth damped parallax follow
+        tm = get_theme_manager()
+        if tm.effective_quality != "high":
+            return
+        self._phase = (self._phase + (0.45 / DRIFT_CYCLE_S) * 2.0 * math.pi) % (2.0 * math.pi)
         self._parallax_x += (self._target_px - self._parallax_x) * 0.14
         self._parallax_y += (self._target_py - self._parallax_y) * 0.14
         self._cache_pm = None
         self._cache_glass_pm = None
         self._cache_low_img = None
+        self._cache_tinted_pm = None
+        self._cache_tinted_key = ()
         self.update()
 
     def resizeEvent(self, event):
@@ -267,13 +277,16 @@ class GlassBackdropWidget(QWidget):
             gbh = max(32, int(bh * (1.0 - 0.52 * (blur_pct / 100.0))))
             glass_low = glass_low.scaled(gbw, gbh, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
 
-        pm = QPixmap.fromImage(img.scaled(w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation))
-        glass_pm = QPixmap.fromImage(glass_low.scaled(w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation))
+        # Keep backdrop pixmaps at compact resolution (<= 280x175) and let QPainter scale them
+        # smoothly on blit — avoids multi-megapixel CPU SmoothTransformation allocations on Retina/4K!
+        pm = QPixmap.fromImage(img)
+        glass_pm = QPixmap.fromImage(glass_low)
 
         self._cache_pm = pm
         self._cache_glass_pm = glass_pm
         self._cache_low_img = img
         self._cache_key = key
+        self._static_sig = (w, h, pal.theme_id, pal.name, blur_pct, fx_pct, qual)
         _FRAME_GOV.record((time.perf_counter() - t0) * 1000.0)
         return pm, glass_pm, img
 
@@ -343,10 +356,22 @@ class GlassBackdropWidget(QWidget):
                 self._cache_tinted_pm = tpm
             self._cache_tinted_key = tkey
 
-        # Direct CompositionMode_Source overwrite clears any stale translucent pixels AND avoids per-frame alpha blending!
+        # Direct CompositionMode_Source overwrite with smooth hardware-friendly upscale from compact cache
+        # (eliminates 20 MB full-Retina offscreen QPixmap reallocations on Apple Silicon & Windows!)
         p = QPainter(self)
+        p.setRenderHint(QPainter.SmoothPixmapTransform, True)
         p.setCompositionMode(QPainter.CompositionMode_Source)
-        p.drawPixmap(er, self._cache_tinted_pm, er)
+        w_self = max(1.0, float(self.width()))
+        h_self = max(1.0, float(self.height()))
+        pw_pm = float(self._cache_tinted_pm.width())
+        ph_pm = float(self._cache_tinted_pm.height())
+        src_r = QRectF(
+            er.x() * (pw_pm / w_self),
+            er.y() * (ph_pm / h_self),
+            er.width() * (pw_pm / w_self),
+            er.height() * (ph_pm / h_self),
+        )
+        p.drawPixmap(QRectF(er), self._cache_tinted_pm, src_r)
         p.setCompositionMode(QPainter.CompositionMode_SourceOver)
 
         # Ultra-subtle ambient light motes (Alta/Media quality, respects Reduce Motion)
@@ -408,7 +433,16 @@ def _paint_card_aura_underlay(
     if need_aura:
         origin = widget.mapTo(backdrop, QPoint(0, 0))
         pm = backdrop.backdrop_glass_pixmap()
-        bd_rect = QRectF(origin.x() + rect.x(), origin.y() + rect.y(), rect.width(), rect.height())
+        bw_w = max(1.0, float(backdrop.width()))
+        bw_h = max(1.0, float(backdrop.height()))
+        sx = float(pm.width()) / bw_w
+        sy = float(pm.height()) / bw_h
+        bd_rect = QRectF(
+            (origin.x() + rect.x()) * sx,
+            (origin.y() + rect.y()) * sy,
+            rect.width() * sx,
+            rect.height() * sy,
+        )
         refract = 0.018 * fx_f if qual != "low" else 0.0
         if refract > 0.001:
             dx_r = bd_rect.width() * refract
@@ -417,6 +451,7 @@ def _paint_card_aura_underlay(
         else:
             src = bd_rect
         p.save()
+        p.setRenderHint(QPainter.SmoothPixmapTransform, True)
         p.setOpacity(aura_opacity)
         p.drawPixmap(rect, pm, src)
         p.restore()
@@ -640,8 +675,10 @@ class FrostedGlassCard(QFrame):
         self._accent_border_hex: str | None = None
         self._shell_pm: QPixmap | None = None
         self._shell_key: tuple | None = None
+        self._last_hover_ts = 0.0
         self.setAutoFillBackground(False)
-        self.setMouseTracking(True)
+        # Only track mouse moves on compact interactive tilt cards (never huge workspace containers!)
+        self.setMouseTracking(bool(enable_tilt and elevated))
         self.setObjectName("CardAccent" if accent else "Card")
         tm = get_theme_manager()
         tm.glass_changed.connect(self._on_glass_invalidated)
@@ -670,30 +707,29 @@ class FrostedGlassCard(QFrame):
         super().hideEvent(event)
 
     def mouseMoveEvent(self, event):
+        if not (self._enable_tilt and self._elevated):
+            super().mouseMoveEvent(event)
+            return
+        # Skip hover-sheen repaints on very large container cards (e.g. chart workspaces) to preserve 60-120 fps
+        if (self.width() * self.height()) > 240_000:
+            super().mouseMoveEvent(event)
+            return
+        now = time.monotonic()
+        if (now - self._last_hover_ts) < 0.032:
+            super().mouseMoveEvent(event)
+            return
+        self._last_hover_ts = now
         pos = event.position()
         self._hover_pos = pos
-        tm = get_theme_manager()
-        if self._enable_tilt and self._elevated and not tm.reduce_motion and tm.effective_quality != "low":
-            w, h = max(1.0, float(self.width())), max(1.0, float(self.height()))
-            # Subtle <= 3° optical tilt factor (-1..+1)
-            self._tilt_x = max(-1.0, min(1.0, (pos.x() / w - 0.5) * 2.0))
-            self._tilt_y = max(-1.0, min(1.0, (pos.y() / h - 0.5) * 2.0))
-        else:
-            self._tilt_x = 0.0
-            self._tilt_y = 0.0
-        # Propagate subtle parallax coordinates to window backdrop
-        bd = find_backdrop(self)
-        if bd is not None and bd.width() > 0 and bd.height() > 0:
-            gp = self.mapTo(bd, pos.toPoint())
-            bd.set_mouse_parallax((gp.x() / bd.width() - 0.5) * 2.0, (gp.y() / bd.height() - 0.5) * 2.0)
         self.update()
         super().mouseMoveEvent(event)
 
     def leaveEvent(self, event):
-        self._hover_pos = None
-        self._tilt_x = 0.0
-        self._tilt_y = 0.0
-        self.update()
+        if self._hover_pos is not None or self._tilt_x != 0.0 or self._tilt_y != 0.0:
+            self._hover_pos = None
+            self._tilt_x = 0.0
+            self._tilt_y = 0.0
+            self.update()
         super().leaveEvent(event)
 
     def paintEvent(self, event):
@@ -712,82 +748,78 @@ class FrostedGlassCard(QFrame):
             c.setAlpha(145)
             border = c
 
-        # Fast-path: build/update cached glass shell pixmap BEFORE opening QPainter(self)
-        # (never nest QPainter(pm) inside an active QPainter(self) on a translucent backing store!).
-        if self._hover_pos is None and self._tilt_x == 0.0 and self._tilt_y == 0.0:
-            r = QRectF(self.rect()).adjusted(5.0, 3.0, -5.0, -8.0) if self._elevated else QRectF(self.rect()).adjusted(1.0, 1.0, -1.0, -1.0)
-            dpr = max(1.0, float(self.devicePixelRatioF()))
-            lum_b = None if tm._sampled_desktop_lum is None else round(float(tm._sampled_desktop_lum), 2)
-            bd = find_backdrop(self) if not self._transparent_shell else None
-            if bd is not None and tm.effective_transparency < 100 and tm.glass_tint > 0:
-                orig_pt = self.mapTo(bd, QPoint(0, 0))
-                bd_sig = (orig_pt.x(), orig_pt.y(), int(bd.backdrop_glass_pixmap().cacheKey()))
-            else:
-                bd_sig = None
-            skey = (
-                w,
-                h,
-                round(dpr, 2),
-                self._radius,
-                self._elevated,
-                self._transparent_shell,
-                self._accent,
-                self._accent_border_hex,
-                pal.theme_id,
-                pal.name,
-                tm.effective_transparency,
-                tm.desktop_blur,
-                tm.glass_tint,
-                tm.fx_intensity,
-                tm.effective_quality,
-                lum_b,
-                bd_sig,
-            )
-            if self._shell_pm is None or self._shell_key != skey:
-                pm = QPixmap(max(1, int(round(w * dpr))), max(1, int(round(h * dpr))))
-                pm.setDevicePixelRatio(dpr)
-                pm.fill(Qt.transparent)
-                sp = QPainter(pm)
-                paint_frosted_surface(
-                    sp,
-                    self,
-                    r,
-                    radius=self._radius,
-                    hover_pos=None,
-                    border_override=border,
-                    draw_shadow=self._elevated,
-                    transparent_glass=self._transparent_shell,
-                    tilt_x=0.0,
-                    tilt_y=0.0,
-                    skip_aura_underlay=False,
-                )
-                sp.end()
-                self._shell_pm = pm
-                self._shell_key = skey
-            p = QPainter(self)
-            p.drawPixmap(0, 0, self._shell_pm)
-            p.end()
-            return
-
-        if self._elevated:
-            tx = self._tilt_x * 1.2
-            ty = self._tilt_y * 0.9
-            r = QRectF(self.rect()).adjusted(5.0 + tx * 0.4, 3.0 + ty * 0.4, -5.0 + tx * 0.4, -8.0 + ty * 0.4)
+        # ALWAYS paint static glass body from O(1) cached `_shell_pm` (zero full-surface redraw on hover or drift!).
+        r = QRectF(self.rect()).adjusted(5.0, 3.0, -5.0, -8.0) if self._elevated else QRectF(self.rect()).adjusted(1.0, 1.0, -1.0, -1.0)
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        lum_b = None if tm._sampled_desktop_lum is None else round(float(tm._sampled_desktop_lum), 2)
+        bd = find_backdrop(self) if not self._transparent_shell else None
+        if bd is not None and tm.effective_transparency < 100 and tm.glass_tint > 0:
+            orig_pt = self.mapTo(bd, QPoint(0, 0))
+            # Key on stable layout/theme signature (NOT per-tick drift cacheKey!) so cards stay cached at 60-120 fps
+            bd_sig = (orig_pt.x(), orig_pt.y(), bd.width(), bd.height())
         else:
-            r = QRectF(self.rect()).adjusted(1.0, 1.0, -1.0, -1.0)
-        p = QPainter(self)
-        paint_frosted_surface(
-            p,
-            self,
-            r,
-            radius=self._radius,
-            hover_pos=self._hover_pos,
-            border_override=border,
-            draw_shadow=self._elevated,
-            transparent_glass=self._transparent_shell,
-            tilt_x=self._tilt_x,
-            tilt_y=self._tilt_y,
+            bd_sig = None
+        skey = (
+            w,
+            h,
+            round(dpr, 2),
+            self._radius,
+            self._elevated,
+            self._transparent_shell,
+            self._accent,
+            self._accent_border_hex,
+            pal.theme_id,
+            pal.name,
+            tm.effective_transparency,
+            tm.desktop_blur,
+            tm.glass_tint,
+            tm.fx_intensity,
+            tm.effective_quality,
+            lum_b,
+            bd_sig,
         )
+        if self._shell_pm is None or self._shell_key != skey:
+            pm = QPixmap(max(1, int(round(w * dpr))), max(1, int(round(h * dpr))))
+            pm.setDevicePixelRatio(dpr)
+            pm.fill(Qt.transparent)
+            sp = QPainter(pm)
+            paint_frosted_surface(
+                sp,
+                self,
+                r,
+                radius=self._radius,
+                hover_pos=None,
+                border_override=border,
+                draw_shadow=self._elevated,
+                transparent_glass=self._transparent_shell,
+                tilt_x=0.0,
+                tilt_y=0.0,
+                skip_aura_underlay=False,
+            )
+            sp.end()
+            self._shell_pm = pm
+            self._shell_key = skey
+
+        p = QPainter(self)
+        er = event.rect()
+        if er.isValid() and not er.isEmpty():
+            p.drawPixmap(er, self._shell_pm, QRectF(er.x() * dpr, er.y() * dpr, er.width() * dpr, er.height() * dpr).toRect())
+        else:
+            p.drawPixmap(0, 0, self._shell_pm)
+
+        # Lightweight border-only specular sheen overlay on hover (no full surface recompute!)
+        fx_f = tm.fx_intensity / 100.0
+        if self._hover_pos is not None and fx_f > 0.08 and tm.effective_quality != "low" and not tm.reduce_motion:
+            p.setRenderHint(QPainter.Antialiasing, True)
+            hl_w = hairline_width(dpr)
+            hl_rect = snap_hairline_rect(r, dpr)
+            sheen = QRadialGradient(self._hover_pos, 150.0)
+            sc = QColor(255, 255, 255, int(round((195 if not pal.is_dark else 115) * fx_f)))
+            sheen.setColorAt(0.0, sc)
+            sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(QBrush(sheen), max(1.4, hl_w * 1.7)))
+            p.drawRoundedRect(hl_rect, self._radius, self._radius)
         p.end()
 
 

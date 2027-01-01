@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QThread, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -576,6 +576,9 @@ class _GlassToggleList(QWidget):
         self._scroll = AutoFadeScrollArea()
         self._scroll.setWidgetResizable(True)
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        if self._scroll.viewport() is not None:
+            self._scroll.viewport().setStyleSheet("background: transparent;")
         self._host = QWidget()
         self._host.setAttribute(Qt.WA_TranslucentBackground, True)
         self._host.setStyleSheet("background: transparent;")
@@ -697,6 +700,14 @@ class TabTelemetry(QWidget):
         self._channel_colors: dict[str, str] = {}
         self._channel_yranges: dict[str, tuple[float, float]] = {}
         self._updating_controls = False
+        self._last_dt_state: str = ""
+        self._last_dm_state: str = ""
+        self._last_sec_lbl: str = ""
+        self._last_live_texts: dict[str, str] = {}
+        self._layout_save_timer = QTimer(self)
+        self._layout_save_timer.setSingleShot(True)
+        self._layout_save_timer.setInterval(320)
+        self._layout_save_timer.timeout.connect(self._persist_modular_layout)
 
         self._build_ui()
         self.refresh_archive()
@@ -711,6 +722,14 @@ class TabTelemetry(QWidget):
             self.lst_laps.refresh_theme()
         if hasattr(self, "lst_channels"):
             self.lst_channels.refresh_theme()
+        self._style_modular_splitters()
+        self._apply_delta_bar_theme()
+        self._last_dt_state = ""
+        self._last_dm_state = ""
+        self._last_sec_lbl = ""
+        if hasattr(self, "_dt_box"):
+            self._apply_delta_box_tone(self._dt_box, "neutral")
+            self._apply_delta_box_tone(self._dm_box, "neutral")
 
     # ------------------------------------------------------------------
     # Drag & Drop Multi-File Telemetry Import
@@ -1039,14 +1058,14 @@ class TabTelemetry(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(8)
 
-        # Race Studio 3-Grade Analysis Toolbar (2 tidy rows so buttons never clip even at 1280px!)
-        tb_card = FrostedGlassCard(radius=20, elevated=True)
+        # Race Studio 3-Grade Analysis Toolbar + High-Contrast Delta Bar (all zoom/pan via gestures!)
+        tb_card = FrostedGlassCard(radius=20, elevated=True, enable_tilt=False)
         tb_outer = QVBoxLayout(tb_card)
         tb_outer.setContentsMargins(12, 8, 12, 8)
         tb_outer.setSpacing(6)
 
         tbl = QHBoxLayout()
-        tbl.setSpacing(8)
+        tbl.setSpacing(6)
 
         self.btn_back_archive = GlassButton("Archivio")
         self.btn_back_archive.setObjectName("GhostBtn")
@@ -1055,19 +1074,31 @@ class TabTelemetry(QWidget):
         lbl_ref = QLabel("Giro Rif.:")
         lbl_ref.setObjectName("MutedText")
         self.cmb_ref_lap = QComboBox()
-        self.cmb_ref_lap.setMinimumWidth(145)
+        self.cmb_ref_lap.setMinimumWidth(140)
         self.cmb_ref_lap.currentIndexChanged.connect(self._recompute_analysis)
 
         self.seg_axis = PillSegmentedControl([("Distanza", "ruler"), ("Tempo", "gauge")], pill_style="white", height=30)
         self.seg_axis.currentChanged.connect(lambda _i: self._recompute_analysis())
 
-        self.seg_layout = PillSegmentedControl([("Impila", "layers"), ("Sovrapponi", "chart")], pill_style="white", height=30)
+        self.seg_layout = PillSegmentedControl([("Impila", "layers"), ("Unisci", "chart")], pill_style="white", height=30)
         self.seg_layout.currentChanged.connect(lambda _i: self._recompute_analysis())
 
-        self.btn_add_func = GlassButton("+ Aggiungi Funzione")
+        self.btn_add_func = GlassButton("+ Funzione")
         self.btn_add_func.setObjectName("PrimaryBtn")
         self.btn_add_func.setToolTip("Crea una funzione matematica sui grafici stile Race Studio (es. Slip Elica, dV/dt, G Combinato)")
         self.btn_add_func.clicked.connect(self._open_add_math_channel_dialog)
+
+        self.btn_toggle_left = GlassButton("Canali")
+        self.btn_toggle_left.setCheckable(True)
+        self.btn_toggle_left.setChecked(True)
+        self.btn_toggle_left.setToolTip("Mostra o nascondi il pannello laterale sinistro (Giri e Canali)")
+        self.btn_toggle_left.toggled.connect(self._on_toggle_left_panel)
+
+        self.btn_toggle_right = GlassButton("Live & GPS")
+        self.btn_toggle_right.setCheckable(True)
+        self.btn_toggle_right.setChecked(True)
+        self.btn_toggle_right.setToolTip("Mostra o nascondi il pannello laterale destro (Valori Live e Circuito GPS)")
+        self.btn_toggle_right.toggled.connect(self._on_toggle_right_panel)
 
         self.btn_toggle_sectors = GlassButton("Analisi & Settori")
         self.btn_toggle_sectors.setCheckable(True)
@@ -1086,66 +1117,100 @@ class TabTelemetry(QWidget):
         tbl.addWidget(self.seg_layout)
         tbl.addStretch()
         tbl.addWidget(self.btn_add_func)
+        tbl.addWidget(self.btn_toggle_left)
+        tbl.addWidget(self.btn_toggle_right)
         tbl.addWidget(self.btn_toggle_sectors)
         tbl.addWidget(self.btn_toggle_side)
         tb_outer.addLayout(tbl)
 
-        # Row 2: Prominent Top Delta Strip (replaces old Zoom toolbar — all zoom/pan is via gestures!)
-        delta_strip = QHBoxLayout()
-        delta_strip.setContentsMargins(2, 0, 2, 0)
-        delta_strip.setSpacing(14)
+        # Row 2: Dedicated High-Contrast Delta Bar (ALWAYS visible, framed pill boxes for Δ TEMPO & Δ METRI!)
+        self.delta_bar_widget = QWidget()
+        self.delta_bar_widget.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.delta_bar_widget.setMinimumHeight(40)
+        delta_strip = QHBoxLayout(self.delta_bar_widget)
+        delta_strip.setContentsMargins(0, 2, 0, 0)
+        delta_strip.setSpacing(10)
 
-        lbl_dt_cap = QLabel("Δ TEMPO")
-        lbl_dt_cap.setObjectName("MutedText")
-        lbl_dt_cap.setStyleSheet("font-size: 10.5px; font-weight: 800; letter-spacing: 0.4px;")
-        self.lbl_live_dt_deltas = QLabel("—")
+        # Pill 1: Δ TEMPO
+        self._dt_box = QWidget()
+        self._dt_box.setMinimumHeight(36)
+        dt_l = QHBoxLayout(self._dt_box)
+        dt_l.setContentsMargins(12, 4, 14, 4)
+        dt_l.setSpacing(8)
+        self._lbl_dt_cap = QLabel("Δ TEMPO")
+        self.lbl_live_dt_deltas = QLabel("0.000 s")
         self.lbl_live_dt_deltas.setTextFormat(Qt.RichText)
-        self.lbl_live_dt_deltas.setFont(make_tabular_font(14, QFont.Bold))
+        self.lbl_live_dt_deltas.setFont(make_tabular_font(15, QFont.Bold))
+        self.lbl_live_dt_deltas.setStyleSheet("background: transparent; border: none;")
+        dt_l.addWidget(self._lbl_dt_cap)
+        dt_l.addWidget(self.lbl_live_dt_deltas)
 
-        lbl_dm_cap = QLabel("Δ METRI")
-        lbl_dm_cap.setObjectName("MutedText")
-        lbl_dm_cap.setStyleSheet("font-size: 10.5px; font-weight: 800; letter-spacing: 0.4px;")
-        self.lbl_live_dm_deltas = QLabel("—")
+        # Pill 2: Δ METRI
+        self._dm_box = QWidget()
+        self._dm_box.setMinimumHeight(36)
+        dm_l = QHBoxLayout(self._dm_box)
+        dm_l.setContentsMargins(12, 4, 14, 4)
+        dm_l.setSpacing(8)
+        self._lbl_dm_cap = QLabel("Δ METRI")
+        self.lbl_live_dm_deltas = QLabel("0.0 m")
         self.lbl_live_dm_deltas.setTextFormat(Qt.RichText)
-        self.lbl_live_dm_deltas.setFont(make_tabular_font(14, QFont.Bold))
+        self.lbl_live_dm_deltas.setFont(make_tabular_font(15, QFont.Bold))
+        self.lbl_live_dm_deltas.setStyleSheet("background: transparent; border: none;")
+        dm_l.addWidget(self._lbl_dm_cap)
+        dm_l.addWidget(self.lbl_live_dm_deltas)
+
+        self._apply_delta_box_tone(self._dt_box, "neutral")
+        self._apply_delta_box_tone(self._dm_box, "neutral")
 
         self.lbl_live_sector = QLabel("")
         self.lbl_live_sector.setFont(make_tabular_font(9, QFont.Bold))
 
+        self._lbl_cur_cap = QLabel("Cursore:")
+        self._lbl_cur_dot = QLabel("•")
+
         self.lbl_live_time_val = QLabel("— s")
         self.lbl_live_time_val.setFont(make_tabular_font(10, QFont.DemiBold))
-        self.lbl_live_time_val.setObjectName("MutedText")
 
         self.lbl_live_dist_val = QLabel("— m")
         self.lbl_live_dist_val.setFont(make_tabular_font(10, QFont.DemiBold))
-        self.lbl_live_dist_val.setObjectName("MutedText")
 
-        delta_strip.addWidget(lbl_dt_cap)
-        delta_strip.addWidget(self.lbl_live_dt_deltas)
-        delta_strip.addSpacing(8)
-        delta_strip.addWidget(lbl_dm_cap)
-        delta_strip.addWidget(self.lbl_live_dm_deltas)
+        delta_strip.addWidget(self._dt_box, 0)
+        delta_strip.addWidget(self._dm_box, 0)
         delta_strip.addStretch(1)
         delta_strip.addWidget(self.lbl_live_sector)
-        delta_strip.addWidget(QLabel("Cursore:"))
+        delta_strip.addWidget(self._lbl_cur_cap)
         delta_strip.addWidget(self.lbl_live_time_val)
-        delta_strip.addWidget(QLabel("•"))
+        delta_strip.addWidget(self._lbl_cur_dot)
         delta_strip.addWidget(self.lbl_live_dist_val)
-        tb_outer.addLayout(delta_strip)
+        tb_outer.addWidget(self.delta_bar_widget)
+        self._apply_delta_bar_theme()
 
         root.addWidget(tb_card)
 
-        # 3-Pane Splitter: Ultra-Compact Left | MASSIVE Center Charts (Main Character!) | Slim Right (Live Values + Bottom GPS)
+        # 3-Pane FULLY MODULAR Splitter: Resizable Left | MASSIVE Center Charts | Resizable Right
         self.analysis_splitter = QSplitter(Qt.Horizontal)
-        self.analysis_splitter.setChildrenCollapsible(False)
+        self.analysis_splitter.setChildrenCollapsible(True)
+        self.analysis_splitter.setHandleWidth(7)
 
-        # LEFT PANEL: Ultra-Compact Laps & Channel Names Selector (minimal width, zero unit clutter!)
-        self.left_ctrl_card = FrostedGlassCard(radius=22, elevated=True)
-        self.left_ctrl_card.setMinimumWidth(154)
-        self.left_ctrl_card.setMaximumWidth(186)
+        # LEFT PANEL: Freely resizable Laps & Channels panel with internal vertical splitter!
+        self.left_ctrl_card = FrostedGlassCard(radius=22, elevated=True, enable_tilt=False)
+        self.left_ctrl_card.setMinimumWidth(136)
+        self.left_ctrl_card.setMaximumWidth(440)
         lcl = QVBoxLayout(self.left_ctrl_card)
         lcl.setContentsMargins(8, 10, 8, 10)
-        lcl.setSpacing(6)
+        lcl.setSpacing(4)
+
+        self.left_v_splitter = QSplitter(Qt.Vertical)
+        self.left_v_splitter.setChildrenCollapsible(False)
+        self.left_v_splitter.setHandleWidth(6)
+
+        # Top sub-pane: Laps
+        laps_pane = QWidget()
+        laps_pane.setAttribute(Qt.WA_TranslucentBackground, True)
+        laps_pane.setStyleSheet("background: transparent;")
+        laps_lay = QVBoxLayout(laps_pane)
+        laps_lay.setContentsMargins(0, 0, 0, 2)
+        laps_lay.setSpacing(5)
 
         lap_hdr = QHBoxLayout()
         lap_hdr.setSpacing(3)
@@ -1163,13 +1228,20 @@ class TabTelemetry(QWidget):
         lap_hdr.addStretch()
         lap_hdr.addWidget(self.btn_detect_oval_laps)
         lap_hdr.addWidget(self.btn_rename_lap)
-        lcl.addLayout(lap_hdr)
+        laps_lay.addLayout(lap_hdr)
 
         self.lst_laps = _GlassToggleList()
-        self.lst_laps.setMinimumHeight(140)
-        self.lst_laps.setMaximumHeight(210)
+        self.lst_laps.setMinimumHeight(88)
         self.lst_laps.item_toggled.connect(self._on_lap_check_changed)
-        lcl.addWidget(self.lst_laps, 4)
+        laps_lay.addWidget(self.lst_laps, 1)
+
+        # Bottom sub-pane: Channels
+        chs_pane = QWidget()
+        chs_pane.setAttribute(Qt.WA_TranslucentBackground, True)
+        chs_pane.setStyleSheet("background: transparent;")
+        chs_lay = QVBoxLayout(chs_pane)
+        chs_lay.setContentsMargins(0, 2, 0, 0)
+        chs_lay.setSpacing(5)
 
         ch_hdr = QHBoxLayout()
         ch_hdr.setSpacing(3)
@@ -1189,18 +1261,19 @@ class TabTelemetry(QWidget):
         ch_hdr.addStretch()
         ch_hdr.addWidget(self.btn_edit_func)
         ch_hdr.addWidget(self.btn_del_func)
-        lcl.addLayout(ch_hdr)
+        chs_lay.addLayout(ch_hdr)
 
         self.ed_channel_search = QLineEdit()
         self.ed_channel_search.setPlaceholderText("Filtra canali…")
         self.ed_channel_search.setFixedHeight(28)
         self.ed_channel_search.textChanged.connect(lambda txt: self.lst_channels.set_filter(txt))
-        lcl.addWidget(self.ed_channel_search)
+        chs_lay.addWidget(self.ed_channel_search)
 
         self.lst_channels = _GlassToggleList()
+        self.lst_channels.setMinimumHeight(120)
         self.lst_channels.item_toggled.connect(self._on_channel_check_changed)
         self.lst_channels.current_changed.connect(self._on_channel_selection_changed)
-        lcl.addWidget(self.lst_channels, 6)
+        chs_lay.addWidget(self.lst_channels, 1)
 
         ch_tools = QHBoxLayout()
         ch_tools.setSpacing(4)
@@ -1219,29 +1292,42 @@ class TabTelemetry(QWidget):
         ch_tools.addWidget(self.btn_ch_solo, 1)
         ch_tools.addWidget(self.btn_ch_color, 1)
         ch_tools.addWidget(self.btn_ch_scale, 1)
-        lcl.addLayout(ch_tools)
+        chs_lay.addLayout(ch_tools)
 
-        # CENTER PANEL: Spacious Synchronized Multi-Channel Charts
-        self.center_charts_card = FrostedGlassCard(radius=22, elevated=True)
+        self.left_v_splitter.addWidget(laps_pane)
+        self.left_v_splitter.addWidget(chs_pane)
+        self.left_v_splitter.setStretchFactor(0, 4)
+        self.left_v_splitter.setStretchFactor(1, 6)
+        self.left_v_splitter.setSizes([190, 340])
+        lcl.addWidget(self.left_v_splitter, 1)
+
+        # CENTER PANEL: Spacious Synchronized Multi-Channel Charts (Main Character!)
+        self.center_charts_card = FrostedGlassCard(radius=22, elevated=True, enable_tilt=False)
+        self.center_charts_card.setMinimumWidth(340)
         ccl = QVBoxLayout(self.center_charts_card)
         ccl.setContentsMargins(10, 8, 10, 8)
         ccl.setSpacing(4)
         self.charts_panel = TelemetryChartsPanel()
         ccl.addWidget(self.charts_panel, 1)
 
-        # RIGHT PANEL (Slim so Center Charts stay the Main Character!):
-        #   TOP-RIGHT: Crisp Live Selected Channel Values at Cursor
-        #   BOTTOM-RIGHT: Compact GPS Circuit Map
-        #   OPTIONAL (hidden by default): Automatic Sector Analysis toggled by 'Analisi & Settori'
+        # RIGHT PANEL (Freely resizable horizontally AND vertically via `right_v_splitter`!):
+        #   TOP: Crisp Live Selected Channel Values at Cursor
+        #   MIDDLE (optional, hidden by default): Automatic Sector Analysis toggled by 'Analisi & Settori'
+        #   BOTTOM: Resizable GPS Circuit Map
         self.right_panel = QWidget()
-        self.right_panel.setMinimumWidth(196)
-        self.right_panel.setMaximumWidth(234)
+        self.right_panel.setMinimumWidth(168)
+        self.right_panel.setMaximumWidth(520)
         rpl = QVBoxLayout(self.right_panel)
         rpl.setContentsMargins(0, 0, 0, 0)
-        rpl.setSpacing(8)
+        rpl.setSpacing(0)
+
+        self.right_v_splitter = QSplitter(Qt.Vertical)
+        self.right_v_splitter.setChildrenCollapsible(False)
+        self.right_v_splitter.setHandleWidth(6)
 
         # TOP-RIGHT CARD: Selected Channels Live Values (ultra-legible & compact)
-        self.live_readout_card = FrostedGlassCard(radius=20, elevated=True)
+        self.live_readout_card = FrostedGlassCard(radius=20, elevated=True, enable_tilt=False)
+        self.live_readout_card.setMinimumHeight(105)
         lrl = QVBoxLayout(self.live_readout_card)
         lrl.setContentsMargins(10, 8, 10, 8)
         lrl.setSpacing(6)
@@ -1268,10 +1354,11 @@ class TabTelemetry(QWidget):
         self._live_ch_lay.addStretch(1)
         self._live_ch_scroll.setWidget(self._live_ch_host)
         lrl.addWidget(self._live_ch_scroll, 1)
-        rpl.addWidget(self.live_readout_card, 6)
+        self.right_v_splitter.addWidget(self.live_readout_card)
 
         # OPTIONAL ON-DEMAND PANEL: Automatic Summary & Sectors (HIDDEN by default, toggled via button!)
-        self.summary_card = FrostedGlassCard(radius=20, elevated=True)
+        self.summary_card = FrostedGlassCard(radius=20, elevated=True, enable_tilt=False)
+        self.summary_card.setMinimumHeight(115)
         sl = QVBoxLayout(self.summary_card)
         sl.setContentsMargins(10, 8, 10, 8)
         sl.setSpacing(5)
@@ -1299,10 +1386,11 @@ class TabTelemetry(QWidget):
         self.lbl_anomalies.setWordWrap(True)
         sl.addWidget(self.lbl_anomalies)
         self.summary_card.setVisible(False)
-        rpl.addWidget(self.summary_card, 4)
+        self.right_v_splitter.addWidget(self.summary_card)
 
-        # BOTTOM-RIGHT CARD: Compact GPS Track Map
-        self.gps_card = FrostedGlassCard(radius=20, elevated=True)
+        # BOTTOM-RIGHT CARD: Resizable GPS Track Map
+        self.gps_card = FrostedGlassCard(radius=20, elevated=True, enable_tilt=False)
+        self.gps_card.setMinimumHeight(135)
         gl = QVBoxLayout(self.gps_card)
         gl.setContentsMargins(9, 8, 9, 8)
         gl.setSpacing(4)
@@ -1315,7 +1403,13 @@ class TabTelemetry(QWidget):
         gl.addLayout(gh)
         self.gps_map = TelemetryGpsMapWidget()
         gl.addWidget(self.gps_map, 1)
-        rpl.addWidget(self.gps_card, 4)
+        self.right_v_splitter.addWidget(self.gps_card)
+
+        self.right_v_splitter.setStretchFactor(0, 6)
+        self.right_v_splitter.setStretchFactor(1, 4)
+        self.right_v_splitter.setStretchFactor(2, 5)
+        self.right_v_splitter.setSizes([280, 0, 240])
+        rpl.addWidget(self.right_v_splitter, 1)
 
         # Bidirectional cursor synchronization between charts, top delta bar, slim live panel, and GPS map!
         self.charts_panel.cursor_moved.connect(self.gps_map.update_cursor)
@@ -1328,10 +1422,105 @@ class TabTelemetry(QWidget):
         self.analysis_splitter.setStretchFactor(0, 1)
         self.analysis_splitter.setStretchFactor(1, 10)
         self.analysis_splitter.setStretchFactor(2, 2)
-        self.analysis_splitter.setSizes([170, 960, 212])
+        self.analysis_splitter.setSizes([196, 916, 224])
+
+        self._style_modular_splitters()
+        self._restore_modular_layout()
+        self.analysis_splitter.splitterMoved.connect(lambda *_a: self._layout_save_timer.start())
+        self.left_v_splitter.splitterMoved.connect(lambda *_a: self._layout_save_timer.start())
+        self.right_v_splitter.splitterMoved.connect(lambda *_a: self._layout_save_timer.start())
 
         root.addWidget(self.analysis_splitter, 1)
         return page
+
+    def _style_modular_splitters(self):
+        pal = get_theme_manager().palette
+        h_qss = (
+            f"QSplitter {{ background: transparent; }}"
+            f"QSplitter::handle:horizontal {{"
+            f" background: {pal.border_subtle}; border-radius: 3px; margin: 28px 1px; }}"
+            f"QSplitter::handle:horizontal:hover {{ background: {pal.accent}; }}"
+        )
+        v_qss = (
+            f"QSplitter {{ background: transparent; }}"
+            f"QSplitter::handle:vertical {{"
+            f" background: {pal.border_subtle}; border-radius: 2px; margin: 1px 22px; }}"
+            f"QSplitter::handle:vertical:hover {{ background: {pal.accent}; }}"
+        )
+        if hasattr(self, "analysis_splitter"):
+            self.analysis_splitter.setStyleSheet(h_qss)
+        if hasattr(self, "left_v_splitter"):
+            self.left_v_splitter.setStyleSheet(v_qss)
+        if hasattr(self, "right_v_splitter"):
+            self.right_v_splitter.setStyleSheet(v_qss)
+
+    def _apply_delta_bar_theme(self):
+        if not hasattr(self, "_lbl_dt_cap"):
+            return
+        pal = get_theme_manager().palette
+        cap_qss = (
+            f"color: {pal.text_secondary}; font-size: 10.5px; font-weight: 800; "
+            f"letter-spacing: 0.5px; background: transparent; border: none;"
+        )
+        self._lbl_dt_cap.setStyleSheet(cap_qss)
+        self._lbl_dm_cap.setStyleSheet(cap_qss)
+        cur_qss = f"color: {pal.text_secondary}; background: transparent; border: none;"
+        val_qss = f"color: {pal.text_primary}; background: transparent; border: none;"
+        self._lbl_cur_cap.setStyleSheet(cur_qss)
+        self._lbl_cur_dot.setStyleSheet(cur_qss)
+        self.lbl_live_time_val.setStyleSheet(val_qss)
+        self.lbl_live_dist_val.setStyleSheet(val_qss)
+
+    def _apply_delta_box_tone(self, box: QWidget, tone: str):
+        """Style a prominent Δ TEMPO / Δ METRI pill box (tone: 'fast' | 'slow' | 'neutral')."""
+        pal = get_theme_manager().palette
+        if tone == "fast":
+            c = parse_color(pal.success)
+            bg = f"rgba({c.red()}, {c.green()}, {c.blue()}, {0.16 if not pal.is_dark else 0.24})"
+            bd = pal.success
+        elif tone == "slow":
+            c = parse_color(pal.error)
+            bg = f"rgba({c.red()}, {c.green()}, {c.blue()}, {0.15 if not pal.is_dark else 0.23})"
+            bd = pal.error
+        else:
+            bg = "rgba(255, 255, 255, 0.52)" if not pal.is_dark else "rgba(255, 255, 255, 0.08)"
+            bd = pal.border_control
+        box.setStyleSheet(
+            f"QWidget {{ background-color: {bg}; border: 1.5px solid {bd}; border-radius: 12px; }}"
+        )
+
+    def _persist_modular_layout(self):
+        if not hasattr(self, "analysis_splitter"):
+            return
+        try:
+            hs = self.analysis_splitter.sizes()
+            lvs = self.left_v_splitter.sizes()
+            rvs = self.right_v_splitter.sizes()
+            if sum(hs) > 200:
+                get_theme_manager().set_telemetry_layout({
+                    "h_sizes": hs,
+                    "left_v_sizes": lvs,
+                    "right_v_sizes": rvs,
+                })
+        except Exception:
+            pass
+
+    def _restore_modular_layout(self):
+        saved = get_theme_manager().telemetry_layout
+        if not saved:
+            return
+        try:
+            hs = saved.get("h_sizes")
+            if isinstance(hs, list) and len(hs) == 3 and sum(hs) > 200 and hs[1] >= 340:
+                self.analysis_splitter.setSizes([int(x) for x in hs])
+            lvs = saved.get("left_v_sizes")
+            if isinstance(lvs, list) and len(lvs) == 2 and sum(lvs) > 120:
+                self.left_v_splitter.setSizes([int(x) for x in lvs])
+            rvs = saved.get("right_v_sizes")
+            if isinstance(rvs, list) and len(rvs) == 3 and sum(rvs) > 120:
+                self.right_v_splitter.setSizes([int(x) for x in rvs])
+        except Exception:
+            pass
 
     def _refresh_icons(self):
         pal = get_theme_manager().palette
@@ -2046,73 +2235,130 @@ class TabTelemetry(QWidget):
             self._updating_controls = False
         self._recompute_analysis()
 
+    def _on_toggle_left_panel(self, visible: bool):
+        self.left_ctrl_card.setVisible(bool(visible))
+        if visible and self.btn_toggle_side.isChecked():
+            self.btn_toggle_side.blockSignals(True)
+            self.btn_toggle_side.setChecked(False)
+            self.btn_toggle_side.setText("Espandi Grafici")
+            self.btn_toggle_side.blockSignals(False)
+
+    def _on_toggle_right_panel(self, visible: bool):
+        self.right_panel.setVisible(bool(visible))
+        if visible and self.btn_toggle_side.isChecked():
+            self.btn_toggle_side.blockSignals(True)
+            self.btn_toggle_side.setChecked(False)
+            self.btn_toggle_side.setText("Espandi Grafici")
+            self.btn_toggle_side.blockSignals(False)
+
     def _on_toggle_sectors_panel(self, visible: bool):
         self.summary_card.setVisible(bool(visible))
-        if visible and self.btn_toggle_side.isChecked():
-            self.btn_toggle_side.setChecked(False)
+        if visible:
+            if not self.btn_toggle_right.isChecked():
+                self.btn_toggle_right.setChecked(True)
+            if self.btn_toggle_side.isChecked():
+                self.btn_toggle_side.setChecked(False)
+            # Ensure summary_card receives visible height inside the vertical splitter
+            cur = self.right_v_splitter.sizes()
+            if len(cur) == 3 and cur[1] < 110:
+                tot = max(420, sum(cur))
+                self.right_v_splitter.setSizes([int(tot * 0.42), int(tot * 0.30), int(tot * 0.28)])
 
     def _on_toggle_side_panels(self, expanded: bool):
+        self.btn_toggle_left.blockSignals(True)
+        self.btn_toggle_right.blockSignals(True)
+        self.btn_toggle_left.setChecked(not expanded)
+        self.btn_toggle_right.setChecked(not expanded)
+        self.btn_toggle_left.blockSignals(False)
+        self.btn_toggle_right.blockSignals(False)
         self.left_ctrl_card.setVisible(not expanded)
         self.right_panel.setVisible(not expanded)
         if not expanded:
             self.summary_card.setVisible(self.btn_toggle_sectors.isChecked())
         self.btn_toggle_side.setText("Mostra Pannelli" if expanded else "Espandi Grafici")
 
+    def _set_label_if_changed(self, key: str, lbl: QLabel, text: str) -> None:
+        if self._last_live_texts.get(key) != text:
+            self._last_live_texts[key] = text
+            lbl.setText(text)
+
     def _update_live_readout_panel(self, snap: dict):
         """
-        Update the top-right high-legibility live dashboard:
-          - Prominent TEMPO (s + Δt) & METRI (m + Δm) hero cards (BOTH always computed!)
-          - Crisp real-time selected channel value rows with per-lap values & deltas.
+        Zero-thrash 60-120 fps update of:
+          - Framed Top Delta Bar (`Δ TEMPO` and `Δ METRI` pills, always visible in BOTH Distance & Time modes!)
+          - Right-side selected channel live cursor values.
         """
         if not snap or self._last_cmp is None:
             return
         pal = get_theme_manager().palette
         ref_ln = int(snap.get("ref_lap_number", 1))
         sec_lbl = str(snap.get("sector_label", "") or "")
-        self.lbl_live_sector.setText(f"[{sec_lbl}]" if sec_lbl else "")
-        self.lbl_live_sector.setStyleSheet(
-            f"color: {pal.accent}; background: {pal.accent_soft}; border-radius: 8px; padding: 2px 8px;"
-            if sec_lbl
-            else "background: transparent;"
-        )
+        if sec_lbl != self._last_sec_lbl:
+            self._last_sec_lbl = sec_lbl
+            self.lbl_live_sector.setText(f"[{sec_lbl}]" if sec_lbl else "")
+            self.lbl_live_sector.setStyleSheet(
+                f"color: {pal.accent}; background: {pal.accent_soft}; border-radius: 8px; padding: 2px 8px;"
+                if sec_lbl
+                else "background: transparent;"
+            )
 
         t_ref = float(snap.get("ref_time_s", 0.0))
         d_ref = snap.get("ref_dist_m")
-        self.lbl_live_time_val.setText(f"{t_ref:.2f} s")
-        self.lbl_live_dist_val.setText(f"{d_ref:.1f} m" if d_ref is not None else "— m")
+        self._set_label_if_changed("_t_ref", self.lbl_live_time_val, f"{t_ref:.2f} s")
+        self._set_label_if_changed("_d_ref", self.lbl_live_dist_val, f"{d_ref:.1f} m" if d_ref is not None else "— m")
 
         lap_deltas: dict = snap.get("lap_deltas", {})
         dt_bits: list[str] = []
         dm_bits: list[str] = []
+        first_dt: float | None = None
+        first_dm: float | None = None
         for ln, info in lap_deltas.items():
             if ln == ref_ln:
                 continue
             dt_v = info.get("delta_t_s")
             dm_v = info.get("delta_m")
             if dt_v is not None:
-                c_dt = pal.success if dt_v < -0.005 else (pal.error if dt_v > 0.005 else pal.text_secondary)
+                if first_dt is None:
+                    first_dt = float(dt_v)
+                c_dt = pal.success if dt_v < -0.005 else (pal.error if dt_v > 0.005 else pal.text_primary)
                 dt_bits.append(f'<span style="color:{c_dt}">G{ln}: {format_delta_time(dt_v)}</span>')
             if dm_v is not None:
-                c_dm = pal.success if dm_v > 0.15 else (pal.error if dm_v < -0.15 else pal.text_secondary)
+                if first_dm is None:
+                    first_dm = float(dm_v)
+                c_dm = pal.success if dm_v > 0.15 else (pal.error if dm_v < -0.15 else pal.text_primary)
                 dm_bits.append(f'<span style="color:{c_dm}">G{ln}: {dm_v:+.1f} m</span>')
 
+        dt_tone = "neutral"
+        if first_dt is not None:
+            dt_tone = "fast" if first_dt < -0.005 else ("slow" if first_dt > 0.005 else "neutral")
+        if dt_tone != self._last_dt_state:
+            self._last_dt_state = dt_tone
+            self._apply_delta_box_tone(self._dt_box, dt_tone)
+
+        dm_tone = "neutral"
+        if first_dm is not None:
+            dm_tone = "fast" if first_dm > 0.15 else ("slow" if first_dm < -0.15 else "neutral")
+        if dm_tone != self._last_dm_state:
+            self._last_dm_state = dm_tone
+            self._apply_delta_box_tone(self._dm_box, dm_tone)
+
         if dt_bits:
-            self.lbl_live_dt_deltas.setText(" &nbsp; ".join(dt_bits))
+            dt_html = " &nbsp; ".join(dt_bits)
         else:
-            self.lbl_live_dt_deltas.setText(
-                f'<span style="color:{pal.text_muted}; font-size:11px;">Seleziona 2° giro</span>'
-            )
+            dt_html = f'<span style="color:{pal.text_secondary}">0.000 s</span> <span style="color:{pal.text_muted}; font-size:10px;">(spunta 2° giro)</span>'
+        self._set_label_if_changed("_dt_html", self.lbl_live_dt_deltas, dt_html)
 
         if dm_bits:
-            self.lbl_live_dm_deltas.setText(" &nbsp; ".join(dm_bits))
+            dm_html = " &nbsp; ".join(dm_bits)
         else:
-            self.lbl_live_dm_deltas.setText(
-                f'<span style="color:{pal.text_muted}; font-size:11px;">Seleziona 2° giro</span>'
+            dm_html = (
+                f'<span style="color:{pal.text_secondary}">0.0 m</span> <span style="color:{pal.text_muted}; font-size:10px;">(spunta 2° giro)</span>'
                 if d_ref is not None
                 else f'<span style="color:{pal.text_muted}; font-size:11px;">GPS n/d</span>'
             )
+        self._set_label_if_changed("_dm_html", self.lbl_live_dm_deltas, dm_html)
 
-        # Zero-allocation widget cache for 60 fps slim live channel cursor updates
+        # Zero-allocation widget cache for 60-120 fps live channel cursor updates
         vis_order = [nm for nm in self._selected_channel_names() if nm in snap.get("channels", {})]
         ch_vals: dict = snap.get("channels", {})
         lap_nums = list(lap_deltas.keys())
@@ -2120,6 +2366,7 @@ class TabTelemetry(QWidget):
         if getattr(self, "_live_ch_cache_sig", None) != cache_sig:
             self._live_ch_cache_sig = cache_sig
             self._live_ch_widgets: dict[str, tuple[QLabel, QLabel]] = {}
+            self._last_live_texts.clear()
             while self._live_ch_lay.count() > 1:
                 it = self._live_ch_lay.takeAt(0)
                 w = it.widget()
@@ -2177,7 +2424,8 @@ class TabTelemetry(QWidget):
             ch_obj = self._effective_channels.get(ch_nm)
             dp = ch_obj.dec_pts if ch_obj else 1
             ref_v = per_lap.get(ref_ln)
-            lbl_v.setText(f"{ref_v:.{dp}f}" if ref_v is not None else "—")
+            v_txt = f"{ref_v:.{dp}f}" if ref_v is not None else "—"
+            self._set_label_if_changed(f"v:{ch_nm}", lbl_v, v_txt)
             if len(lap_nums) >= 2:
                 cmp_bits = []
                 for li, ln in enumerate(lap_nums):
@@ -2187,8 +2435,11 @@ class TabTelemetry(QWidget):
                     lcol = self.charts_panel.lap_color(ln, li)
                     d_str = f" ({lv - ref_v:+.{dp}f})" if ref_v is not None else ""
                     cmp_bits.append(f'<span style="color:{lcol}">G{ln}:{lv:.{dp}f}{d_str}</span>')
-                lbl_sub.setText("<br>".join(cmp_bits))
-                lbl_sub.setVisible(bool(cmp_bits))
+                sub_html = "<br>".join(cmp_bits)
+                self._set_label_if_changed(f"s:{ch_nm}", lbl_sub, sub_html)
+                want_vis = bool(cmp_bits)
+                if lbl_sub.isVisible() != want_vis:
+                    lbl_sub.setVisible(want_vis)
 
     def _rename_selected_lap(self):
         if self._active_session is None:

@@ -865,6 +865,7 @@ class ThemeManager(QObject):
         self._os_trans_override: bool | None = None
         self._os_hc_override: bool | None = None
         self._sampled_desktop_lum: float | None = None
+        self._telemetry_layout: dict = {}
         self._load_prefs()
 
     def _load_prefs(self):
@@ -887,32 +888,44 @@ class ThemeManager(QObject):
                 if data.get("ui_mode") in ("easy", "pro"):
                     self._ui_mode = data["ui_mode"]
                 self._welcome_shown = bool(data.get("welcome_shown", False))
+                tl = data.get("telemetry_layout")
+                if isinstance(tl, dict):
+                    self._telemetry_layout = dict(tl)
             except Exception:
                 pass
 
     def _save_prefs(self):
         try:
+            payload = {
+                "theme_mode": self._mode,
+                "color_theme": self._color_theme,
+                "reduce_motion": self._reduce_motion,
+                "transparency": self._transparency,
+                "blur_amount": self._blur_amount,
+                "desktop_blur": self._blur_amount,
+                "glass_tint": self._glass_tint,
+                "fx_intensity": self._fx_intensity,
+                "quality": self._quality,
+                "ui_mode": self._ui_mode,
+                "welcome_shown": self._welcome_shown,
+            }
+            if self._telemetry_layout:
+                payload["telemetry_layout"] = self._telemetry_layout
             _ui_prefs_path().write_text(
-                json.dumps(
-                    {
-                        "theme_mode": self._mode,
-                        "color_theme": self._color_theme,
-                        "reduce_motion": self._reduce_motion,
-                        "transparency": self._transparency,
-                        "blur_amount": self._blur_amount,
-                        "desktop_blur": self._blur_amount,
-                        "glass_tint": self._glass_tint,
-                        "fx_intensity": self._fx_intensity,
-                        "quality": self._quality,
-                        "ui_mode": self._ui_mode,
-                        "welcome_shown": self._welcome_shown,
-                    },
-                    indent=2,
-                ),
+                json.dumps(payload, indent=2),
                 encoding="utf-8",
             )
         except Exception:
             pass
+
+    @property
+    def telemetry_layout(self) -> dict:
+        return dict(self._telemetry_layout)
+
+    def set_telemetry_layout(self, layout: dict):
+        if isinstance(layout, dict):
+            self._telemetry_layout = dict(layout)
+            self._save_prefs()
 
     @property
     def mode(self) -> Literal["auto", "dark", "light"]:

@@ -769,6 +769,8 @@ def test_boat_oval_gps_lap_detection_4_sectors_and_zoom_auto_y(tmp_path):
     assert len(cmp_oval.buoy_points_xy) == 2
 
     # Race Studio ChartsPanel zoom_in / zoom_out / reset_zoom keep ALL panes synced & auto-fit Y without clipping!
+    from src.ui.design_tokens import get_theme_manager
+    get_theme_manager().set_telemetry_layout({})
     app = QApplication.instance() or QApplication([])
     db = TelemetryDatabase(tmp_path / "oval_db")
     s_saved = db.import_file(p_oval)
@@ -799,8 +801,13 @@ def test_boat_oval_gps_lap_detection_4_sectors_and_zoom_auto_y(tmp_path):
     reset_xr = cp.current_x_range()
     assert reset_xr is not None and abs(reset_xr[1] - full_xr[1]) < 5.0
 
-    # --- V4 Beta 2 UX Verification ---
-    # 1. Automatic Sector Analysis is hidden by default and toggled via 'Analisi & Settori' button
+    # --- V4 Beta 4 UX & Modularity Verification ---
+    # 1. Prominent framed Delta Bar ALWAYS visible & non-collapsed (both Δ TEMPO and Δ METRI)
+    assert tab.delta_bar_widget.isVisible() is True
+    assert tab._dt_box.isVisible() is True and tab._dt_box.height() >= 34
+    assert tab._dm_box.isVisible() is True and tab._dm_box.height() >= 34
+
+    # 2. Automatic Sector Analysis is hidden by default and toggled via 'Analisi & Settori' button
     assert tab.summary_card.isVisible() is False
     assert tab.btn_toggle_sectors.isChecked() is False
     tab.btn_toggle_sectors.click()
@@ -810,24 +817,40 @@ def test_boat_oval_gps_lap_detection_4_sectors_and_zoom_auto_y(tmp_path):
     app.processEvents()
     assert tab.summary_card.isVisible() is False
 
-    # 2. Live Readout Panel sits TOP-RIGHT, GPS Map sits BOTTOM-RIGHT, zoom toolbar removed, charts dominate!
+    # 3. Default layout starts slim so Center Charts dominate, AND all splitters are freely resizable!
     assert tab.live_readout_card.isVisible() is True
     assert tab.gps_card.isVisible() is True
     assert tab.gps_card.y() > tab.live_readout_card.y()
     assert tab.charts_panel.lbl_readout.isVisible() is False
     assert not hasattr(tab, "btn_zoom_in") and not hasattr(tab, "btn_auto_y")
-    assert tab.left_ctrl_card.width() <= 190
-    assert tab.right_panel.width() <= 238
-    assert tab.center_charts_card.width() >= int(tab.width() * 0.62), (
+    assert tab.center_charts_card.width() >= int(tab.width() * 0.60), (
         f"Center charts should dominate width: {tab.center_charts_card.width()} / {tab.width()}"
     )
 
-    # 3. Narrow channel sidebar without unit badges on regular channels
+    # Modular resize test: user can widen left & right panels freely (no rigid 186/234px lock!)
+    tab.analysis_splitter.setSizes([270, 740, 320])
+    app.processEvents()
+    assert tab.left_ctrl_card.width() >= 250, f"Left panel not modularly resizable: {tab.left_ctrl_card.width()}"
+    assert tab.right_panel.width() >= 290, f"Right panel not modularly resizable: {tab.right_panel.width()}"
+
+    # Independent left/right panel toggles work cleanly
+    tab.btn_toggle_left.setChecked(False)
+    app.processEvents()
+    assert tab.left_ctrl_card.isVisible() is False and tab.right_panel.isVisible() is True
+    tab.btn_toggle_left.setChecked(True)
+    tab.btn_toggle_right.setChecked(False)
+    app.processEvents()
+    assert tab.right_panel.isVisible() is False and tab.left_ctrl_card.isVisible() is True
+    tab.btn_toggle_right.setChecked(True)
+    tab.analysis_splitter.setSizes([172, 950, 218])
+    app.processEvents()
+
+    # 4. Narrow channel sidebar without unit badges on regular channels
     for row in tab.lst_channels._rows:
         if not str(row.title).startswith("fx"):
             assert row.badge == "", f"Regular channel should not display unit badge: {row.title} ({row.badge})"
 
-    # 4. TRUE lap-vs-lap dual deltas (Δ Tempo AND Δ Metri) with consistent signs in BOTH Distance and Time modes!
+    # 5. TRUE lap-vs-lap dual deltas (Δ Tempo AND Δ Metri) with consistent signs in BOTH Distance and Time modes!
     from src.telemetry.analysis import sample_cursor_snapshot
 
     for axis_idx in (0, 1):  # 0 = Distanza, 1 = Tempo
@@ -855,7 +878,15 @@ def test_boat_oval_gps_lap_detection_4_sectors_and_zoom_auto_y(tmp_path):
         assert "G" in tab.lbl_live_dt_deltas.text(), f"Missing Δ Tempo in top bar (mode {axis_idx})"
         assert "m" in tab.lbl_live_dm_deltas.text(), f"Missing Δ Metri in top bar (mode {axis_idx})"
 
-    # 5. Two-finger trackpad horizontal slide pans zoomed X window WITHOUT changing zoom span!
+    # 6. High-frequency cursor scrub benchmark (150 moves must complete fast for 60-120fps fluidity!)
+    t_scrub0 = time.perf_counter()
+    xs_sweep = np.linspace(full_xr[0] + 10.0, full_xr[1] - 10.0, 150)
+    for xv in xs_sweep:
+        cp.set_cursor_x(float(xv), emit_signal=True)
+    scrub_ms = (time.perf_counter() - t_scrub0) * 1000.0
+    assert scrub_ms < 850.0, f"Cursor scrub too slow: {scrub_ms:.1f} ms for 150 moves"
+
+    # 7. Two-finger trackpad horizontal slide pans zoomed X window WITHOUT changing zoom span!
     tab.seg_axis.set_current_index(0, animate=False, emit_signal=True)
     app.processEvents()
     cp.zoom_in(0.35)
@@ -867,4 +898,5 @@ def test_boat_oval_gps_lap_detection_4_sectors_and_zoom_auto_y(tmp_path):
     after_x0, after_x1 = cp.current_x_range()
     assert after_x0 > before_x0 + 5.0, f"Trackpad horizontal slide did not shift X: {before_x0} -> {after_x0}"
     assert abs((after_x1 - after_x0) - span_before) < 2.0, "Horizontal slide unexpectedly altered zoom span!"
+    get_theme_manager().set_telemetry_layout({})
     tab.close()

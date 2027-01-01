@@ -261,7 +261,7 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
 
         self._glass_sync_timer = QTimer(self)
         self._glass_sync_timer.setSingleShot(True)
-        self._glass_sync_timer.setInterval(24)
+        self._glass_sync_timer.setInterval(75)
         self._glass_sync_timer.timeout.connect(self._apply_glass_settings_debounced)
 
         self._build_ui()
@@ -283,6 +283,7 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
     def _build_ui(self):
         # Soft pastel blurred mesh central backdrop
         central = GlassBackdropWidget()
+        self.backdrop = central
         self.setCentralWidget(central)
         root = QVBoxLayout(central)
         root.setContentsMargins(14, 10, 14, 4)
@@ -291,7 +292,7 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
         # =====================================================================
         # TOP FROSTED GLASS HEADER BAR (Exact smart-home top bar structure!)
         # =====================================================================
-        hdr = FrostedGlassCard(radius=24, elevated=True)
+        hdr = FrostedGlassCard(radius=24, elevated=True, enable_tilt=False)
         hl = QHBoxLayout(hdr)
         hl.setContentsMargins(10, 7, 10, 7)
         hl.setSpacing(5)

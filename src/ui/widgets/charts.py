@@ -13,6 +13,7 @@ Features:
 from __future__ import annotations
 
 import math
+import time
 import numpy as np
 import pyqtgraph as pg
 
@@ -27,6 +28,7 @@ from src.ui.design_tokens import (
     DUR_CHART_DRAW_MS,
     DUR_MORPH_MS,
 )
+from src.ui.glass_engine import find_backdrop
 
 pg.setConfigOptions(antialias=True, useOpenGL=False)
 
@@ -57,7 +59,9 @@ def _style_plot_widget(pw: pg.PlotWidget, title: str, xlabel: str = "", ylabel: 
     pw.setAutoFillBackground(False)
     pw.setBackground(None)
     pw.setStyleSheet("background: transparent; border: none;")
-    pw.setViewportUpdateMode(QGraphicsView.BoundingRectViewportUpdate)
+    pw.setViewportUpdateMode(QGraphicsView.SmartViewportUpdate)
+    pw.setOptimizationFlag(QGraphicsView.DontSavePainterState, True)
+    pw.setOptimizationFlag(QGraphicsView.DontAdjustForAntialiasing, True)
     vp = pw.viewport()
     if vp is not None:
         vp.setAttribute(Qt.WA_TranslucentBackground, True)
@@ -106,9 +110,16 @@ def _attach_crosshair(pw: pg.PlotWidget, x_unit: str, y_unit: str, curves_ref: l
     tip.setVisible(False)
     pw.addItem(tip, ignoreBounds=True)
 
-    state = {"target_x": None, "curr_x": None}
+    state = {"target_x": None, "curr_x": None, "last_ts": 0.0}
 
     def _on_move(pos):
+        now = time.monotonic()
+        if (now - state["last_ts"]) < 0.016:
+            return
+        state["last_ts"] = now
+        bd = find_backdrop(pw)
+        if bd is not None and hasattr(bd, "mark_interaction"):
+            bd.mark_interaction()
         vb = pw.getPlotItem().vb
         if pw.sceneBoundingRect().contains(pos):
             mp = vb.mapSceneToView(pos)

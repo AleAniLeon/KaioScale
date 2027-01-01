@@ -722,22 +722,22 @@ class AnimatedTabHost(QWidget):
         old_idx = self._stack.currentIndex()
         if old_idx == next_idx:
             return
-        dur = get_theme_manager().duration(DUR_VIEW_MS)
-        if dur <= 0 or not self._stack.isVisible() or self._stack.width() < 50:
+        dur = min(155, get_theme_manager().duration(DUR_VIEW_MS))
+        new_w = self._stack.widget(next_idx)
+        old_w = self._stack.currentWidget()
+        # Instant zero-overhead switch for heavy interactive chart/OpenGL pages (eliminates grab()+opacity stutter!)
+        heavy_names = {"_OpenGLPropCanvas", "PlotWidget", "_RaceStudioPlotWidget"}
+        has_heavy = (
+            (new_w is not None and any(c.__class__.__name__ in heavy_names for c in new_w.findChildren(QWidget)))
+            or (old_w is not None and any(c.__class__.__name__ in heavy_names for c in old_w.findChildren(QWidget)))
+        )
+        if dur <= 0 or has_heavy or not self._stack.isVisible() or self._stack.width() < 50:
+            self._cleanup_overlay()
             self._stack.setCurrentIndex(next_idx)
             self.currentChanged.emit(next_idx)
             return
 
-        old_pm = self._stack.currentWidget().grab()
-        # Subtle blur-out effect on outgoing frame via fast smooth downscale->upscale (<1.5ms!)
-        if get_theme_manager().effective_quality != "low" and old_pm.width() > 64:
-            tiny = old_pm.scaled(
-                max(32, old_pm.width() // 6),
-                max(32, old_pm.height() // 6),
-                Qt.IgnoreAspectRatio,
-                Qt.SmoothTransformation,
-            )
-            old_pm = tiny.scaled(old_pm.size(), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        old_pm = old_w.grab()
         self._cleanup_overlay()
         self._stack.setCurrentIndex(next_idx)
         direction = 1 if next_idx > old_idx else -1
@@ -749,12 +749,10 @@ class AnimatedTabHost(QWidget):
         ov.raise_()
         self._overlay = ov
 
+        # Fade ONLY the static outgoing pixmap overlay (NEVER attach QGraphicsOpacityEffect to live new_w!)
         op_old = QGraphicsOpacityEffect(ov)
         op_old.setOpacity(1.0)
         ov.setGraphicsEffect(op_old)
-
-        new_w = self._stack.currentWidget()
-        has_gl_child = any(c.__class__.__name__ == "_OpenGLPropCanvas" for c in new_w.findChildren(QWidget))
 
         a_old_op = QPropertyAnimation(op_old, b"opacity")
         a_old_op.setDuration(dur)
@@ -765,30 +763,13 @@ class AnimatedTabHost(QWidget):
         a_old_pos = QPropertyAnimation(ov, b"pos")
         a_old_pos.setDuration(dur)
         a_old_pos.setStartValue(QPoint(0, 0))
-        a_old_pos.setEndValue(QPoint(-24 * direction, 0))
+        a_old_pos.setEndValue(QPoint(-18 * direction, 0))
         a_old_pos.setEasingCurve(QEasingCurve.OutCubic)
 
         grp = QParallelAnimationGroup(self)
         grp.addAnimation(a_old_op)
         grp.addAnimation(a_old_pos)
-
-        if not has_gl_child:
-            op_new = QGraphicsOpacityEffect(new_w)
-            op_new.setOpacity(0.0)
-            new_w.setGraphicsEffect(op_new)
-            a_new_op = QPropertyAnimation(op_new, b"opacity")
-            a_new_op.setDuration(dur)
-            a_new_op.setStartValue(0.0)
-            a_new_op.setEndValue(1.0)
-            a_new_op.setEasingCurve(QEasingCurve.OutCubic)
-            grp.addAnimation(a_new_op)
-
-        def _done():
-            self._cleanup_overlay()
-            if not has_gl_child:
-                new_w.setGraphicsEffect(None)
-
-        grp.finished.connect(_done)
+        grp.finished.connect(self._cleanup_overlay)
         self._trans_grp = grp
         grp.start()
         self.currentChanged.emit(next_idx)
