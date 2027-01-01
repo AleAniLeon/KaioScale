@@ -7,6 +7,7 @@ from __future__ import annotations
 import ctypes
 import ctypes.wintypes as wt
 import os
+import sys
 import numpy as np
 
 from PySide6.QtCore import Qt, QPoint, QPointF, QRectF, QTimer
@@ -21,7 +22,11 @@ from src.ui.design_tokens import (
     hairline_width,
     parse_color,
 )
-from src.ui.mica import apply_window_backdrop, set_window_exclude_from_capture
+from src.ui.mica import (
+    apply_window_backdrop,
+    set_macos_fullscreen_presentation,
+    set_window_exclude_from_capture,
+)
 
 
 # Win32 Constants (Microsoft Win32 / DWM docs)
@@ -64,7 +69,11 @@ class _CaptionControlBtn(QPushButton):
         self.setFocusPolicy(Qt.NoFocus)
         tips = {
             "min": "Riduci a icona",
-            "max": "Ingrandisci / Ripristina (Snap Layouts Windows 11)",
+            "max": (
+                "Schermo intero / Esci da schermo intero (⌃⌘F)"
+                if sys.platform == "darwin"
+                else "Ingrandisci / Ripristina (Snap Layouts Windows 11)"
+            ),
             "close": "Chiudi KaioScale",
         }
         self.setToolTip(tips.get(role, ""))
@@ -101,7 +110,7 @@ class _CaptionControlBtn(QPushButton):
             p.drawLine(QRectF(cx - 5.0, cy, 10.0, 0.0).topLeft(), QRectF(cx - 5.0, cy, 10.0, 0.0).topRight())
         elif self._role == "max":
             win = self.window()
-            is_max = bool(win and win.isMaximized())
+            is_max = bool(win and (win.isMaximized() or win.isFullScreen()))
             if is_max:
                 p.drawRoundedRect(QRectF(cx - 4.5, cy - 2.5, 7.0, 7.0), 1.4, 1.4)
                 p.drawLine(QPoint(int(cx - 2), int(cy - 4)), QPoint(int(cx + 4), int(cy - 4)))
@@ -112,6 +121,37 @@ class _CaptionControlBtn(QPushButton):
             p.drawLine(QRectF(cx - 4.2, cy - 4.2, 8.4, 8.4).topLeft(), QRectF(cx - 4.2, cy - 4.2, 8.4, 8.4).bottomRight())
             p.drawLine(QRectF(cx - 4.2, cy - 4.2, 8.4, 8.4).topRight(), QRectF(cx - 4.2, cy - 4.2, 8.4, 8.4).bottomLeft())
         p.end()
+
+
+def toggle_window_fullscreen_or_maximize(window) -> None:
+    """
+    Toggle true Full Screen (auto-hiding Dock & Menu Bar) on macOS,
+    and native Maximize / Restore on Windows & Linux.
+    """
+    if sys.platform == "darwin":
+        if window.isFullScreen() or window.isMaximized():
+            set_macos_fullscreen_presentation(window, False)
+            window.showNormal()
+            saved = getattr(window, "_pre_fullscreen_geometry", None)
+            if saved is not None:
+                window.setGeometry(saved)
+        else:
+            try:
+                window._pre_fullscreen_geometry = window.geometry()
+            except Exception:
+                pass
+            window.showFullScreen()
+            scr = window.screen()
+            if scr is not None:
+                window.setGeometry(scr.geometry())
+            set_macos_fullscreen_presentation(window, True)
+        apply_window_backdrop(window, is_dark=get_theme_manager().palette.is_dark, transient=False)
+        return
+
+    if window.isMaximized():
+        window.showNormal()
+    else:
+        window.showMaximized()
 
 
 def build_window_caption_buttons(window) -> tuple[QWidget, QPushButton, QPushButton, QPushButton]:
@@ -127,7 +167,7 @@ def build_window_caption_buttons(window) -> tuple[QWidget, QPushButton, QPushBut
     btn_close = _CaptionControlBtn("close", box)
 
     btn_min.clicked.connect(window.showMinimized)
-    btn_max.clicked.connect(lambda: window.showNormal() if window.isMaximized() else window.showMaximized())
+    btn_max.clicked.connect(lambda: toggle_window_fullscreen_or_maximize(window))
     btn_close.clicked.connect(window.close)
 
     lay.addWidget(btn_min)
@@ -350,6 +390,48 @@ class FramelessGlassWindowMixin:
         self._desktop_lum_timer = QTimer(self)
         self._desktop_lum_timer.setInterval(850)
         self._desktop_lum_timer.timeout.connect(self._poll_desktop_luminance)
+        self.setMouseTracking(True)
+
+    def _edge_at_pos(self, pt: QPoint) -> Qt.Edges:
+        edges = Qt.Edges()
+        if self.isMaximized() or self.isFullScreen():
+            return edges
+        b = WIN_RESIZE_BORDER_PX
+        w, h = self.width(), self.height()
+        if pt.x() < b:
+            edges |= Qt.LeftEdge
+        elif pt.x() >= w - b:
+            edges |= Qt.RightEdge
+        if pt.y() < b:
+            edges |= Qt.TopEdge
+        elif pt.y() >= h - b:
+            edges |= Qt.BottomEdge
+        return edges
+
+    def mousePressEvent(self, event):
+        if os.name != "nt" and event.button() == Qt.LeftButton:
+            edges = self._edge_at_pos(event.position().toPoint())
+            if edges:
+                wh = self.windowHandle()
+                if wh is not None and wh.startSystemResize(edges):
+                    event.accept()
+                    return
+        super().mousePressEvent(event)  # type: ignore[misc]
+
+    def mouseMoveEvent(self, event):
+        if os.name != "nt" and not event.buttons():
+            edges = self._edge_at_pos(event.position().toPoint())
+            if edges in (Qt.TopEdge | Qt.LeftEdge, Qt.BottomEdge | Qt.RightEdge):
+                self.setCursor(Qt.SizeFDiagCursor)
+            elif edges in (Qt.TopEdge | Qt.RightEdge, Qt.BottomEdge | Qt.LeftEdge):
+                self.setCursor(Qt.SizeBDiagCursor)
+            elif edges in (Qt.LeftEdge, Qt.RightEdge):
+                self.setCursor(Qt.SizeHorCursor)
+            elif edges in (Qt.TopEdge, Qt.BottomEdge):
+                self.setCursor(Qt.SizeVerCursor)
+            else:
+                self.unsetCursor()
+        super().mouseMoveEvent(event)  # type: ignore[misc]
 
     def _bind_header_drag_bar(self, header_widget: QWidget):
         """Enable native OS window dragging & double-click maximize on empty areas of `header_widget`."""
@@ -412,10 +494,7 @@ class FramelessGlassWindowMixin:
             if et == QEvent.MouseButtonDblClick and event.button() == Qt.LeftButton:
                 child = obj.childAt(event.position().toPoint())
                 if not isinstance(child, QPushButton):
-                    if self.isMaximized():
-                        self.showNormal()
-                    else:
-                        self.showMaximized()
+                    toggle_window_fullscreen_or_maximize(self)
                     return True
             elif et == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
                 child = obj.childAt(event.position().toPoint())

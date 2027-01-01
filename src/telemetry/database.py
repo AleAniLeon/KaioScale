@@ -22,12 +22,13 @@ import uuid
 import numpy as np
 
 from src.core.config import get_telemetry_dir
+from .math_channels import MathChannelDef
 from .models import TelemetryChannel, TelemetryLap, TelemetrySession, classify_channel
 from .parsers import parse_telemetry_file, serialize_session_to_kstel
 
 log = logging.getLogger("KaioScale")
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def _safe_filename(name: str, max_len: int = 80) -> str:
@@ -127,6 +128,17 @@ class TelemetryDatabase:
                     max_val REAL,
                     mean_val REAL,
                     UNIQUE(session_id, name)
+                );
+                CREATE TABLE IF NOT EXISTS math_channels (
+                    channel_id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL UNIQUE,
+                    expression TEXT NOT NULL,
+                    unit TEXT NOT NULL DEFAULT '',
+                    color TEXT NOT NULL DEFAULT '#8B5CF6',
+                    dec_pts INTEGER NOT NULL DEFAULT 2,
+                    description TEXT NOT NULL DEFAULT '',
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_sessions_folder ON sessions(folder);
                 CREATE INDEX IF NOT EXISTS idx_sessions_track ON sessions(track);
@@ -452,6 +464,114 @@ class TelemetryDatabase:
                 "UPDATE laps SET label = ? WHERE session_id = ? AND lap_number = ?",
                 (clean, session_id, int(lap_number)),
             )
+
+    def replace_session_laps(self, session_id: str, laps: list[TelemetryLap]) -> None:
+        """Persist updated/re-detected laps (e.g. GPS oval lap detection) for an existing session."""
+        if not laps:
+            return
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        full_laps = [lp for lp in laps if lp.lap_type == "full" and lp.is_valid and lp.duration_s > 1.0]
+        cands = full_laps or [lp for lp in laps if lp.is_valid and lp.duration_s > 0.5]
+        best_s = float(min(cands, key=lambda x: x.duration_s).duration_s) if cands else None
+        with self._tx() as conn:
+            conn.execute("DELETE FROM laps WHERE session_id = ?", (session_id,))
+            for lp in laps:
+                conn.execute(
+                    """
+                    INSERT INTO laps (
+                        session_id, lap_number, label, start_s, end_s, duration_s,
+                        lap_type, is_valid, max_speed_kmh, avg_speed_kmh, max_rpm, sectors_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        session_id,
+                        int(lp.lap_number),
+                        lp.label,
+                        float(lp.start_s),
+                        float(lp.end_s),
+                        float(lp.duration_s),
+                        lp.lap_type,
+                        1 if lp.is_valid else 0,
+                        lp.max_speed_kmh,
+                        lp.avg_speed_kmh,
+                        lp.max_rpm,
+                        json.dumps(lp.sector_times_s),
+                    ),
+                )
+            conn.execute(
+                "UPDATE sessions SET lap_count = ?, best_lap_s = ?, updated_at = ? WHERE session_id = ?",
+                (len(laps), best_s, now, session_id),
+            )
+
+    def imported_original_filenames(self) -> set[str]:
+        """Return lowercase filenames already present in the archive (used to badge MyChron sessions)."""
+        with self._tx() as conn:
+            rows = conn.execute("SELECT original_filename FROM sessions WHERE original_filename != ''").fetchall()
+        return {str(r[0]).strip().lower() for r in rows if r[0]}
+
+    # ------------------------------------------------------------------
+    # Persistent Race Studio Math Channels ("Aggiungi Funzione")
+    # ------------------------------------------------------------------
+    def list_math_channels(self) -> list[MathChannelDef]:
+        with self._tx() as conn:
+            rows = conn.execute(
+                "SELECT channel_id, name, expression, unit, color, dec_pts, description, enabled "
+                "FROM math_channels ORDER BY created_at ASC, name ASC"
+            ).fetchall()
+        return [
+            MathChannelDef(
+                channel_id=str(r["channel_id"]),
+                name=str(r["name"]),
+                expression=str(r["expression"]),
+                unit=str(r["unit"]),
+                color=str(r["color"]),
+                dec_pts=int(r["dec_pts"]),
+                description=str(r["description"]),
+                enabled=bool(r["enabled"]),
+            )
+            for r in rows
+        ]
+
+    def save_math_channel(self, mdef: MathChannelDef) -> MathChannelDef:
+        if not mdef.name.strip():
+            raise ValueError("Il nome della funzione non può essere vuoto.")
+        if not mdef.expression.strip():
+            raise ValueError("La formula della funzione non può essere vuota.")
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        cid = mdef.channel_id or uuid.uuid4().hex[:12]
+        mdef.channel_id = cid
+        with self._tx() as conn:
+            conn.execute(
+                """
+                INSERT INTO math_channels (
+                    channel_id, name, expression, unit, color, dec_pts, description, enabled, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(channel_id) DO UPDATE SET
+                    name = excluded.name,
+                    expression = excluded.expression,
+                    unit = excluded.unit,
+                    color = excluded.color,
+                    dec_pts = excluded.dec_pts,
+                    description = excluded.description,
+                    enabled = excluded.enabled
+                """,
+                (
+                    cid,
+                    mdef.name.strip(),
+                    mdef.expression.strip(),
+                    mdef.unit.strip(),
+                    mdef.color.strip() or "#8B5CF6",
+                    int(mdef.dec_pts),
+                    mdef.description.strip(),
+                    1 if mdef.enabled else 0,
+                    now,
+                ),
+            )
+        return mdef
+
+    def delete_math_channel(self, channel_id: str) -> None:
+        with self._tx() as conn:
+            conn.execute("DELETE FROM math_channels WHERE channel_id = ?", (str(channel_id),))
 
     def duplicate_session(self, session_id: str) -> TelemetrySession:
         sess = self.load_session(session_id)

@@ -334,7 +334,13 @@ class TabPropeller(QWidget):
         nm = _html.escape(str(prop_data.get("name", "-")), quote=True)
         ext = _html.escape(str(prop_data.get("ext", "")).upper(), quote=True)
         rot = _html.escape(str(m.get("rotation", "LH")), quote=True)
-        cfd_txt = "CFD Reale in Cache" if has_known_cfd else "Nuova Geometria (Stima / Esegui CFD)"
+        is_ref_profile = bool(prop_data.get("is_builtin_reference"))
+        if is_ref_profile and has_known_cfd:
+            cfd_txt = "Profilo Riferimento • CFD Reale in Cache"
+        elif has_known_cfd:
+            cfd_txt = "CFD Reale in Cache"
+        else:
+            cfd_txt = "Nuova Geometria (Stima / Esegui CFD)"
         col = pal.success if has_known_cfd else pal.indigo
         self.lbl_loaded.setText(
             f"<b style='color:{pal.text_primary}; font-size:14px;'>{nm}</b> "

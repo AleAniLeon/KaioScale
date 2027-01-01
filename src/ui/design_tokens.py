@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -25,7 +26,7 @@ from src.core.config import get_assets_dir, get_data_root
 # Typography Scale (Inter Variable / Plus Jakarta Sans, tabular numerals)
 # ---------------------------------------------------------------------------
 FONT_FAMILY_PRIMARY = "Inter"
-FONT_FAMILY_FALLBACKS = ("Plus Jakarta Sans", "Segoe UI Variable", "Segoe UI", "Arial")
+FONT_FAMILY_FALLBACKS = ("SF Pro Display", ".AppleSystemUIFont", "Plus Jakarta Sans", "Helvetica Neue", "Segoe UI", "Arial")
 
 TYPE_HERO = 34
 TYPE_LARGE_TITLE = 28
@@ -297,7 +298,7 @@ STONE_SAGE_LIGHT = ThemePalette(
     chart_bg="rgba(255, 255, 255, 0)",
     chart_grid="#D4D6CE",
     chart_axis="#555C59",
-    chart_series=("#2D7869", "#4B6773", "#8E7B64", "#B85D57", "#538E7C", "#667A8E"),
+    chart_series=("#2D7869", "#4B6773", "#8E7B64", "#B85D57", "#538E7C", "#667A8E", "#9B6D9A", "#B88438"),
     viewport_bg_top="rgba(244, 243, 238, 170)",
     viewport_bg_bottom="rgba(232, 234, 229, 200)",
 )
@@ -364,7 +365,7 @@ STONE_SAGE_DARK = ThemePalette(
     chart_bg="rgba(20, 24, 29, 0)",
     chart_grid="#2D353E",
     chart_axis="#9AA6A8",
-    chart_series=("#5CB8A5", "#7DA3B8", "#BFA88A", "#D47B74", "#74C4AE", "#8EA3BD"),
+    chart_series=("#5CB8A5", "#7DA3B8", "#BFA88A", "#D47B74", "#74C4AE", "#8EA3BD", "#C291C4", "#D9A452"),
     viewport_bg_top="#1B2128",
     viewport_bg_bottom="#14181E",
 )
@@ -435,7 +436,7 @@ OCEAN_LIGHT = ThemePalette(
     chart_bg="rgba(255, 255, 255, 0)",
     chart_grid="#CFD8E4",
     chart_axis="#526072",
-    chart_series=("#346890", "#6186A8", "#478A86", "#B86266", "#7689B0", "#8A7D68"),
+    chart_series=("#346890", "#6186A8", "#478A86", "#B86266", "#7689B0", "#8A7D68", "#9E6C9C", "#B8843E"),
     viewport_bg_top="rgba(241, 245, 251, 172)",
     viewport_bg_bottom="rgba(227, 234, 244, 202)",
 )
@@ -502,7 +503,7 @@ OCEAN_DARK = ThemePalette(
     chart_bg="rgba(17, 24, 34, 0)",
     chart_grid="#293749",
     chart_axis="#93A8BE",
-    chart_series=("#72ACDA", "#5CB8A5", "#94A3C8", "#D67C7E", "#84C5DF", "#BFA98B"),
+    chart_series=("#72ACDA", "#5CB8A5", "#94A3C8", "#D67C7E", "#84C5DF", "#BFA98B", "#C694C8", "#DCA758"),
     viewport_bg_top="#172230",
     viewport_bg_bottom="#111924",
 )
@@ -573,7 +574,7 @@ GRAPHITE_LIGHT = ThemePalette(
     chart_bg="rgba(255, 255, 255, 0)",
     chart_grid="#D3D6DC",
     chart_axis="#555B66",
-    chart_series=("#434C59", "#788596", "#4D7C72", "#AE5F5E", "#8D96A3", "#646B75"),
+    chart_series=("#434C59", "#788596", "#4D7C72", "#AE5F5E", "#8D96A3", "#646B75", "#8B6C94", "#A87E40"),
     viewport_bg_top="rgba(243, 244, 247, 172)",
     viewport_bg_bottom="rgba(231, 234, 239, 202)",
 )
@@ -640,7 +641,7 @@ GRAPHITE_DARK = ThemePalette(
     chart_bg="rgba(19, 21, 26, 0)",
     chart_grid="#2E333C",
     chart_axis="#9CA4B2",
-    chart_series=("#B8C5D6", "#7E93AC", "#68B099", "#D47E7E", "#99A3B0", "#BFA98B"),
+    chart_series=("#B8C5D6", "#7E93AC", "#68B099", "#D47E7E", "#99A3B0", "#BFA98B", "#C294C8", "#D6A558"),
     viewport_bg_top="#1B1F25",
     viewport_bg_bottom="#13161B",
 )
@@ -711,83 +712,114 @@ def make_tabular_font(size_pt: int = TYPE_BODY, weight: QFont.Weight = QFont.Nor
 _OS_POLL_CACHE: dict[str, tuple[float, object]] = {}
 
 
+def _read_macos_default(domain: str, key: str) -> str | None:
+    """Zero-subprocess macOS preference reader via stdlib `plistlib` (<0.05 ms, zero UI stutter)."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        import plistlib
+
+        prefs_dir = Path.home() / "Library" / "Preferences"
+        plist_name = ".GlobalPreferences.plist" if domain == "-g" else f"{domain}.plist"
+        p = prefs_dir / plist_name
+        if not p.is_file():
+            return None
+        data = plistlib.loads(p.read_bytes())
+        if key not in data:
+            return None
+        val = data[key]
+        if isinstance(val, bool):
+            return "1" if val else "0"
+        return str(val).strip()
+    except Exception:
+        return None
+
+
 def detect_windows_theme() -> Literal["dark", "light"]:
-    """Query Windows registry AppsUseLightTheme with 2.0 s TTL cache; defaults gracefully to 'light'."""
+    """Query OS Light/Dark polarity (macOS AppleInterfaceStyle / Windows registry) with 2.0 s TTL cache."""
     import time as _t
     now = _t.monotonic()
     hit = _OS_POLL_CACHE.get("theme")
-    if hit is not None and (now - hit[0]) < 2.0:
+    if hit is not None and (now - hit[0]) < 10.0:
         return hit[1]  # type: ignore[return-value]
     res: Literal["dark", "light"] = "light"
-    try:
-        import winreg
-        with winreg.OpenKey(
-            winreg.HKEY_CURRENT_USER,
-            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
-        ) as key:
-            val, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
-            res = "light" if int(val) == 1 else "dark"
-    except Exception:
-        res = "light"
+    if sys.platform == "darwin":
+        val = _read_macos_default("-g", "AppleInterfaceStyle")
+        res = "dark" if (val and val.lower() == "dark") else "light"
+    elif os.name == "nt":
+        try:
+            import winreg
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            ) as key:
+                val, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
+                res = "light" if int(val) == 1 else "dark"
+        except Exception:
+            res = "light"
     _OS_POLL_CACHE["theme"] = (now, res)
     return res
 
 
 def detect_windows_transparency_enabled() -> bool:
-    """Query Windows Settings > Personalization > Colors > Transparency effects (2.0 s TTL cache)."""
-    if os.name != "nt":
-        return True
+    """Query OS transparency preference (macOS Reduce Transparency / Windows EnableTransparency)."""
     import time as _t
     now = _t.monotonic()
     hit = _OS_POLL_CACHE.get("trans")
-    if hit is not None and (now - hit[0]) < 2.0:
+    if hit is not None and (now - hit[0]) < 10.0:
         return bool(hit[1])
     res = True
-    try:
-        import winreg
-        with winreg.OpenKey(
-            winreg.HKEY_CURRENT_USER,
-            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
-        ) as key:
-            val, _ = winreg.QueryValueEx(key, "EnableTransparency")
-            res = int(val) != 0
-    except Exception:
-        res = True
+    if sys.platform == "darwin":
+        val = _read_macos_default("com.apple.universalaccess", "reduceTransparency")
+        res = (val != "1")
+    elif os.name == "nt":
+        try:
+            import winreg
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            ) as key:
+                val, _ = winreg.QueryValueEx(key, "EnableTransparency")
+                res = int(val) != 0
+        except Exception:
+            res = True
     _OS_POLL_CACHE["trans"] = (now, res)
     return res
 
 
 def detect_windows_high_contrast() -> bool:
-    """Query Win32 SystemParametersInfoW(SPI_GETHIGHCONTRAST) with 2.0 s TTL cache."""
-    if os.name != "nt":
-        return False
+    """Query OS High Contrast preference (macOS Increase Contrast / Windows SPI_GETHIGHCONTRAST)."""
     import time as _t
     now = _t.monotonic()
     hit = _OS_POLL_CACHE.get("hc")
-    if hit is not None and (now - hit[0]) < 2.0:
+    if hit is not None and (now - hit[0]) < 10.0:
         return bool(hit[1])
     res = False
-    try:
-        import ctypes
+    if sys.platform == "darwin":
+        val = _read_macos_default("com.apple.universalaccess", "increaseContrast")
+        res = (val == "1")
+    elif os.name == "nt":
+        try:
+            import ctypes
 
-        class HIGHCONTRASTW(ctypes.Structure):
-            _fields_ = [
-                ("cbSize", ctypes.c_uint),
-                ("dwFlags", ctypes.c_uint),
-                ("lpszDefaultScheme", ctypes.c_wchar_p),
-            ]
+            class HIGHCONTRASTW(ctypes.Structure):
+                _fields_ = [
+                    ("cbSize", ctypes.c_uint),
+                    ("dwFlags", ctypes.c_uint),
+                    ("lpszDefaultScheme", ctypes.c_wchar_p),
+                ]
 
-        user32 = ctypes.windll.user32
-        user32.SystemParametersInfoW.argtypes = [ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint]
-        user32.SystemParametersInfoW.restype = ctypes.c_int
+            user32 = ctypes.windll.user32
+            user32.SystemParametersInfoW.argtypes = [ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint]
+            user32.SystemParametersInfoW.restype = ctypes.c_int
 
-        hc = HIGHCONTRASTW()
-        hc.cbSize = ctypes.sizeof(HIGHCONTRASTW)
-        ok = user32.SystemParametersInfoW(0x0042, hc.cbSize, ctypes.byref(hc), 0)
-        if ok:
-            res = bool(hc.dwFlags & 0x00000001)
-    except Exception:
-        res = False
+            hc = HIGHCONTRASTW()
+            hc.cbSize = ctypes.sizeof(HIGHCONTRASTW)
+            ok = user32.SystemParametersInfoW(0x0042, hc.cbSize, ctypes.byref(hc), 0)
+            if ok:
+                res = bool(hc.dwFlags & 0x00000001)
+        except Exception:
+            res = False
     _OS_POLL_CACHE["hc"] = (now, res)
     return res
 

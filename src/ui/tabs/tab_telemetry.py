@@ -44,16 +44,20 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src.core.config import get_exports_dir
+from src.core.config import get_exports_dir, get_telemetry_dir
 from src.telemetry.analysis import (
     LapComparisonResult,
+    build_effective_channels,
     build_session_summary,
     compare_laps,
+    detect_oval_gps_laps,
 )
 from src.telemetry.database import TelemetryDatabase
+from src.telemetry.math_channels import MathChannelDef
 from src.telemetry.models import (
     CHANNEL_CATEGORY_LABELS_IT,
     CHANNEL_CATEGORY_ORDER,
+    TelemetryChannel,
     TelemetrySession,
     format_delta_time,
     format_lap_time,
@@ -61,7 +65,9 @@ from src.telemetry.models import (
 from src.telemetry.mychron_wifi import (
     AIM_PROTOCOL_LIMITATIONS_IT,
     DeviceProbeResult,
+    MyChronRemoteSession,
     connect_to_wifi_ssid,
+    download_mychron_session,
     probe_mychron_environment,
 )
 from src.telemetry.parsers import TelemetryParseError, supported_telemetry_extensions
@@ -77,6 +83,7 @@ from src.ui.design_tokens import get_theme_manager, make_tabular_font, parse_col
 from src.ui.mica import apply_window_backdrop
 from src.ui.theme import style_modern_table
 from src.ui.widgets.glass_dialog import GlassDialog
+from src.ui.widgets.math_channel_dialog import MathChannelDialog
 from src.ui.widgets.telemetry_charts import TelemetryChartsPanel
 from src.ui.widgets.telemetry_gps_map import TelemetryGpsMapWidget
 
@@ -107,7 +114,7 @@ class _TelemetryImportWorker(QThread):
 
 
 class _DeviceProbeWorker(QThread):
-    """Non-blocking real OS Wi-Fi + TCP + Race Studio 3 / USB-C scanner."""
+    """Non-blocking real OS Wi-Fi + TCP :2000 MyChron session list + RS3 / USB-C scanner."""
 
     finished_probe = Signal(object)  # DeviceProbeResult
 
@@ -117,8 +124,89 @@ class _DeviceProbeWorker(QThread):
         self._extra_dirs = extra_dirs or []
 
     def run(self):
-        res = probe_mychron_environment(custom_host=self._custom_host, extra_dirs=self._extra_dirs)
+        res = probe_mychron_environment(
+            custom_host=self._custom_host,
+            extra_dirs=self._extra_dirs,
+            fetch_sessions=True,
+        )
         self.finished_probe.emit(res)
+
+
+class _WifiJoinWorker(QThread):
+    """Non-blocking OS Wi-Fi join + DHCP wait so joining a MyChron AP never freezes macOS UI."""
+
+    finished_join = Signal(bool, str)
+
+    def __init__(self, ssid: str, password: str = ""):
+        super().__init__()
+        self._ssid = ssid
+        self._password = password
+
+    def run(self):
+        ok, msg = connect_to_wifi_ssid(self._ssid, password=self._password)
+        self.finished_join.emit(ok, msg)
+
+
+class _MyChronDownloadWorker(QThread):
+    """Non-blocking Wi-Fi session downloader from MyChron TCP :2000 -> TelemetryDatabase."""
+
+    progress_status = Signal(str)
+    finished_downloads = Signal(list, list)  # imported_sessions, errors[(filename, msg)]
+
+    def __init__(
+        self,
+        db: TelemetryDatabase,
+        host: str,
+        port: int,
+        sessions: list[MyChronRemoteSession],
+        folder: str = "",
+    ):
+        super().__init__()
+        self._db = db
+        self._host = host
+        self._port = int(port)
+        self._sessions = list(sessions)
+        self._folder = folder
+
+    def run(self):
+        imported: list[TelemetrySession] = []
+        errors: list[tuple[str, str]] = []
+        dl_dir = get_telemetry_dir() / "mychron_downloads"
+        dl_dir.mkdir(parents=True, exist_ok=True)
+        total_n = len(self._sessions)
+        for idx, rs in enumerate(self._sessions, start=1):
+            try:
+                def _prog(rx: int, tot: int, _i=idx, _fn=rs.filename):
+                    pct = int(100 * rx / max(1, tot))
+                    self.progress_status.emit(
+                        f"Download Wi-Fi ({_i}/{total_n}): {_fn} — {pct}% ({rx // 1024}/{max(1, tot // 1024)} KB)…"
+                    )
+
+                self.progress_status.emit(f"Download Wi-Fi ({idx}/{total_n}): {rs.filename}…")
+                local_path = download_mychron_session(
+                    self._host,
+                    rs,
+                    dl_dir,
+                    port=self._port,
+                    progress_cb=_prog,
+                )
+                sess = self._db.import_file(local_path, folder=self._folder)
+                # Fill any missing metadata reported by the MyChron session catalog
+                upd: dict[str, str] = {}
+                if not sess.track and rs.track:
+                    upd["track"] = rs.track
+                if not sess.driver and rs.driver:
+                    upd["driver"] = rs.driver
+                if not sess.vehicle and rs.vehicle:
+                    upd["vehicle"] = rs.vehicle
+                if not sess.date_str and rs.date_str:
+                    upd["date_str"] = rs.date_str
+                if upd:
+                    self._db.update_session_metadata(sess.session_id, **upd)
+                imported.append(sess)
+            except Exception as exc:
+                errors.append((rs.filename, str(exc)))
+        self.finished_downloads.emit(imported, errors)
 
 
 class _SessionEditDialog(QDialog):
@@ -596,10 +684,15 @@ class TabTelemetry(QWidget):
 
         self._sessions_cache: list[dict] = []
         self._active_session: TelemetrySession | None = None
+        self._effective_channels: dict[str, TelemetryChannel] = {}
+        self._math_defs_by_name: dict[str, MathChannelDef] = {}
+        self._remote_sessions: list[MyChronRemoteSession] = []
         self._last_cmp: LapComparisonResult | None = None
         self._last_probe: DeviceProbeResult | None = None
         self._import_worker: _TelemetryImportWorker | None = None
         self._probe_worker: _DeviceProbeWorker | None = None
+        self._join_worker: _WifiJoinWorker | None = None
+        self._dl_worker: _MyChronDownloadWorker | None = None
 
         self._channel_colors: dict[str, str] = {}
         self._channel_yranges: dict[str, tuple[float, float]] = {}
@@ -748,6 +841,51 @@ class TabTelemetry(QWidget):
         mc_btns_2.addWidget(self.btn_import_rs3)
         mc_btns_2.addStretch()
         mcl.addLayout(mc_btns_2)
+
+        # Live MyChron On-Device Sessions Panel (appears automatically once MyChron TCP :2000 responds!)
+        self.mychron_sessions_box = QWidget()
+        self.mychron_sessions_box.setAttribute(Qt.WA_TranslucentBackground, True)
+        msl = QVBoxLayout(self.mychron_sessions_box)
+        msl.setContentsMargins(0, 6, 0, 0)
+        msl.setSpacing(6)
+
+        ms_hdr = QHBoxLayout()
+        ms_hdr.setSpacing(8)
+        self.lbl_mychron_list_title = QLabel("Sessioni rilevate sul MyChron")
+        self.lbl_mychron_list_title.setFont(make_tabular_font(9, QFont.DemiBold))
+        self.btn_dl_selected_mc = GlassButton("Scarica Selezionate")
+        self.btn_dl_selected_mc.setObjectName("PrimaryBtn")
+        self.btn_dl_selected_mc.clicked.connect(self._download_selected_mychron_sessions)
+        self.btn_dl_new_mc = GlassButton("Scarica Tutte le Nuove")
+        self.btn_dl_new_mc.clicked.connect(self._download_all_new_mychron_sessions)
+        ms_hdr.addWidget(self.lbl_mychron_list_title, 1)
+        ms_hdr.addWidget(self.btn_dl_selected_mc)
+        ms_hdr.addWidget(self.btn_dl_new_mc)
+        msl.addLayout(ms_hdr)
+
+        self.tbl_mychron_sessions = QTableWidget(0, 7)
+        self.tbl_mychron_sessions.setHorizontalHeaderLabels([
+            "File", "Data / Ora", "Pista", "Pilota", "Giri", "Dim.", "Stato"
+        ])
+        mhh = self.tbl_mychron_sessions.horizontalHeader()
+        mhh.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        mhh.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        mhh.setSectionResizeMode(2, QHeaderView.Stretch)
+        mhh.setSectionResizeMode(3, QHeaderView.Interactive)
+        self.tbl_mychron_sessions.setColumnWidth(3, 110)
+        mhh.setSectionResizeMode(4, QHeaderView.ResizeToContents)
+        mhh.setSectionResizeMode(5, QHeaderView.ResizeToContents)
+        mhh.setSectionResizeMode(6, QHeaderView.ResizeToContents)
+        style_modern_table(self.tbl_mychron_sessions, editable=False, row_height=30)
+        self.tbl_mychron_sessions.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.tbl_mychron_sessions.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.tbl_mychron_sessions.setMinimumHeight(130)
+        self.tbl_mychron_sessions.setMaximumHeight(210)
+        self.tbl_mychron_sessions.cellDoubleClicked.connect(lambda _r, _c: self._download_selected_mychron_sessions())
+        msl.addWidget(self.tbl_mychron_sessions)
+
+        self.mychron_sessions_box.setVisible(False)
+        mcl.addWidget(self.mychron_sessions_box)
 
         # Card B: Manual Multi-File Import & Drag-and-Drop
         imp_card = FrostedGlassCard(radius=24, elevated=True)
@@ -901,10 +1039,13 @@ class TabTelemetry(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(8)
 
-        # Compact Analysis Toolbar
+        # Race Studio 3-Grade Analysis Toolbar (2 tidy rows so buttons never clip even at 1280px!)
         tb_card = FrostedGlassCard(radius=20, elevated=True)
-        tbl = QHBoxLayout(tb_card)
-        tbl.setContentsMargins(12, 8, 12, 8)
+        tb_outer = QVBoxLayout(tb_card)
+        tb_outer.setContentsMargins(12, 8, 12, 8)
+        tb_outer.setSpacing(6)
+
+        tbl = QHBoxLayout()
         tbl.setSpacing(8)
 
         self.btn_back_archive = GlassButton("Archivio")
@@ -917,19 +1058,16 @@ class TabTelemetry(QWidget):
         self.cmb_ref_lap.setMinimumWidth(145)
         self.cmb_ref_lap.currentIndexChanged.connect(self._recompute_analysis)
 
-        self.seg_axis = PillSegmentedControl([("Distanza", "ruler"), ("Tempo", "gauge")], pill_style="white", height=32)
+        self.seg_axis = PillSegmentedControl([("Distanza", "ruler"), ("Tempo", "gauge")], pill_style="white", height=30)
         self.seg_axis.currentChanged.connect(lambda _i: self._recompute_analysis())
 
-        self.seg_layout = PillSegmentedControl([("Impila", "layers"), ("Sovrapponi", "chart")], pill_style="white", height=32)
+        self.seg_layout = PillSegmentedControl([("Impila", "layers"), ("Sovrapponi", "chart")], pill_style="white", height=30)
         self.seg_layout.currentChanged.connect(lambda _i: self._recompute_analysis())
 
-        self.btn_range_toggle = GlassButton("Intervallo")
-        self.btn_range_toggle.setCheckable(True)
-        self.btn_range_toggle.toggled.connect(self._on_range_toggled)
-
-        self.btn_reset_zoom = GlassButton("Reset Zoom")
-        self.btn_reset_zoom.setObjectName("GhostBtn")
-        self.btn_reset_zoom.clicked.connect(lambda: self.charts_panel.reset_zoom())
+        self.btn_add_func = GlassButton("+ Aggiungi Funzione")
+        self.btn_add_func.setObjectName("PrimaryBtn")
+        self.btn_add_func.setToolTip("Crea una funzione matematica sui grafici stile Race Studio (es. Slip Elica, dV/dt, G Combinato)")
+        self.btn_add_func.clicked.connect(self._open_add_math_channel_dialog)
 
         self.btn_toggle_side = GlassButton("Espandi Grafici")
         self.btn_toggle_side.setCheckable(True)
@@ -940,10 +1078,58 @@ class TabTelemetry(QWidget):
         tbl.addWidget(self.cmb_ref_lap)
         tbl.addWidget(self.seg_axis)
         tbl.addWidget(self.seg_layout)
-        tbl.addWidget(self.btn_range_toggle)
-        tbl.addWidget(self.btn_reset_zoom)
         tbl.addStretch()
+        tbl.addWidget(self.btn_add_func)
         tbl.addWidget(self.btn_toggle_side)
+        tb_outer.addLayout(tbl)
+
+        # Row 2: Race Studio Zoom / Pan / Auto-Y / Range Controls
+        tbl2 = QHBoxLayout()
+        tbl2.setSpacing(6)
+
+        self.seg_zoom_mode = PillSegmentedControl([("Zoom Area", "search"), ("Sposta", "sliders")], pill_style="white", height=28)
+        self.seg_zoom_mode.currentChanged.connect(self._on_zoom_mode_changed)
+
+        self.btn_zoom_in = GlassButton("Zoom +")
+        self.btn_zoom_in.setObjectName("CompactPillBtn")
+        self.btn_zoom_in.setToolTip("Ingrandisci attorno al cursore su tutti i grafici")
+        self.btn_zoom_in.clicked.connect(lambda: self.charts_panel.zoom_in())
+
+        self.btn_zoom_out = GlassButton("Zoom −")
+        self.btn_zoom_out.setObjectName("CompactPillBtn")
+        self.btn_zoom_out.setToolTip("Riduci lo zoom orizzontale su tutti i grafici")
+        self.btn_zoom_out.clicked.connect(lambda: self.charts_panel.zoom_out())
+
+        self.btn_reset_zoom = GlassButton("Adatta 100%")
+        self.btn_reset_zoom.setObjectName("CompactPillBtn")
+        self.btn_reset_zoom.setToolTip("Ripristina vista completa giro (o doppio clic sul grafico)")
+        self.btn_reset_zoom.clicked.connect(lambda: self.charts_panel.reset_zoom())
+
+        self.btn_auto_y = GlassButton("Auto-Y")
+        self.btn_auto_y.setObjectName("CompactPillBtn")
+        self.btn_auto_y.setCheckable(True)
+        self.btn_auto_y.setChecked(True)
+        self.btn_auto_y.setToolTip("Adatta automaticamente la scala Y alla zona zoomata (evita curve tagliate)")
+        self.btn_auto_y.toggled.connect(lambda on: self.charts_panel.set_auto_fit_y(on))
+
+        self.btn_range_toggle = GlassButton("Intervallo")
+        self.btn_range_toggle.setObjectName("CompactPillBtn")
+        self.btn_range_toggle.setCheckable(True)
+        self.btn_range_toggle.toggled.connect(self._on_range_toggled)
+
+        lbl_zoom_hint = QLabel("Trascina in orizzontale per zoomare • Rotella = zoom X • Doppio clic = 100%")
+        lbl_zoom_hint.setObjectName("MutedText")
+
+        tbl2.addWidget(self.seg_zoom_mode)
+        tbl2.addWidget(self.btn_zoom_in)
+        tbl2.addWidget(self.btn_zoom_out)
+        tbl2.addWidget(self.btn_reset_zoom)
+        tbl2.addWidget(self.btn_auto_y)
+        tbl2.addWidget(self.btn_range_toggle)
+        tbl2.addSpacing(8)
+        tbl2.addWidget(lbl_zoom_hint, 1)
+        tb_outer.addLayout(tbl2)
+
         root.addWidget(tb_card)
 
         # 3-Pane Splitter: Left (Laps & Channels) | Center (Synchronized Charts) | Right (GPS Map & Summary)
@@ -959,37 +1145,57 @@ class TabTelemetry(QWidget):
         lcl.setSpacing(8)
 
         lap_hdr = QHBoxLayout()
+        lap_hdr.setSpacing(4)
         lbl_laps = QLabel("Giri Sessione")
         lbl_laps.setObjectName("SectionTitle")
+        self.btn_detect_oval_laps = GlassButton("Ovale GPS")
+        self.btn_detect_oval_laps.setObjectName("CompactPillBtn")
+        self.btn_detect_oval_laps.setToolTip("Rileva automaticamente i giri su circuito ovale/boe dai dati GPS")
+        self.btn_detect_oval_laps.clicked.connect(self._redetect_oval_laps)
         self.btn_rename_lap = GlassButton("Rinomina")
         self.btn_rename_lap.setObjectName("CompactPillBtn")
         self.btn_rename_lap.clicked.connect(self._rename_selected_lap)
         lap_hdr.addWidget(lbl_laps)
         lap_hdr.addStretch()
+        lap_hdr.addWidget(self.btn_detect_oval_laps)
         lap_hdr.addWidget(self.btn_rename_lap)
         lcl.addLayout(lap_hdr)
 
         self.lst_laps = _GlassToggleList()
-        self.lst_laps.setMinimumHeight(168)
-        self.lst_laps.setMaximumHeight(240)
+        self.lst_laps.setMinimumHeight(158)
+        self.lst_laps.setMaximumHeight(225)
         self.lst_laps.item_toggled.connect(self._on_lap_check_changed)
         lcl.addWidget(self.lst_laps, 4)
 
         ch_hdr = QHBoxLayout()
-        lbl_chs = QLabel("Canali Reali")
+        ch_hdr.setSpacing(4)
+        lbl_chs = QLabel("Canali & Funzioni")
         lbl_chs.setObjectName("SectionTitle")
+        self.btn_edit_func = GlassButton("Mod. fx")
+        self.btn_edit_func.setObjectName("CompactPillBtn")
+        self.btn_edit_func.setToolTip("Modifica la funzione matematica selezionata")
+        self.btn_edit_func.setVisible(False)
+        self.btn_edit_func.clicked.connect(self._edit_selected_math_channel)
+        self.btn_del_func = GlassButton("✕ fx")
+        self.btn_del_func.setObjectName("CompactPillBtn")
+        self.btn_del_func.setToolTip("Elimina la funzione matematica selezionata")
+        self.btn_del_func.setVisible(False)
+        self.btn_del_func.clicked.connect(self._delete_selected_math_channel)
         ch_hdr.addWidget(lbl_chs)
         ch_hdr.addStretch()
+        ch_hdr.addWidget(self.btn_edit_func)
+        ch_hdr.addWidget(self.btn_del_func)
         lcl.addLayout(ch_hdr)
 
         self.ed_channel_search = QLineEdit()
-        self.ed_channel_search.setPlaceholderText("Filtra canali…")
+        self.ed_channel_search.setPlaceholderText("Filtra canali o funzioni…")
         self.ed_channel_search.setFixedHeight(30)
         self.ed_channel_search.textChanged.connect(lambda txt: self.lst_channels.set_filter(txt))
         lcl.addWidget(self.ed_channel_search)
 
         self.lst_channels = _GlassToggleList()
         self.lst_channels.item_toggled.connect(self._on_channel_check_changed)
+        self.lst_channels.current_changed.connect(self._on_channel_selection_changed)
         lcl.addWidget(self.lst_channels, 6)
 
         ch_tools = QHBoxLayout()
@@ -1346,7 +1552,7 @@ class TabTelemetry(QWidget):
         if self._probe_worker and self._probe_worker.isRunning():
             return
         self.btn_scan_devices.setEnabled(False)
-        self.lbl_device_status.setText("Scansione reti Wi-Fi, porta TCP MyChron e cartelle Race Studio 3 / USB-C in corso…")
+        self.lbl_device_status.setText("Scansione reti Wi-Fi, handshake MyChron TCP :2000 e elenco sessioni in corso…")
         self._probe_worker = _DeviceProbeWorker(custom_host=self.ed_custom_ip.text().strip())
         self._probe_worker.finished_probe.connect(self._on_device_probe_done)
         self._probe_worker.start()
@@ -1354,6 +1560,7 @@ class TabTelemetry(QWidget):
     def _on_device_probe_done(self, res: DeviceProbeResult):
         self.btn_scan_devices.setEnabled(True)
         self._last_probe = res
+        self._remote_sessions = list(res.remote_sessions or [])
         self.lbl_device_status.setText(res.status_summary_it)
 
         self.cmb_aim_wifi.clear()
@@ -1370,14 +1577,139 @@ class TabTelemetry(QWidget):
         self.btn_import_rs3.setEnabled(n_disc > 0)
         self.btn_import_rs3.setText(f"Importa RS3 / USB-C ({n_disc})" if n_disc > 0 else "Importa da RS3 / USB-C")
 
+        self._populate_mychron_sessions_table()
+        if res.tcp_reachable and self._remote_sessions:
+            self._notify(
+                f"MyChron connesso ({res.tcp_host}): trovate {len(self._remote_sessions)} sessioni pronte al download!",
+                "success",
+            )
+
+    def _populate_mychron_sessions_table(self):
+        sessions = self._remote_sessions
+        if not sessions:
+            self.mychron_sessions_box.setVisible(False)
+            self.tbl_mychron_sessions.setRowCount(0)
+            return
+
+        imported_names = self.db.imported_original_filenames()
+        pal = get_theme_manager().palette
+        new_count = 0
+        self.tbl_mychron_sessions.setRowCount(len(sessions))
+        for r, rs in enumerate(sessions):
+            already = rs.filename.lower() in imported_names
+            if not already:
+                new_count += 1
+            dt_str = f"{rs.date_str} {rs.time_str[:5]}".strip() or "—"
+            sz_str = f"{max(1, rs.size_bytes // 1024)} KB" if rs.size_bytes > 0 else "—"
+            status_str = "In archivio" if already else "Nuova"
+            vals = [
+                rs.filename,
+                dt_str,
+                rs.track or "—",
+                rs.driver or "—",
+                str(rs.lap_count) if rs.lap_count > 0 else "—",
+                sz_str,
+                status_str,
+            ]
+            for c, txt in enumerate(vals):
+                it = QTableWidgetItem(txt)
+                if c in (0, 4, 5, 6):
+                    it.setTextAlignment(Qt.AlignCenter)
+                if c == 6:
+                    it.setForeground(QBrush(parse_color(pal.text_muted if already else pal.success)))
+                    it.setFont(make_tabular_font(8, QFont.DemiBold))
+                self.tbl_mychron_sessions.setItem(r, c, it)
+
+        self.lbl_mychron_list_title.setText(
+            f"Sessioni sul MyChron ({len(sessions)} totali • {new_count} nuove) — doppio clic o seleziona per scaricare"
+        )
+        self.btn_dl_new_mc.setEnabled(new_count > 0)
+        self.btn_dl_new_mc.setText(f"Scarica Nuove ({new_count})" if new_count > 0 else "Tutte già scaricate")
+        self.mychron_sessions_box.setVisible(True)
+
     def _join_selected_wifi(self):
         ssid = str(self.cmb_aim_wifi.currentData() or "")
         if not ssid:
             return
-        ok, msg = connect_to_wifi_ssid(ssid)
+        if self._join_worker and self._join_worker.isRunning():
+            return
+        self.btn_join_wifi.setEnabled(False)
+        self.lbl_device_status.setText(f"Connessione Wi-Fi a '{ssid}' e attesa IP DHCP MyChron in corso…")
+        self._join_worker = _WifiJoinWorker(ssid)
+        self._join_worker.finished_join.connect(self._on_wifi_join_done)
+        self._join_worker.start()
+
+    def _on_wifi_join_done(self, ok: bool, msg: str):
+        self.btn_join_wifi.setEnabled(True)
         self._notify(msg, "success" if ok else "warning")
-        if ok:
-            self._scan_mychron_async()
+        # Always probe right after join attempt (on macOS, DHCP may already be up on 10.0.0.x!)
+        self._scan_mychron_async()
+
+    def _start_mychron_downloads(self, targets: list[MyChronRemoteSession]):
+        if not targets or not self._last_probe or not self._last_probe.tcp_host:
+            return
+        if self._dl_worker and self._dl_worker.isRunning():
+            self._notify("Download dal MyChron già in corso, attendi il completamento.", "info")
+            return
+        folder = str(self.cmb_folder_filter.currentData() or "")
+        self.btn_dl_selected_mc.setEnabled(False)
+        self.btn_dl_new_mc.setEnabled(False)
+        self.btn_scan_devices.setEnabled(False)
+        self._dl_worker = _MyChronDownloadWorker(
+            self.db,
+            self._last_probe.tcp_host,
+            self._last_probe.tcp_port,
+            targets,
+            folder=folder,
+        )
+        self._dl_worker.progress_status.connect(self.lbl_device_status.setText)
+        self._dl_worker.finished_downloads.connect(self._on_mychron_downloads_finished)
+        self._dl_worker.start()
+
+    def _download_selected_mychron_sessions(self):
+        sel_rows = sorted({idx.row() for idx in self.tbl_mychron_sessions.selectionModel().selectedRows()})
+        if not sel_rows:
+            cur_r = self.tbl_mychron_sessions.currentRow()
+            if cur_r >= 0:
+                sel_rows = [cur_r]
+        targets = [self._remote_sessions[r] for r in sel_rows if 0 <= r < len(self._remote_sessions)]
+        if not targets:
+            self._notify("Seleziona una o più sessioni nella lista del MyChron da scaricare.", "warning")
+            return
+        self._start_mychron_downloads(targets)
+
+    def _download_all_new_mychron_sessions(self):
+        imported = self.db.imported_original_filenames()
+        targets = [rs for rs in self._remote_sessions if rs.filename.lower() not in imported]
+        if not targets:
+            self._notify("Tutte le sessioni del MyChron sono già presenti nell'archivio.", "info")
+            return
+        self._start_mychron_downloads(targets)
+
+    def _on_mychron_downloads_finished(self, imported: list, errors: list):
+        self.btn_dl_selected_mc.setEnabled(True)
+        self.btn_dl_new_mc.setEnabled(True)
+        self.btn_scan_devices.setEnabled(True)
+        self.refresh_archive()
+        self._populate_mychron_sessions_table()
+        if imported:
+            self.lbl_device_status.setText(
+                f"Download completato: {len(imported)} session{'e' if len(imported) == 1 else 'i'} importat{'a' if len(imported) == 1 else 'e'} dal MyChron."
+            )
+            self._notify(
+                f"Scaricate e importate {len(imported)} session{'e' if len(imported) == 1 else 'i'} dal MyChron!",
+                "success",
+            )
+            if len(imported) == 1 and self._active_session is None:
+                self.open_session_in_analysis(imported[0].session_id, switch_view=False)
+        if errors:
+            details = "\n\n".join(f"• {fn}: {msg}" for fn, msg in errors)
+            GlassDialog.show_warning(
+                self,
+                "Avviso Download MyChron Wi-Fi",
+                f"{len(errors)} session{'e' if len(errors) == 1 else 'i'} non scaricat{'a' if len(errors) == 1 else 'e'}.",
+                details=details,
+            )
 
     def _import_discovered_rs3_files(self):
         if not self._last_probe or not self._last_probe.discovered_files:
@@ -1466,7 +1798,12 @@ class TabTelemetry(QWidget):
                 self.cmb_ref_lap.setCurrentIndex(ri)
             self.lst_laps.set_selected_key(ref_num)
 
-            # Populate REAL channels grouped by category (NEVER creates fake channels!)
+            # Populate REAL channels + persistent Race Studio Math Channels grouped cleanly
+            math_defs = self.db.list_math_channels()
+            self._math_defs_by_name = {m.name: m for m in math_defs}
+            eff_chs, _math_errs = build_effective_channels(sess, math_defs)
+            self._effective_channels = eff_chs
+
             self.lst_channels.clear()
             default_on: set[str] = set()
             sp_ch = sess.find_speed_channel()
@@ -1475,34 +1812,46 @@ class TabTelemetry(QWidget):
                 default_on.add(sp_ch.name)
             if rpm_ch is not None:
                 default_on.add(rpm_ch.name)
-            # Add first real temperature or acceleration channel if available
             for cat_pref in ("temperature", "acceleration", "pressure", "analog"):
                 cand = next((c.name for c in sess.channels.values() if c.category == cat_pref), None)
                 if cand:
                     default_on.add(cand)
                     break
-            if not default_on and sess.channels:
-                default_on.add(next(iter(sess.channels.keys())))
+            if not default_on and eff_chs:
+                default_on.add(next(iter(eff_chs.keys())))
 
             ordered_names: list[str] = []
             for cat in CHANNEL_CATEGORY_ORDER:
-                for nm, ch in sess.channels.items():
+                for nm, ch in eff_chs.items():
                     if ch.category == cat and nm not in ordered_names:
                         ordered_names.append(nm)
 
             for ci, nm in enumerate(ordered_names):
-                ch = sess.channels[nm]
+                ch = eff_chs[nm]
                 cat_it = CHANNEL_CATEGORY_LABELS_IT.get(ch.category, "Altri")
-                ch_col = self._channel_colors.get(nm) or series[ci % len(series)]
+                mdef = self._math_defs_by_name.get(nm)
+                if mdef is not None:
+                    ch_col = self._channel_colors.setdefault(nm, mdef.color)
+                    disp_title = f"fx · {nm}"
+                    badge_txt = ch.unit or "fx"
+                    tip = f"Funzione: {nm} = {mdef.expression}"
+                else:
+                    ch_col = self._channel_colors.get(nm) or series[ci % len(series)]
+                    disp_title = nm
+                    badge_txt = ch.unit or cat_it[:4]
+                    tip = f"{nm}" + (f" [{ch.unit}]" if ch.unit else "") + f" — {cat_it}"
                 self.lst_channels.add_item(
                     nm,
-                    nm,
-                    ch.unit or cat_it[:4],
+                    disp_title,
+                    badge_txt,
                     color_hex=ch_col,
                     checked=(nm in default_on),
-                    tooltip=f"{nm}" + (f" [{ch.unit}]" if ch.unit else "") + f" — {cat_it}",
-                    search_blob=f"{nm} {ch.unit} {cat_it}",
+                    tooltip=tip,
+                    badge_color_hex=(ch_col if mdef is not None else None),
+                    search_blob=f"{nm} {ch.unit} {cat_it} {'funzione math fx' if mdef else ''}",
                 )
+            self.btn_detect_oval_laps.setEnabled(bool(sess.has_gps))
+            self._on_channel_selection_changed(self.lst_channels.selected_key())
         finally:
             self._updating_controls = False
 
@@ -1526,6 +1875,133 @@ class TabTelemetry(QWidget):
 
     def _on_range_toggled(self, checked: bool):
         self.charts_panel.set_range_mode(checked)
+
+    def _on_zoom_mode_changed(self, idx: int):
+        self.charts_panel.set_interaction_mode("zoom" if idx == 0 else "pan")
+
+    def _on_channel_selection_changed(self, key: object):
+        is_math = str(key or "") in self._math_defs_by_name
+        self.btn_edit_func.setVisible(is_math)
+        self.btn_del_func.setVisible(is_math)
+
+    def _redetect_oval_laps(self):
+        if self._active_session is None or not self._active_session.has_gps:
+            self._notify("Dati GPS assenti: impossibile rilevare i giri ovale automaticamente.", "warning")
+            return
+        laps = detect_oval_gps_laps(self._active_session)
+        if len(laps) < 2:
+            self._notify(
+                "Non sono stati trovati almeno 2 passaggi completi sull'ovale GPS (controlla la velocità o la traccia).",
+                "warning",
+            )
+            return
+        self.db.replace_session_laps(self._active_session.session_id, laps)
+        self.refresh_archive()
+        self.open_session_in_analysis(self._active_session.session_id, switch_view=False)
+        self._notify(f"Rilevati {len(laps)} giri su circuito ovale GPS e salvati nella sessione.", "success")
+
+    def _open_add_math_channel_dialog(self):
+        if self._active_session is None:
+            self._notify("Apri prima una sessione telemetrica per aggiungere una funzione.", "warning")
+            return
+        dlg = MathChannelDialog(self._active_session, existing=None, parent=self)
+        if dlg.exec() == QDialog.Accepted:
+            mdef = dlg.build_definition()
+            try:
+                self.db.save_math_channel(mdef)
+            except Exception as exc:
+                GlassDialog.show_warning(self, "Errore Salvataggio Funzione", str(exc))
+                return
+            self._refresh_channels_preserving_selection(auto_enable=mdef.name)
+            self._notify(f"Funzione '{mdef.name}' aggiunta ai grafici.", "success")
+
+    def _edit_selected_math_channel(self):
+        if self._active_session is None:
+            return
+        nm = str(self.lst_channels.selected_key() or "")
+        mdef = self._math_defs_by_name.get(nm)
+        if mdef is None:
+            return
+        dlg = MathChannelDialog(self._active_session, existing=mdef, parent=self)
+        if dlg.exec() == QDialog.Accepted:
+            updated = dlg.build_definition()
+            self.db.save_math_channel(updated)
+            self._channel_colors[updated.name] = updated.color
+            self._refresh_channels_preserving_selection(auto_enable=updated.name)
+            self._notify(f"Funzione '{updated.name}' aggiornata.", "success")
+
+    def _delete_selected_math_channel(self):
+        nm = str(self.lst_channels.selected_key() or "")
+        mdef = self._math_defs_by_name.get(nm)
+        if mdef is None:
+            return
+        dlg = GlassDialog(
+            self,
+            title="Elimina Funzione",
+            message=f"Vuoi eliminare definitivamente la funzione matematica '{mdef.name}'?",
+            kind="warning",
+            buttons=[("Annulla", "cancel", ""), ("Elimina", "confirm", "DangerBtn")],
+        )
+        dlg.exec()
+        if dlg.chosen_action == "confirm":
+            self.db.delete_math_channel(mdef.channel_id)
+            self._channel_colors.pop(mdef.name, None)
+            self._channel_yranges.pop(mdef.name, None)
+            self._refresh_channels_preserving_selection()
+            self._notify(f"Funzione '{mdef.name}' rimossa.", "info")
+
+    def _refresh_channels_preserving_selection(self, auto_enable: str | None = None):
+        if self._active_session is None:
+            return
+        sess = self._active_session
+        prev_checked = set(self._selected_channel_names())
+        if auto_enable:
+            prev_checked.add(auto_enable)
+        math_defs = self.db.list_math_channels()
+        self._math_defs_by_name = {m.name: m for m in math_defs}
+        eff_chs, _ = build_effective_channels(sess, math_defs)
+        self._effective_channels = eff_chs
+
+        pal = get_theme_manager().palette
+        series = tuple(pal.chart_series) if len(pal.chart_series) >= 4 else ("#2D7869", "#D96B27", "#3A7BD5", "#A855F7")
+        self._updating_controls = True
+        try:
+            self.lst_channels.clear()
+            ordered_names: list[str] = []
+            for cat in CHANNEL_CATEGORY_ORDER:
+                for nm, ch in eff_chs.items():
+                    if ch.category == cat and nm not in ordered_names:
+                        ordered_names.append(nm)
+            for ci, nm in enumerate(ordered_names):
+                ch = eff_chs[nm]
+                cat_it = CHANNEL_CATEGORY_LABELS_IT.get(ch.category, "Altri")
+                mdef = self._math_defs_by_name.get(nm)
+                if mdef is not None:
+                    ch_col = self._channel_colors.setdefault(nm, mdef.color)
+                    disp_title = f"fx · {nm}"
+                    badge_txt = ch.unit or "fx"
+                    tip = f"Funzione: {nm} = {mdef.expression}"
+                else:
+                    ch_col = self._channel_colors.get(nm) or series[ci % len(series)]
+                    disp_title = nm
+                    badge_txt = ch.unit or cat_it[:4]
+                    tip = f"{nm}" + (f" [{ch.unit}]" if ch.unit else "") + f" — {cat_it}"
+                self.lst_channels.add_item(
+                    nm,
+                    disp_title,
+                    badge_txt,
+                    color_hex=ch_col,
+                    checked=(nm in prev_checked),
+                    tooltip=tip,
+                    badge_color_hex=(ch_col if mdef is not None else None),
+                    search_blob=f"{nm} {ch.unit} {cat_it} {'funzione math fx' if mdef else ''}",
+                )
+            if auto_enable and auto_enable in eff_chs:
+                self.lst_channels.set_selected_key(auto_enable)
+            self._on_channel_selection_changed(self.lst_channels.selected_key())
+        finally:
+            self._updating_controls = False
+        self._recompute_analysis()
 
     def _on_toggle_side_panels(self, expanded: bool):
         self.left_ctrl_card.setVisible(not expanded)
@@ -1580,7 +2056,7 @@ class TabTelemetry(QWidget):
         if sel is None:
             return
         ch_nm = str(sel)
-        ch = self._active_session.channels.get(ch_nm)
+        ch = self._effective_channels.get(ch_nm) or self._active_session.channels.get(ch_nm)
         if ch is None:
             return
         mn, mx, _ = ch.finite_stats()
@@ -1617,7 +2093,7 @@ class TabTelemetry(QWidget):
             sel_laps,
             vis_chs,
             axis_mode=axis_mode,
-            n_sectors=3,
+            extra_channels=self._effective_channels,
         )
         self._last_cmp = cmp_res
         self.charts_panel.render_comparison(
@@ -1627,6 +2103,7 @@ class TabTelemetry(QWidget):
             overlay_mode=overlay_mode,
             channel_colors=self._channel_colors,
             channel_yranges=self._channel_yranges,
+            extra_channels=self._effective_channels,
         )
 
         # Sync lap toggle pill colors with actual plotted curve colors + GPS map!
@@ -1636,21 +2113,22 @@ class TabTelemetry(QWidget):
         has_map = self.gps_map.render_map(cmp_res, lap_cols) if sess.has_gps else False
         self.gps_card.setVisible(has_map)
 
-        # Populate automatic summary KPIs, sector comparison table, and real measured anomalies
+        # Populate automatic summary KPIs (optimized for hydroplane/boat oval & circuit), sector table, anomalies
         summ = build_session_summary(sess, ref_lap_number=ref_lap)
         ref_lp_obj = next((lp for lp in sess.laps if lp.lap_number == ref_lap), None)
         ref_t_str = format_lap_time(ref_lp_obj.duration_s if ref_lp_obj else None)
         best_str = f"G{summ.best_lap_number} ({format_lap_time(summ.best_lap_s)})" if summ.best_lap_number else "—"
         vmax_str = f"{summ.max_speed_kmh:.1f} km/h" if summ.max_speed_kmh is not None else "—"
-        vavg_str = f"{summ.avg_speed_kmh:.1f} km/h" if summ.avg_speed_kmh is not None else "—"
+        vmin_boa_str = f"{summ.min_corner_speed_kmh:.1f} km/h" if summ.min_corner_speed_kmh is not None else "—"
         rpm_str = f"{summ.max_rpm:.0f} rpm" if summ.max_rpm is not None else "—"
+        latg_str = f"{summ.max_lat_g:.2f} g" if summ.max_lat_g is not None else "—"
+        oval_tag = " &nbsp;•&nbsp; <b>Ovale Motonautico</b>" if cmp_res.is_oval_course else ""
 
         kpi_lines = [
             f"<b>Giro Rif. (G{ref_lap}):</b> {ref_t_str} &nbsp;•&nbsp; <b>Miglior:</b> {best_str}",
-            f"<b>Giro Medio:</b> {format_lap_time(summ.avg_lap_s)} &nbsp;•&nbsp; <b>Vmax:</b> {vmax_str} &nbsp;•&nbsp; <b>Vmed:</b> {vavg_str}",
-            f"<b>RPM Max:</b> {rpm_str} &nbsp;•&nbsp; <b>Canali:</b> {len(sess.channels)}",
+            f"<b>Giro Medio:</b> {format_lap_time(summ.avg_lap_s)} &nbsp;•&nbsp; <b>Vmax:</b> {vmax_str} &nbsp;•&nbsp; <b>Vmin Boa:</b> {vmin_boa_str}",
+            f"<b>RPM Max:</b> {rpm_str} &nbsp;•&nbsp; <b>G-lat Max:</b> {latg_str}{oval_tag}",
         ]
-        # Add gain/loss highlights for first compared lap vs reference
         for ln, gl in list(cmp_res.gain_loss_segments.items())[:1]:
             g0, g1 = gl["best_gain_range"]
             l0, l1 = gl["worst_loss_range"]
@@ -1661,8 +2139,15 @@ class TabTelemetry(QWidget):
             )
         self.lbl_summary_kpis.setText("<br>".join(kpi_lines))
 
-        # Sector table (S1, S2, S3 with color-coded 2-line delta vs reference — zero ellipsis!)
+        # Dynamic Sector Table (4 oval sectors R1/B1/R2/B2 or 3 standard sectors S1/S2/S3)
         pal = get_theme_manager().palette
+        sec_labels = cmp_res.sector_labels or ["S1", "S2", "S3"]
+        n_sec = len(sec_labels)
+        self.tbl_sectors.setColumnCount(1 + n_sec)
+        self.tbl_sectors.setHorizontalHeaderLabels(["Giro"] + sec_labels)
+        self.tbl_sectors.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.tbl_sectors.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+
         lap_order = list(cmp_res.sector_times_by_lap.keys())
         self.tbl_sectors.setRowCount(len(lap_order))
         for r, ln in enumerate(lap_order):
@@ -1672,7 +2157,7 @@ class TabTelemetry(QWidget):
             it_l.setTextAlignment(Qt.AlignCenter)
             it_l.setFont(make_tabular_font(8, QFont.DemiBold))
             self.tbl_sectors.setItem(r, 0, it_l)
-            for si in range(min(3, len(secs))):
+            for si in range(min(n_sec, len(secs))):
                 if ln == ref_lap:
                     txt = f"{secs[si]:.2f}s"
                     fg = pal.text_primary
@@ -1689,3 +2174,22 @@ class TabTelemetry(QWidget):
             self.lbl_anomalies.setText("<b>Rilievi dati:</b><br>• " + "<br>• ".join(summ.anomalies))
         else:
             self.lbl_anomalies.setText("Nessuna anomalia rilevata nei segnali e nei campioni della sessione.")
+
+    def get_rox_ai_context(self):
+        """
+        Return `(active_session, last_comparison, effective_channels)` on-demand when the user
+        explicitly clicks the RoxAI orb button. Never runs in background.
+        """
+        sess = self._active_session
+        cmp_res = self._last_cmp
+        extra = dict(self._effective_channels) if self._effective_channels else {}
+        if sess is None:
+            rec = self._selected_session_row()
+            if rec and rec.get("session_id"):
+                try:
+                    sess = self.db.load_session(rec["session_id"])
+                    cmp_res = None
+                    extra = build_effective_channels(sess, self.db.list_math_channels())
+                except Exception:
+                    sess = None
+        return sess, cmp_res, extra

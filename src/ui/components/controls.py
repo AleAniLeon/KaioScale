@@ -1134,12 +1134,45 @@ class GlassSlider(QSlider):
         self.update()
         super().leaveEvent(event)
 
+    def _value_from_x(self, x: float) -> int:
+        pad = 12.0
+        span_w = max(10.0, float(self.width()) - 2.0 * pad)
+        frac = max(0.0, min(1.0, (float(x) - pad) / span_w))
+        lo, hi = self.minimum(), self.maximum()
+        return int(round(lo + frac * (hi - lo)))
+
     def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton and self.orientation() == Qt.Horizontal:
+            self._pressed = True
+            self.setSliderDown(True)  # Qt emits sliderPressed automatically
+            val = self._value_from_x(event.position().x())
+            if val != self.value():
+                self.setValue(val)
+            self.update()
+            event.accept()
+            return
         self._pressed = True
         self.update()
         super().mousePressEvent(event)
 
+    def mouseMoveEvent(self, event):
+        if self._pressed and (event.buttons() & Qt.LeftButton) and self.orientation() == Qt.Horizontal:
+            val = self._value_from_x(event.position().x())
+            if val != self.value():
+                self.setValue(val)
+                self.sliderMoved.emit(val)
+            self.update()
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
     def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self._pressed and self.orientation() == Qt.Horizontal:
+            self._pressed = False
+            self.setSliderDown(False)  # Qt emits sliderReleased automatically
+            self.update()
+            event.accept()
+            return
         self._pressed = False
         self.update()
         super().mouseReleaseEvent(event)
@@ -1393,6 +1426,8 @@ class ProgressRing(QWidget):
         self._value = 0.0
         self._indeterminate = False
         self._spin_angle = 0.0
+        self._static_pm: QPixmap | None = None
+        self._static_key: tuple | None = None
 
         self._val_anim = QVariantAnimation(self)
         self._val_anim.setEasingCurve(QEasingCurve.OutCubic)
@@ -1404,6 +1439,8 @@ class ProgressRing(QWidget):
 
     def _on_val(self, v):
         self._value = float(v)
+        self._static_pm = None
+        self._static_key = None
         self.update()
 
     def _on_spin(self):
@@ -1412,6 +1449,8 @@ class ProgressRing(QWidget):
 
     def set_indeterminate(self, active: bool):
         self._indeterminate = bool(active)
+        self._static_pm = None
+        self._static_key = None
         if active and get_theme_manager().duration(100) > 0:
             self._spin_timer.start()
         else:
@@ -1421,6 +1460,8 @@ class ProgressRing(QWidget):
     def set_value(self, pct: float):
         self._indeterminate = False
         self._spin_timer.stop()
+        self._static_pm = None
+        self._static_key = None
         target = max(0.0, min(100.0, float(pct)))
         dur = get_theme_manager().duration(280)
         if dur <= 0:
@@ -1433,9 +1474,8 @@ class ProgressRing(QWidget):
         self._val_anim.setEndValue(target)
         self._val_anim.start()
 
-    def paintEvent(self, event):
+    def _paint_ring(self, p: QPainter):
         pal = get_theme_manager().palette
-        p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
         m = self._stroke * 0.65 + 2.0
         rect = QRectF(m, m, self.width() - 2 * m, self.height() - 2 * m)
@@ -1476,6 +1516,28 @@ class ProgressRing(QWidget):
             tx = rect.center().x() - tw * 0.5 - (tbr.left() if tbr.width() > 0.0 else 0.0)
             by = optical_baseline_y(rect, fm, txt)
             p.drawText(QPointF(tx, by), txt)
+
+    def paintEvent(self, event):
+        settled = (not self._indeterminate) and (self._val_anim.state() != QVariantAnimation.Running)
+        if settled:
+            pal = get_theme_manager().palette
+            dpr = max(1.0, float(self.devicePixelRatioF()))
+            key = (self.width(), self.height(), round(dpr, 2), pal.theme_id, pal.name, round(self._value, 2))
+            if self._static_pm is None or self._static_key != key:
+                pm = QPixmap(max(1, int(round(self.width() * dpr))), max(1, int(round(self.height() * dpr))))
+                pm.setDevicePixelRatio(dpr)
+                pm.fill(Qt.transparent)
+                sp = QPainter(pm)
+                self._paint_ring(sp)
+                sp.end()
+                self._static_pm = pm
+                self._static_key = key
+            p = QPainter(self)
+            p.drawPixmap(0, 0, self._static_pm)
+            p.end()
+            return
+        p = QPainter(self)
+        self._paint_ring(p)
         p.end()
 
 

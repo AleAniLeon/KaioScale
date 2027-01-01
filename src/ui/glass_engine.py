@@ -128,6 +128,8 @@ class GlassBackdropWidget(QWidget):
         self._cache_glass_pm: QPixmap | None = None
         self._cache_low_img: QImage | None = None
         self._cache_key: tuple = ()
+        self._cache_tinted_pm: QPixmap | None = None
+        self._cache_tinted_key: tuple = ()
         self._noise_tile: QPixmap | None = None
 
         # Pre-computed deterministic ambient dust particles (ultra-subtle luxury motion)
@@ -140,6 +142,7 @@ class GlassBackdropWidget(QWidget):
         self._drift_timer = QTimer(self)
         self._drift_timer.setInterval(95)
         self._drift_timer.timeout.connect(self._on_drift_tick)
+        self._window_active = True
 
         tm = get_theme_manager()
         tm.theme_changed.connect(self._invalidate_cache)
@@ -147,8 +150,13 @@ class GlassBackdropWidget(QWidget):
         tm.motion_changed.connect(self._sync_drift_timer)
         self._sync_drift_timer(tm.reduce_motion)
 
+    def set_window_active(self, active: bool):
+        """Pause ambient aura timer when window is unfocused/minimized to save MacBook battery."""
+        self._window_active = bool(active)
+        self._sync_drift_timer(get_theme_manager().reduce_motion)
+
     def _sync_drift_timer(self, reduce_motion: bool):
-        if reduce_motion or get_theme_manager().duration(100) <= 0:
+        if (not self._window_active) or reduce_motion or get_theme_manager().duration(100) <= 0:
             self._drift_timer.stop()
         elif not self._drift_timer.isActive():
             self._drift_timer.start()
@@ -157,6 +165,8 @@ class GlassBackdropWidget(QWidget):
         self._cache_pm = None
         self._cache_glass_pm = None
         self._cache_low_img = None
+        self._cache_tinted_pm = None
+        self._cache_tinted_key = ()
         self.update()
         # Trigger lightweight repaint of all visible FrostedGlassCard children (invalidate cached shells too)
         for ch in self.findChildren(QFrame):
@@ -193,6 +203,8 @@ class GlassBackdropWidget(QWidget):
         self._cache_pm = None
         self._cache_glass_pm = None
         self._cache_low_img = None
+        self._cache_tinted_pm = None
+        self._cache_tinted_key = ()
 
     def _ensure_backdrops(self) -> tuple[QPixmap, QPixmap, QImage]:
         t0 = time.perf_counter()
@@ -299,24 +311,43 @@ class GlassBackdropWidget(QWidget):
         tm = get_theme_manager()
         eff_trans = tm.effective_transparency / 100.0
         tint_f = tm.glass_tint / 100.0
+        er = event.rect()
 
-        # Always clear dirty rect to pure transparent first on WA_TranslucentBackground top-level windows
-        # so partial child repaints, modal closes, or 100% transparency NEVER leave doubled/ghost pixels!
-        p = QPainter(self)
-        p.setCompositionMode(QPainter.CompositionMode_Source)
-        p.fillRect(event.rect(), Qt.transparent)
-        p.setCompositionMode(QPainter.CompositionMode_SourceOver)
-
-        # At 100% window transparency, leave the outer window canvas 100% see-through (alpha=0)
-        # so the real Windows/macOS desktop & windows behind KaioScale shine directly through!
-        bg_opacity = max(0.0, min(1.0, (1.0 - eff_trans) * (0.28 + 0.72 * tint_f)))
+        # At 100% transparency + 0% tint, leave outer margin clear (alpha=0) so desktop shows cleanly;
+        # when tint > 0, preserve a soft glass veil so the window silhouette never disappears.
+        if eff_trans >= 0.995 and tint_f <= 0.02:
+            bg_opacity = 0.0
+        else:
+            bg_floor = 0.16 * tint_f
+            bg_opacity = max(0.0, min(1.0, bg_floor + ((1.0 - eff_trans) * (0.28 + 0.72 * tint_f)) * (1.0 - bg_floor)))
         if bg_opacity <= 0.004:
+            p = QPainter(self)
+            p.setCompositionMode(QPainter.CompositionMode_Source)
+            p.fillRect(er, Qt.transparent)
             p.end()
             return
 
+        # Build cached tinted backdrop BEFORE opening QPainter(self) (zero nested QPainter!)
         pm = self.backdrop_pixmap()
-        p.setOpacity(bg_opacity)
-        p.drawPixmap(0, 0, pm)
+        tkey = (int(pm.cacheKey()), int(round(bg_opacity * 255.0)))
+        if self._cache_tinted_pm is None or self._cache_tinted_key != tkey:
+            if bg_opacity >= 0.996:
+                self._cache_tinted_pm = pm
+            else:
+                tpm = QPixmap(pm.size())
+                tpm.fill(Qt.transparent)
+                tp = QPainter(tpm)
+                tp.setOpacity(bg_opacity)
+                tp.drawPixmap(0, 0, pm)
+                tp.end()
+                self._cache_tinted_pm = tpm
+            self._cache_tinted_key = tkey
+
+        # Direct CompositionMode_Source overwrite clears any stale translucent pixels AND avoids per-frame alpha blending!
+        p = QPainter(self)
+        p.setCompositionMode(QPainter.CompositionMode_Source)
+        p.drawPixmap(er, self._cache_tinted_pm, er)
+        p.setCompositionMode(QPainter.CompositionMode_SourceOver)
 
         # Ultra-subtle ambient light motes (Alta/Media quality, respects Reduce Motion)
         if not tm.reduce_motion and tm.effective_quality == "high" and tm.fx_intensity > 25 and bg_opacity > 0.08:
@@ -486,18 +517,19 @@ def paint_frosted_surface(
                 int(round(c_bot.blue() * (1.0 - mix) + t_col.blue() * mix)),
                 c_bot.alpha(),
             )
-        # Smooth, immediately responsive opacity curve across 0%..100% transparency + tint_f
-        tint_scale = 0.55 + 0.45 * tint_f
+        # Smooth, immediately responsive opacity curve across 0%..100% transparency + tint_f:
+        #   0% transparency -> ~96% crisp opaque frosted glass
+        #  36% transparency -> balanced ~74% translucent Liquid Glass
+        # 100% transparency -> ~35%..47% airy crystal glass (clearly translucent, NEVER vanishes!)
         if trans_f <= 0.02:
-            a_top = int(round(234 + 14 * tint_f))
-            a_bot = int(round(224 + 16 * tint_f))
+            a_top = int(round(236 + 12 * tint_f))
+            a_bot = int(round(226 + 14 * tint_f))
         else:
-            curve = (1.0 - trans_f) ** 1.25
-            floor_a = 22.0 * tint_f * (1.0 - 0.55 * trans_f)
-            a_top = int(round((244.0 * curve * tint_scale) + floor_a))
-            a_bot = int(round((228.0 * curve * tint_scale) + floor_a * 0.8))
-            if trans_f >= 0.995 and tint_f <= 0.02:
-                a_top, a_bot = 0, 0
+            curve = (1.0 - trans_f) ** 1.15
+            floor_top = 88.0 + 34.0 * tint_f
+            floor_bot = 74.0 + 30.0 * tint_f
+            a_top = int(round(floor_top + (244.0 - floor_top) * curve))
+            a_bot = int(round(floor_bot + (232.0 - floor_bot) * curve))
         c_top.setAlpha(max(0, min(250, a_top)))
         c_bot.setAlpha(max(0, min(246, a_bot)))
         if c_top.alpha() > 0 or c_bot.alpha() > 0:

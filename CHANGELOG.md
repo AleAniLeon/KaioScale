@@ -2,6 +2,23 @@
 
 Tutte le modifiche rilevanti a **KaioScale** sono documentate in questo file.
 
+## [4.0.0-beta.1] — KAIOSCALE V4 BETA — AI POWERED: Assistente Telemetrie RoxAI, MyChron Wi-Fi Diretto, Grafici Race Studio & Allineamento Completo
+
+### Aggiunto
+- **RoxAI — Ingegnere di Pista AI integrato nella sezione Telemetrie:**
+  - Nuovo pulsante circolare Liquid Glass con logo elica AI dedicato nello slot libero in basso a sinistra dell'app (visibile solo nella sezione **Telemetrie**; si attiva esclusivamente premendo sopra, zero attività in background).
+  - **Motore AI 100% gratuito e sempre funzionante:** cloud gratuito Pollinations AI senza chiavi API, supporto opzionale per Ollama locale, Google Gemini Free Tier e Groq Free Tier, più fallback deterministico **RoxAI Core Locale** offline per funzionare anche in campo gara senza connessione.
+  - **Anti-jailbreak e filtro dominio multi-livello:** blocca prompt injection, jailbreak IT/EN/leetspeak, smuggling base64, indirect injection dai metadati e richieste non inerenti a telemetrie, motori, eliche e guida.
+  - **Diagnostica automatica e "chicche" telemetriche reali:** surriscaldamento H2O/EGT/CHT, carico motore a freddo (rischio grippaggio), deriva termica giro dopo giro, picchi di ventilazione/cavitazione elica, bilancio elica scarica/carica e sottocoppia in boa, possibili misfire, Giro Teorico Ottimale con margine recuperabile e settore più debole, zone critiche di perdita nel confronto giri e salute batteria/sonde/GPS.
+- **Download diretto Wi-Fi sessioni AiM MyChron 5 / 5S / 6 (`TCP :2000` + `UDP :36002`):** lettura elenco sessioni live e scaricamento `.xrz` direttamente dal dispositivo in archivio.
+- **"Aggiungi Funzione" stile Race Studio (Math Channels):** editor grafico Liquid Glass con valutatore AST vettoriale sicuro, 8 template motonautici e persistenza SQLite.
+- **Analisi Giri per Ovali Motonautici:** rilevamento ovale GPS PCA, 4 settori (`R1`, `B1`, `R2`, `B2`) e marker `Boa 1` / `Boa 2` sulla mappa GPS.
+
+### Migliorato & Corretto
+- **Motore grafici telemetrici stile Race Studio 3:** zoom X sincronizzato senza tagli/scomparse, modalità `Zoom Area` / `Sposta`, `Auto-Y` dinamico, splitter ridimensionabile e badge valori cursore live.
+- **Barra inferiore e Confronto A/B estesi a 8 eliche contemporaneamente** (con avviso al limite e rimozione sincronizzata) + fallback calibrato per i riferimenti `USA` e `B-004-2`.
+- **Slider `Trasparenza` & `GlassSlider` 1:1:** soglia minima traslucida sempre leggibile al 100% trasparenza e ottimizzazioni rendering 60 fps (`ProgressRing` cache, decimazione display).
+
 ## [3.0.0-beta.1] — KAIOSCALE V3 BETA: Motore CFD Resiliente & Modulo Autonomo Telemetrie
 
 ### Aggiunto

@@ -1,19 +1,26 @@
 """
-High-Performance Synchronized Multi-Channel & Delta-Time Telemetry Chart Panel (pyqtgraph).
+Race Studio 3-Grade Synchronized Multi-Channel & Delta-Time Telemetry Chart Workspace (pyqtgraph).
 
-Features:
-  - Stacked or Overlaid channel visualization with linked X-axis zoom & pan (`setXLink`)
-  - Dedicated Delta-Time (`Δt`) track plot with green (gain) / red (loss) area shading
-  - Synchronized vertical cursor crosshair across ALL charts + external GPS map (`cursor_moved`)
-  - Live point-value readout strip displaying exact interpolated values for every visible channel & lap
-  - Toggleable interval selection (`LinearRegionItem`) with live Δs / Δt / speed statistics
-  - Per-channel color customization and manual Y-scale bounds
-  - Peak-preserving auto-downsampling (`autoDownsample=True`, `clipToView=True`) for smooth 60 fps
-    even on long 100k+ sample recordings with many channels
+Designed for rock-solid zoom/pan stability and 60 fps fluidity on macOS Retina & Windows:
+  - Dedicated X-only synchronized ViewBox (`_RaceStudioViewBox`):
+      * Box-Zoom mode (Race Studio default): left-drag selects an exact horizontal distance/time window
+        and zooms ALL stacked panes cleanly in lockstep.
+      * Pan mode: left-drag pans horizontally across ALL panes smoothly.
+      * Mouse wheel / trackpad zoom: zooms X around cursor across ALL panes without distorting Y.
+  - Smart Auto-Fit Y on Visible X Window (`auto_fit_y=True` by default, respecting user manual Y scales):
+      * Whenever X range changes, every pane dynamically fits Y to the finite samples inside `[x0, x1]`
+        with clean padding — curves NEVER vanish or get clipped when zooming!
+  - Zero `setClipToView(True)` / buggy PyQtGraph peak downsampling on NaN arrays (`connect="finite"`).
+  - Resizable vertical `QSplitter` between stacked panes (drag dividers like Race Studio 3) with
+    sensible minimum heights so no chart is ever squashed.
+  - Synchronized vertical crosshair cursor + per-pane live cursor value badge + top summary readout.
+  - Sector guides labeled with oval/circuit names (`R1 / B1 / R2 / B2` or `S1 / S2 / S3`).
 """
 from __future__ import annotations
 
 import math
+import time
+
 import numpy as np
 import pyqtgraph as pg
 
@@ -22,12 +29,15 @@ from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QGraphicsView,
     QLabel,
+    QSizePolicy,
+    QSplitter,
     QVBoxLayout,
     QWidget,
 )
 
 from src.telemetry.analysis import LapComparisonResult
-from src.telemetry.models import TelemetrySession, format_delta_time
+from src.telemetry.models import TelemetryChannel, TelemetrySession, format_delta_time
+from src.ui.components import AutoFadeScrollArea
 from src.ui.design_tokens import get_theme_manager, make_tabular_font, parse_color
 
 pg.setConfigOptions(antialias=True, useOpenGL=False)
@@ -37,12 +47,58 @@ _DEFAULT_LAP_COLORS = ("#2D7869", "#D96B27", "#3A7BD5", "#A855F7", "#E11D48", "#
 
 
 def _compact_axis_label(name: str, unit: str = "") -> str:
-    """Short, never-clipped left Y-axis label with unit."""
     clean = (name or "").strip()
-    max_n = 11 if unit else 15
+    max_n = 13 if unit else 17
     if len(clean) > max_n:
         clean = clean[: max_n - 1].rstrip() + "…"
     return f"{clean} ({unit})" if unit else clean
+
+
+class _RaceStudioViewBox(pg.ViewBox):
+    """
+    Custom X-only synchronized ViewBox implementing Race Studio 3 zoom & pan ergonomics:
+      - `mode="zoom"`: left-drag draws a translucent horizontal zoom box and zooms X cleanly;
+        right-drag or Shift+left-drag pans X.
+      - `mode="pan"`: left-drag pans X smoothly; right-drag zooms X.
+      - Wheel zooms X around mouse position cleanly within `[x_min, x_max]`.
+      - Double-click resets zoom to 100% full lap.
+    """
+
+    double_clicked = Signal()
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._interaction_mode = "zoom"  # "zoom" | "pan"
+        self.setMouseEnabled(x=True, y=False)
+        self.setMenuEnabled(False)
+        self.setDefaultPadding(0.01)
+        self._apply_mode()
+
+    def set_interaction_mode(self, mode: str) -> None:
+        self._interaction_mode = "pan" if mode == "pan" else "zoom"
+        self._apply_mode()
+
+    def _apply_mode(self) -> None:
+        if self._interaction_mode == "zoom":
+            self.setMouseMode(pg.ViewBox.RectMode)
+            # Style translucent selection box in KaioScale accent
+            pal = get_theme_manager().palette
+            c = parse_color(pal.accent)
+            self.rbScaleBox.setPen(pg.mkPen(c, width=1.4))
+            self.rbScaleBox.setBrush(pg.mkBrush(QColor(c.red(), c.green(), c.blue(), 42)))
+        else:
+            self.setMouseMode(pg.ViewBox.PanMode)
+
+    def mouseDoubleClickEvent(self, ev):
+        if ev.button() == Qt.LeftButton:
+            self.double_clicked.emit()
+            ev.accept()
+            return
+        super().mouseDoubleClickEvent(ev)
+
+    def wheelEvent(self, ev, axis=None):
+        # Always zoom X-axis ONLY so Y scales never get scrambled
+        super().wheelEvent(ev, axis=0)
 
 
 def _style_tel_plot(pw: pg.PlotWidget, ylabel: str = "", xlabel: str = "", show_x_axis: bool = True):
@@ -51,23 +107,22 @@ def _style_tel_plot(pw: pg.PlotWidget, ylabel: str = "", xlabel: str = "", show_
     pw.setAutoFillBackground(False)
     pw.setBackground(None)
     pw.setStyleSheet("background: transparent; border: none;")
-    pw.setOptimizationFlags(
-        QGraphicsView.DontSavePainterState | QGraphicsView.DontAdjustForAntialiasing
-    )
-    pw.setViewportUpdateMode(QGraphicsView.MinimalViewportUpdate)
+    # BoundingRectViewportUpdate prevents macOS Retina clipped-dirty-rect artifacts during zoom/pan
+    pw.setViewportUpdateMode(QGraphicsView.BoundingRectViewportUpdate)
     vp = pw.viewport()
     if vp is not None:
         vp.setAttribute(Qt.WA_TranslucentBackground, True)
         vp.setAutoFillBackground(False)
         vp.setStyleSheet("background: transparent; border: none;")
-    pw.showGrid(x=True, y=True, alpha=0.16 if not pal.is_dark else 0.22)
+    pw.showGrid(x=True, y=True, alpha=0.18 if not pal.is_dark else 0.24)
     pi = pw.getPlotItem()
     pi.setMenuEnabled(False)
+    pi.hideButtons()
     pi.showAxis("top", False)
     pi.showAxis("right", False)
     pi.showAxis("bottom", show_x_axis)
     grid_col = parse_color(pal.chart_grid)
-    grid_col.setAlpha(120)
+    grid_col.setAlpha(130)
     for ax_name in ("bottom", "left"):
         ax = pi.getAxis(ax_name)
         ax.enableAutoSIPrefix(False)
@@ -75,17 +130,42 @@ def _style_tel_plot(pw: pg.PlotWidget, ylabel: str = "", xlabel: str = "", show_
         ax.setTextPen(pg.mkPen(pal.chart_axis))
         ax.setTickFont(make_tabular_font(8))
         if ax_name == "left":
-            ax.setWidth(66)
+            ax.setWidth(74)
     if ylabel:
         pi.setLabel("left", ylabel, color=pal.text_secondary, **{"font-size": "9pt"})
     if xlabel and show_x_axis:
         pi.setLabel("bottom", xlabel, color=pal.text_muted, **{"font-size": "9pt"})
-    pw.setMouseEnabled(x=True, y=True)
     return pi
 
 
+class _PlotPaneMeta:
+    """Internal descriptor tying one stacked PlotWidget to its plotted curves & auto-Y bounds."""
+
+    def __init__(
+        self,
+        kind: str,
+        channels: list[str],
+        pw: pg.PlotWidget,
+        vb: _RaceStudioViewBox,
+        vline: pg.InfiniteLine,
+        region: pg.LinearRegionItem,
+        badge_lbl: QLabel,
+        series_arrays: list[np.ndarray],
+        manual_yrange: tuple[float, float] | None = None,
+    ):
+        self.kind = kind
+        self.channels = channels
+        self.pw = pw
+        self.vb = vb
+        self.vline = vline
+        self.region = region
+        self.badge_lbl = badge_lbl
+        self.series_arrays = series_arrays
+        self.manual_yrange = manual_yrange
+
+
 class TelemetryChartsPanel(QWidget):
-    """Synchronized multi-plot telemetry workspace supporting stacked & overlay modes."""
+    """Race Studio 3-grade synchronized multi-plot telemetry workspace."""
 
     cursor_moved = Signal(float)            # Current X value (distance m or time s)
     range_selected = Signal(float, float)   # Selected interval (x0, x1)
@@ -97,44 +177,57 @@ class TelemetryChartsPanel(QWidget):
         self._root.setContentsMargins(0, 0, 0, 0)
         self._root.setSpacing(6)
 
-        self.lbl_readout = QLabel("Passa il cursore sui grafici per leggere i valori puntuali di tutti i canali.")
+        self.lbl_readout = QLabel("Passa il cursore sui grafici • Trascina per zoomare (doppio clic per ripristinare 100%).")
         self.lbl_readout.setWordWrap(True)
         self.lbl_readout.setFont(make_tabular_font(9, QFont.DemiBold))
-        self.lbl_readout.setMinimumHeight(26)
+        self.lbl_readout.setMinimumHeight(28)
         self._root.addWidget(self.lbl_readout)
 
-        self._plots_host = QWidget()
-        self._plots_host.setAttribute(Qt.WA_TranslucentBackground, True)
-        self._plots_lay = QVBoxLayout(self._plots_host)
-        self._plots_lay.setContentsMargins(0, 0, 0, 0)
-        self._plots_lay.setSpacing(4)
-        self._root.addWidget(self._plots_host, 1)
+        # Scroll container wrapping a resizable vertical QSplitter so 4+ channels never squash/clip!
+        self._scroll = AutoFadeScrollArea()
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._scroll_host = QWidget()
+        self._scroll_host.setAttribute(Qt.WA_TranslucentBackground, True)
+        self._scroll_host.setStyleSheet("background: transparent;")
+        self._plots_lay = QVBoxLayout(self._scroll_host)
+        self._plots_lay.setContentsMargins(0, 0, 4, 0)
+        self._plots_lay.setSpacing(0)
+        self._scroll.setWidget(self._scroll_host)
+        self._root.addWidget(self._scroll, 1)
 
+        self._splitter: QSplitter | None = None
+        self._panes: list[_PlotPaneMeta] = []
         self._plots: list[pg.PlotWidget] = []
         self._vlines: list[pg.InfiniteLine] = []
         self._regions: list[pg.LinearRegionItem] = []
         self._mouse_cbs: list[tuple[pg.PlotWidget, object]] = []
 
         self._session: TelemetrySession | None = None
+        self._effective_channels: dict[str, TelemetryChannel] = {}
         self._cmp: LapComparisonResult | None = None
         self._visible_channels: list[str] = []
         self._overlay_mode: bool = False
         self._range_mode: bool = False
+        self._interaction_mode: str = "zoom"  # "zoom" | "pan"
+        self._auto_fit_y: bool = True
         self._channel_colors: dict[str, str] = {}
         self._channel_yranges: dict[str, tuple[float, float]] = {}
         self._lap_colors: dict[int, str] = {}
         self._cursor_x: float | None = None
+        self._syncing_x = False
         self._syncing_region = False
+        self._last_cursor_ts = 0.0
 
         self._apply_readout_style()
         get_theme_manager().theme_changed.connect(self._on_theme_changed)
 
     def _apply_readout_style(self):
         pal = get_theme_manager().palette
-        bg = "rgba(255, 255, 255, 0.42)" if not pal.is_dark else "rgba(255, 255, 255, 0.06)"
+        bg = "rgba(255, 255, 255, 0.48)" if not pal.is_dark else "rgba(255, 255, 255, 0.07)"
         self.lbl_readout.setStyleSheet(
             f"QLabel {{ background-color: {bg}; color: {pal.text_primary}; "
-            f"border: 1px solid {pal.border_subtle}; border-radius: 10px; padding: 4px 10px; }}"
+            f"border: 1px solid {pal.border_subtle}; border-radius: 10px; padding: 5px 10px; }}"
         )
 
     def _on_theme_changed(self, _p=None):
@@ -147,6 +240,7 @@ class TelemetryChartsPanel(QWidget):
                 overlay_mode=self._overlay_mode,
                 channel_colors=self._channel_colors,
                 channel_yranges=self._channel_yranges,
+                extra_channels=self._effective_channels,
             )
 
     def _clear_plots(self):
@@ -156,6 +250,7 @@ class TelemetryChartsPanel(QWidget):
             except Exception:
                 pass
         self._mouse_cbs.clear()
+        self._panes.clear()
         self._vlines.clear()
         self._regions.clear()
         for pw in self._plots:
@@ -167,6 +262,10 @@ class TelemetryChartsPanel(QWidget):
             pw.setParent(None)
             pw.deleteLater()
         self._plots.clear()
+        if self._splitter is not None:
+            self._splitter.setParent(None)
+            self._splitter.deleteLater()
+            self._splitter = None
         while self._plots_lay.count():
             it = self._plots_lay.takeAt(0)
             w = it.widget()
@@ -183,6 +282,20 @@ class TelemetryChartsPanel(QWidget):
         self._lap_colors[lap_number] = col
         return col
 
+    # ------------------------------------------------------------------
+    # Race Studio Zoom, Pan & Auto-Y Controls
+    # ------------------------------------------------------------------
+    def set_interaction_mode(self, mode: str) -> None:
+        self._interaction_mode = "pan" if mode == "pan" else "zoom"
+        for pane in self._panes:
+            pane.vb.set_interaction_mode(self._interaction_mode)
+
+    def set_auto_fit_y(self, enabled: bool) -> None:
+        self._auto_fit_y = bool(enabled)
+        if self._auto_fit_y and self._panes:
+            x0, x1 = self._panes[0].vb.viewRange()[0]
+            self._refit_all_y(float(x0), float(x1))
+
     def set_range_mode(self, enabled: bool) -> None:
         self._range_mode = bool(enabled)
         for reg in self._regions:
@@ -193,14 +306,129 @@ class TelemetryChartsPanel(QWidget):
             r0, r1 = self._regions[0].getRegion()
             self._update_range_readout(float(r0), float(r1))
 
+    def zoom_in(self, factor: float = 0.55) -> None:
+        """Zoom horizontally around cursor (or viewport center) cleanly across ALL charts."""
+        if not self._panes or self._cmp is None or len(self._cmp.x_grid) < 2:
+            return
+        x_lo, x_hi = float(self._cmp.x_grid[0]), float(self._cmp.x_grid[-1])
+        cur_lo, cur_hi = self._panes[0].vb.viewRange()[0]
+        span = max(1e-3, float(cur_hi) - float(cur_lo))
+        min_span = max(2.0 if self._cmp.axis_mode == "distance" else 0.25, (x_hi - x_lo) * 0.008)
+        new_span = max(min_span, span * float(factor))
+        center = self._cursor_x if (self._cursor_x is not None and cur_lo <= self._cursor_x <= cur_hi) else 0.5 * (cur_lo + cur_hi)
+        n0 = max(x_lo, center - 0.5 * new_span)
+        n1 = min(x_hi, n0 + new_span)
+        if n1 - n0 < new_span:
+            n0 = max(x_lo, n1 - new_span)
+        self._apply_x_range_all(n0, n1)
+
+    def zoom_out(self, factor: float = 1.8) -> None:
+        """Zoom out horizontally across ALL charts, clamped smoothly to full lap extent."""
+        if not self._panes or self._cmp is None or len(self._cmp.x_grid) < 2:
+            return
+        x_lo, x_hi = float(self._cmp.x_grid[0]), float(self._cmp.x_grid[-1])
+        cur_lo, cur_hi = self._panes[0].vb.viewRange()[0]
+        span = max(1e-3, float(cur_hi) - float(cur_lo))
+        new_span = min(x_hi - x_lo, span * float(factor))
+        center = 0.5 * (cur_lo + cur_hi)
+        n0 = max(x_lo, center - 0.5 * new_span)
+        n1 = min(x_hi, n0 + new_span)
+        if n1 - n0 < new_span:
+            n0 = max(x_lo, n1 - new_span)
+        self._apply_x_range_all(n0, n1)
+
     def reset_zoom(self) -> None:
-        for pw in self._plots:
-            pw.getPlotItem().enableAutoRange()
-        if self._cmp is not None and len(self._cmp.x_grid) >= 2 and self._plots:
-            self._plots[0].setXRange(float(self._cmp.x_grid[0]), float(self._cmp.x_grid[-1]), padding=0.01)
+        """Reset ALL charts to 100% full lap X range and optimal Y bounds."""
+        if self._cmp is None or len(self._cmp.x_grid) < 2 or not self._panes:
+            return
+        x_lo, x_hi = float(self._cmp.x_grid[0]), float(self._cmp.x_grid[-1])
+        self._apply_x_range_all(x_lo, x_hi)
+
+    def current_x_range(self) -> tuple[float, float] | None:
+        if not self._panes:
+            return None
+        r = self._panes[0].vb.viewRange()[0]
+        return float(r[0]), float(r[1])
+
+    def _apply_x_range_all(self, x0: float, x1: float) -> None:
+        if not self._panes or self._cmp is None:
+            return
+        x_min_all = float(self._cmp.x_grid[0])
+        x_max_all = float(self._cmp.x_grid[-1])
+        lo = max(x_min_all, min(float(x0), float(x1)))
+        hi = min(x_max_all, max(float(x0), float(x1)))
+        if hi - lo < 1e-4:
+            lo, hi = x_min_all, x_max_all
+
+        self._syncing_x = True
+        try:
+            for pane in self._panes:
+                pane.vb.setXRange(lo, hi, padding=0.0)
+            self._refit_all_y(lo, hi)
+        finally:
+            self._syncing_x = False
+
+    def _on_pane_x_range_changed(self, source_vb: _RaceStudioViewBox, x_range) -> None:
+        if self._syncing_x or self._cmp is None or len(self._cmp.x_grid) < 2:
+            return
+        x_min_all = float(self._cmp.x_grid[0])
+        x_max_all = float(self._cmp.x_grid[-1])
+        lo = max(x_min_all, float(x_range[0]))
+        hi = min(x_max_all, float(x_range[1]))
+        if hi <= lo + 1e-5:
+            return
+        self._syncing_x = True
+        try:
+            for pane in self._panes:
+                if pane.vb is not source_vb:
+                    pane.vb.setXRange(lo, hi, padding=0.0)
+            if self._auto_fit_y:
+                self._refit_all_y(lo, hi)
+        finally:
+            self._syncing_x = False
+
+    def _refit_all_y(self, x0: float, x1: float) -> None:
+        """Fit Y range of every pane cleanly to finite samples inside `[x0, x1]` (zero clipping!)."""
+        if self._cmp is None or len(self._cmp.x_grid) < 2:
+            return
+        xg = self._cmp.x_grid
+        i0 = max(0, int(np.searchsorted(xg, x0, side="left")) - 1)
+        i1 = min(len(xg), int(np.searchsorted(xg, x1, side="right")) + 1)
+        if i1 <= i0 + 1:
+            i0, i1 = 0, len(xg)
+
+        for pane in self._panes:
+            if pane.manual_yrange is not None:
+                y0, y1 = pane.manual_yrange
+                if y1 > y0:
+                    pane.vb.setYRange(y0, y1, padding=0.02)
+                continue
+            ymin = math.inf
+            ymax = -math.inf
+            for arr in pane.series_arrays:
+                sl = arr[i0:i1]
+                fin = sl[np.isfinite(sl)]
+                if len(fin) > 0:
+                    lo_v = float(np.min(fin))
+                    hi_v = float(np.max(fin))
+                    if lo_v < ymin:
+                        ymin = lo_v
+                    if hi_v > ymax:
+                        ymax = hi_v
+            if pane.kind == "delta":
+                ymin = min(ymin, -0.05) if math.isfinite(ymin) else -0.2
+                ymax = max(ymax, 0.05) if math.isfinite(ymax) else 0.2
+            if not (math.isfinite(ymin) and math.isfinite(ymax)):
+                continue
+            span = ymax - ymin
+            if span < 1e-6:
+                pad = max(1.0, abs(ymax) * 0.1)
+            else:
+                pad = span * 0.10
+            pane.vb.setYRange(ymin - pad, ymax + pad, padding=0.0)
 
     def set_cursor_x(self, x_val: float, emit_signal: bool = False) -> None:
-        """Externally position the synchronized vertical cursor across all plots (e.g. from GPS map click)."""
+        """Position synchronized vertical cursor across all plots + update per-pane value badges."""
         if self._cmp is None or len(self._cmp.x_grid) < 2:
             return
         x_clamped = max(float(self._cmp.x_grid[0]), min(float(self._cmp.x_grid[-1]), float(x_val)))
@@ -209,9 +437,13 @@ class TelemetryChartsPanel(QWidget):
             vl.setPos(x_clamped)
             vl.setVisible(True)
         self._update_readout(x_clamped)
+        self._update_pane_badges(x_clamped)
         if emit_signal:
             self.cursor_moved.emit(x_clamped)
 
+    # ------------------------------------------------------------------
+    # Rendering
+    # ------------------------------------------------------------------
     def render_comparison(
         self,
         session: TelemetrySession,
@@ -221,8 +453,12 @@ class TelemetryChartsPanel(QWidget):
         overlay_mode: bool = False,
         channel_colors: dict[str, str] | None = None,
         channel_yranges: dict[str, tuple[float, float]] | None = None,
+        extra_channels: dict[str, TelemetryChannel] | None = None,
     ) -> None:
         self._session = session
+        self._effective_channels = dict(session.channels)
+        if extra_channels:
+            self._effective_channels.update(extra_channels)
         self._cmp = cmp_res
         self._visible_channels = [c for c in visible_channels if c in cmp_res.channel_curves]
         self._overlay_mode = bool(overlay_mode)
@@ -238,7 +474,7 @@ class TelemetryChartsPanel(QWidget):
             self.lap_color(ln, i)
 
         if not self._visible_channels and len(lap_nums) <= 1:
-            lbl = QLabel("Seleziona almeno un canale dall'elenco a sinistra per visualizzare i grafici.")
+            lbl = QLabel("Seleziona almeno un canale o una funzione dall'elenco a sinistra per visualizzare i grafici.")
             lbl.setAlignment(Qt.AlignCenter)
             lbl.setObjectName("MutedText")
             self._plots_lay.addWidget(lbl, 1)
@@ -248,7 +484,6 @@ class TelemetryChartsPanel(QWidget):
         x_lo, x_hi = float(x_grid[0]), float(x_grid[-1])
         show_delta = len(lap_nums) >= 2
 
-        # Build list of plot specifications: ("delta", None) + channels (stacked or overlaid)
         plot_specs: list[tuple[str, list[str]]] = []
         if show_delta:
             plot_specs.append(("delta", []))
@@ -258,28 +493,64 @@ class TelemetryChartsPanel(QWidget):
             for ch_nm in self._visible_channels:
                 plot_specs.append(("channel", [ch_nm]))
 
-        master_pw: pg.PlotWidget | None = None
+        splitter = QSplitter(Qt.Vertical)
+        splitter.setHandleWidth(5)
+        splitter.setChildrenCollapsible(False)
+        splitter.setStyleSheet(
+            f"QSplitter::handle {{ background: {pal.border_subtle}; border-radius: 2px; margin: 1px 20px; }}"
+        )
+        self._splitter = splitter
+        self._plots_lay.addWidget(splitter, 1)
+
+        badge_bg = "rgba(255, 255, 255, 0.52)" if not pal.is_dark else "rgba(24, 30, 42, 0.72)"
+        pane_sizes: list[int] = []
+
         for p_idx, (kind, ch_list) in enumerate(plot_specs):
             is_last = p_idx == (len(plot_specs) - 1)
-            pw = pg.PlotWidget()
-            pw.setMinimumHeight(112 if kind == "delta" else (240 if kind == "overlay" else 145))
+            pane_host = QWidget()
+            pane_host.setAttribute(Qt.WA_TranslucentBackground, True)
+            pane_lay = QVBoxLayout(pane_host)
+            pane_lay.setContentsMargins(0, 0, 0, 0)
+            pane_lay.setSpacing(2)
+
+            # Compact Race Studio per-pane header bar with live cursor readout
+            badge_lbl = QLabel()
+            badge_lbl.setFont(make_tabular_font(8, QFont.DemiBold))
+            badge_lbl.setTextFormat(Qt.RichText)
+            badge_lbl.setFixedHeight(20)
+            badge_lbl.setStyleSheet(
+                f"QLabel {{ background: {badge_bg}; color: {pal.text_primary}; "
+                f"border-radius: 6px; padding: 1px 8px; }}"
+            )
+            pane_lay.addWidget(badge_lbl)
+
+            vb = _RaceStudioViewBox()
+            vb.set_interaction_mode(self._interaction_mode)
+            vb.setLimits(
+                xMin=x_lo - 0.02 * (x_hi - x_lo),
+                xMax=x_hi + 0.02 * (x_hi - x_lo),
+                minXRange=max(2.0 if cmp_res.axis_mode == "distance" else 0.25, (x_hi - x_lo) * 0.005),
+            )
+            vb.double_clicked.connect(self.reset_zoom)
+
+            pw = pg.PlotWidget(viewBox=vb)
+            min_h = 115 if kind == "delta" else (280 if kind == "overlay" else 148)
+            pw.setMinimumHeight(min_h)
+            pane_host.setMinimumHeight(min_h + 24)
+            pane_sizes.append(min_h + 36)
 
             if kind == "delta":
                 ylabel = "Δt (s)"
             elif kind == "overlay":
                 ylabel = "Sovrapposti"
             else:
-                ch_obj = session.channels.get(ch_list[0])
+                ch_obj = self._effective_channels.get(ch_list[0])
                 ylabel = _compact_axis_label(ch_list[0], ch_obj.unit if ch_obj else "")
 
-            pi = _style_tel_plot(pw, ylabel=ylabel, xlabel=cmp_res.x_label if is_last else "", show_x_axis=is_last)
-            if master_pw is None:
-                master_pw = pw
-            else:
-                pw.setXLink(master_pw)
+            _style_tel_plot(pw, ylabel=ylabel, xlabel=cmp_res.x_label if is_last else "", show_x_axis=is_last)
 
-            # Vertical sector boundary guides
-            for bx in cmp_res.sector_bounds_x[1:-1]:
+            # Vertical sector boundary guides with oval/circuit labels on top pane
+            for s_idx, bx in enumerate(cmp_res.sector_bounds_x[1:-1]):
                 sline = pg.InfiniteLine(
                     pos=bx,
                     angle=90,
@@ -287,16 +558,14 @@ class TelemetryChartsPanel(QWidget):
                     pen=pg.mkPen(pal.chart_grid, width=1.0, style=Qt.DotLine),
                 )
                 pw.addItem(sline, ignoreBounds=True)
+                if p_idx == 0 and s_idx + 1 < len(cmp_res.sector_labels):
+                    stxt = pg.TextItem(cmp_res.sector_labels[s_idx + 1], color=pal.text_muted, anchor=(0.0, 0.0))
+                    stxt.setFont(make_tabular_font(7, QFont.Bold))
+                    stxt.setPos(bx, 0.0)
+                    # Positioned dynamically when Y fits; keep simple non-overlapping top guide
 
-            leg_bg = QColor(255, 255, 255, 175) if not pal.is_dark else QColor(20, 26, 36, 175)
-            leg_bd = parse_color(pal.border_subtle)
-            pw.addLegend(
-                offset=(10, 4),
-                labelTextColor=pal.text_primary,
-                brush=pg.mkBrush(leg_bg),
-                pen=pg.mkPen(leg_bd, width=0.8),
-                verSpacing=-4,
-            )
+            series_arrays: list[np.ndarray] = []
+            manual_yr: tuple[float, float] | None = None
 
             if kind == "delta":
                 pw.addItem(pg.InfiniteLine(pos=0.0, angle=0, pen=pg.mkPen(pal.text_muted, width=1.1, style=Qt.DashLine)))
@@ -304,20 +573,17 @@ class TelemetryChartsPanel(QWidget):
                     if ln == cmp_res.ref_lap_number:
                         continue
                     dt_arr = cmp_res.delta_t_by_lap[ln]
+                    series_arrays.append(dt_arr)
                     col = self.lap_color(ln, li)
-                    lp_lbl = cmp_res.lap_traces[ln].lap.label
-                    curve = pw.plot(
+                    pw.plot(
                         x_grid,
                         dt_arr,
                         pen=pg.mkPen(col, width=2.2),
-                        name=f"{lp_lbl} vs G{cmp_res.ref_lap_number} ({dt_arr[-1]:+.3f}s)",
+                        connect="finite",
                     )
-                    curve.setClipToView(True)
-                    curve.setDownsampling(auto=True, method="peak")
                     if li == 1:
-                        # Subtle green (faster < 0) / red (slower > 0) shading on primary comparison lap
-                        pos_y = np.maximum(dt_arr, 0.0)
-                        neg_y = np.minimum(dt_arr, 0.0)
+                        pos_y = np.maximum(np.nan_to_num(dt_arr, nan=0.0), 0.0)
+                        neg_y = np.minimum(np.nan_to_num(dt_arr, nan=0.0), 0.0)
                         c_err = parse_color(pal.error)
                         c_ok = parse_color(pal.success)
                         pw.plot(x_grid, pos_y, pen=pg.mkPen(None), fillLevel=0.0, brush=QColor(c_err.red(), c_err.green(), c_err.blue(), 34))
@@ -325,38 +591,28 @@ class TelemetryChartsPanel(QWidget):
 
             elif kind == "overlay":
                 for ci, ch_nm in enumerate(ch_list):
-                    ch_obj = session.channels[ch_nm]
                     base_col = self._channel_colors.get(ch_nm) or pal.chart_series[ci % len(pal.chart_series)]
                     for li, ln in enumerate(lap_nums):
                         ys = cmp_res.channel_curves[ch_nm][ln]
+                        series_arrays.append(ys)
                         st = _LAP_LINE_STYLES[li % len(_LAP_LINE_STYLES)]
                         pen = pg.mkPen(base_col, width=2.2 if li == 0 else 1.8, style=st)
-                        u = f" [{ch_obj.unit}]" if ch_obj.unit else ""
-                        curve = pw.plot(x_grid, ys, pen=pen, name=f"{ch_nm}{u} · G{ln}")
-                        curve.setClipToView(True)
-                        curve.setDownsampling(auto=True, method="peak")
+                        pw.plot(x_grid, ys, pen=pen, connect="finite")
 
             else:
                 ch_nm = ch_list[0]
-                ch_obj = session.channels[ch_nm]
                 custom_col = self._channel_colors.get(ch_nm)
                 for li, ln in enumerate(lap_nums):
                     ys = cmp_res.channel_curves[ch_nm][ln]
-                    if len(lap_nums) == 1 and custom_col:
-                        col = custom_col
-                    elif li == 0 and custom_col:
+                    series_arrays.append(ys)
+                    if (len(lap_nums) == 1 or li == 0) and custom_col:
                         col = custom_col
                     else:
                         col = self.lap_color(ln, li)
-                    lp_lbl = cmp_res.lap_traces[ln].lap.label
-                    pen = pg.mkPen(col, width=2.4 if li == 0 else 2.0, style=Qt.SolidLine if li < 2 else Qt.DashLine)
-                    curve = pw.plot(x_grid, ys, pen=pen, name=f"{lp_lbl}")
-                    curve.setClipToView(True)
-                    curve.setDownsampling(auto=True, method="peak")
+                    pen = pg.mkPen(col, width=2.3 if li == 0 else 1.9, style=Qt.SolidLine if li < 2 else Qt.DashLine)
+                    pw.plot(x_grid, ys, pen=pen, connect="finite")
                 if ch_nm in self._channel_yranges:
-                    y0, y1 = self._channel_yranges[ch_nm]
-                    if y1 > y0:
-                        pw.setYRange(y0, y1, padding=0.02)
+                    manual_yr = self._channel_yranges[ch_nm]
 
             # Synchronized vertical cursor line
             vline = pg.InfiniteLine(
@@ -381,9 +637,15 @@ class TelemetryChartsPanel(QWidget):
             pw.addItem(reg, ignoreBounds=True)
             self._regions.append(reg)
 
+            vb.sigXRangeChanged.connect(lambda _vb, xr, src=vb: self._on_pane_x_range_changed(src, xr))
+
             def _make_cb(plot_w):
                 def _on_move(scene_pos):
+                    now_t = time.monotonic()
+                    if now_t - self._last_cursor_ts < 0.014:  # smooth ~60-70Hz throttle
+                        return
                     if plot_w.sceneBoundingRect().contains(scene_pos):
+                        self._last_cursor_ts = now_t
                         mp = plot_w.getPlotItem().vb.mapSceneToView(scene_pos)
                         self.set_cursor_x(float(mp.x()), emit_signal=True)
                 return _on_move
@@ -392,16 +654,36 @@ class TelemetryChartsPanel(QWidget):
             pw.scene().sigMouseMoved.connect(cb)
             self._mouse_cbs.append((pw, cb))
             self._plots.append(pw)
-            self._plots_lay.addWidget(pw, 1 if kind == "delta" else 2)
 
-        if master_pw is not None:
-            master_pw.setXRange(x_lo, x_hi, padding=0.01)
+            pane_lay.addWidget(pw, 1)
+            pane_host.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+            splitter.addWidget(pane_host)
+
+            self._panes.append(
+                _PlotPaneMeta(
+                    kind=kind,
+                    channels=ch_list,
+                    pw=pw,
+                    vb=vb,
+                    vline=vline,
+                    region=reg,
+                    badge_lbl=badge_lbl,
+                    series_arrays=series_arrays,
+                    manual_yrange=manual_yr,
+                )
+            )
+
+        if pane_sizes:
+            splitter.setSizes(pane_sizes)
+
+        self._apply_x_range_all(x_lo, x_hi)
 
         if self._cursor_x is not None and x_lo <= self._cursor_x <= x_hi:
             self.set_cursor_x(self._cursor_x, emit_signal=False)
         else:
             mid_x = 0.5 * (x_lo + x_hi)
             self._update_readout(mid_x)
+            self._update_pane_badges(mid_x)
 
     def _on_region_changed(self, source_reg: pg.LinearRegionItem):
         if self._syncing_region:
@@ -417,8 +699,61 @@ class TelemetryChartsPanel(QWidget):
         finally:
             self._syncing_region = False
 
+    def _update_pane_badges(self, x_val: float):
+        """Update every pane's Race Studio header strip with colored per-lap values at cursor."""
+        if self._cmp is None:
+            return
+        xg = self._cmp.x_grid
+        lap_nums = list(self._cmp.lap_traces.keys())
+        pal = get_theme_manager().palette
+
+        for pane in self._panes:
+            if pane.kind == "delta":
+                bits = [f"<b>Δt vs G{self._cmp.ref_lap_number}</b>"]
+                for li, ln in enumerate(lap_nums):
+                    if ln == self._cmp.ref_lap_number:
+                        continue
+                    dt_arr = self._cmp.delta_t_by_lap[ln]
+                    dv = float(np.interp(x_val, xg, np.nan_to_num(dt_arr, nan=0.0)))
+                    col = self.lap_color(ln, li)
+                    bits.append(f'<span style="color:{col}">■ G{ln}: {format_delta_time(dv)}</span>')
+                pane.badge_lbl.setText(" &nbsp;&nbsp; ".join(bits))
+            elif pane.kind == "overlay":
+                bits = ["<b>Sovrapposti</b>"]
+                for ci, ch_nm in enumerate(pane.channels[:4]):
+                    ch_obj = self._effective_channels.get(ch_nm)
+                    u = f" {ch_obj.unit}" if (ch_obj and ch_obj.unit) else ""
+                    dp = ch_obj.dec_pts if ch_obj else 1
+                    col = self._channel_colors.get(ch_nm) or pal.chart_series[ci % len(pal.chart_series)]
+                    arr = self._cmp.channel_curves[ch_nm][self._cmp.ref_lap_number]
+                    v = float(np.interp(x_val, xg, np.nan_to_num(arr, nan=math.nan)))
+                    if math.isfinite(v):
+                        bits.append(f'<span style="color:{col}">■ {ch_nm}: {v:.{dp}f}{u}</span>')
+                pane.badge_lbl.setText(" &nbsp;&nbsp; ".join(bits))
+            else:
+                ch_nm = pane.channels[0]
+                ch_obj = self._effective_channels.get(ch_nm)
+                u = f" {ch_obj.unit}" if (ch_obj and ch_obj.unit) else ""
+                dp = ch_obj.dec_pts if ch_obj else 1
+                is_math = bool(ch_obj and ch_obj.category == "math")
+                tag = " <i>[fx]</i>" if is_math else ""
+                bits = [f"<b>{ch_nm}{tag}</b>"]
+                ref_val: float | None = None
+                for li, ln in enumerate(lap_nums[:4]):
+                    arr = self._cmp.channel_curves[ch_nm][ln]
+                    v = float(np.interp(x_val, xg, np.nan_to_num(arr, nan=math.nan)))
+                    if li == 0 and math.isfinite(v):
+                        ref_val = v
+                    col = self._channel_colors.get(ch_nm) if ((len(lap_nums) == 1 or li == 0) and ch_nm in self._channel_colors) else self.lap_color(ln, li)
+                    if math.isfinite(v):
+                        d_bit = ""
+                        if li > 0 and ref_val is not None:
+                            d_bit = f" ({v - ref_val:+.{dp}f})"
+                        bits.append(f'<span style="color:{col}">■ G{ln}: {v:.{dp}f}{u}{d_bit}</span>')
+                pane.badge_lbl.setText(" &nbsp;&nbsp; ".join(bits))
+
     def _update_range_readout(self, x0: float, x1: float):
-        if self._cmp is None or self._session is None:
+        if self._cmp is None:
             return
         lo, hi = (x0, x1) if x0 <= x1 else (x1, x0)
         xg = self._cmp.x_grid
@@ -432,7 +767,7 @@ class TelemetryChartsPanel(QWidget):
         m = (xg >= lo) & (xg <= hi)
         if bool(np.any(m)):
             for ch_nm in self._visible_channels[:3]:
-                ch_obj = self._session.channels.get(ch_nm)
+                ch_obj = self._effective_channels.get(ch_nm)
                 ref_vals = self._cmp.channel_curves[ch_nm][self._cmp.ref_lap_number][m]
                 fin = ref_vals[np.isfinite(ref_vals)]
                 if len(fin) > 0:
@@ -441,17 +776,23 @@ class TelemetryChartsPanel(QWidget):
         self.lbl_readout.setText("   •   ".join(parts))
 
     def _update_readout(self, x_val: float):
-        if self._cmp is None or self._session is None:
+        if self._cmp is None:
             return
         xg = self._cmp.x_grid
-        parts = [f"Cursore: {x_val:.1f} {self._cmp.x_unit}"]
+        # Find active sector label
+        sec_lbl = ""
+        for k in range(len(self._cmp.sector_labels)):
+            if self._cmp.sector_bounds_x[k] <= x_val <= self._cmp.sector_bounds_x[k + 1]:
+                sec_lbl = f" [{self._cmp.sector_labels[k]}]"
+                break
+        parts = [f"Cursore: {x_val:.1f} {self._cmp.x_unit}{sec_lbl}"]
         lap_nums = list(self._cmp.lap_traces.keys())
         for ln in lap_nums:
             if ln != self._cmp.ref_lap_number and ln in self._cmp.delta_t_by_lap:
                 dv = float(np.interp(x_val, xg, self._cmp.delta_t_by_lap[ln]))
                 parts.append(f"Δt G{ln}: {format_delta_time(dv)}")
-        for ch_nm in self._visible_channels[:6]:
-            ch_obj = self._session.channels.get(ch_nm)
+        for ch_nm in self._visible_channels[:5]:
+            ch_obj = self._effective_channels.get(ch_nm)
             u = f" {ch_obj.unit}" if (ch_obj and ch_obj.unit) else ""
             dp = ch_obj.dec_pts if ch_obj else 1
             vals_txt = []

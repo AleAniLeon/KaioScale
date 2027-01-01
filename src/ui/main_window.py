@@ -39,17 +39,25 @@ from src.core.config import (
 )
 from src.core.version import APP_RELEASE_NAME, APP_VERSION, APP_VERSION_SHORT
 from src.core.updater import UpdateCheckWorker
-from src.geometry.step_loader import load_propeller_file
+from src.geometry.step_loader import (
+    is_builtin_reference_key,
+    load_propeller_file,
+    load_reference_propeller,
+)
 from src.geometry.stl_export import export_aligned_stl
 from src.cfd.runner import CFDCacheManager, CFDBatchWorker
 from src.physics import run_full_physics_suite
 from src.export import export_results_csv, export_results_json, export_results_pdf
 
 from .design_tokens import STATUS_BAR_HEIGHT, get_theme_manager
-from .frameless_window import FramelessGlassWindowMixin, build_window_caption_buttons
+from .frameless_window import (
+    FramelessGlassWindowMixin,
+    build_window_caption_buttons,
+    toggle_window_fullscreen_or_maximize,
+)
 from .glass_engine import GlassBackdropWidget, FrostedGlassCard
 from .logo import BrandLogoMark, render_logo_icon
-from .mica import apply_window_backdrop
+from .mica import apply_window_backdrop, set_macos_fullscreen_presentation
 from .components import (
     AnimatedTabHost,
     GlassButton,
@@ -97,6 +105,9 @@ def _is_headless() -> bool:
     return os.environ.get("QT_QPA_PLATFORM") == "offscreen" or "--smoke-test" in sys.argv
 
 
+MAX_COMPARISON_PROPELLERS = 8
+
+
 class _PropLoadWorker(QThread):
     finished_prop = Signal(int, object, str, str, bool)
 
@@ -108,9 +119,14 @@ class _PropLoadWorker(QThread):
 
     def run(self):
         try:
-            if not os.path.isfile(self.path):
-                raise FileNotFoundError(f"File elica non trovato: {self.path}")
-            pd = load_propeller_file(self.path)
+            if str(self.path).lower().startswith("builtin://") or (
+                not os.path.isfile(self.path) and is_builtin_reference_key(self.path)
+            ):
+                pd = load_reference_propeller(self.path)
+            else:
+                if not os.path.isfile(self.path):
+                    raise FileNotFoundError(f"File elica non trovato: {self.path}")
+                pd = load_propeller_file(self.path)
             self.finished_prop.emit(self.seq, pd, self.path, "", self.auto_sim)
         except Exception as e:
             log.exception("Errore caricamento asincrono elica '%s'", self.path)
@@ -161,10 +177,10 @@ class _CompareLoadWorker(QThread):
             mesh_q = self.cfg.get("mesh_quality", "standard")
             use_cache = bool(self.cfg.get("use_cfd_cache", True))
             for fname in self.filenames:
-                ep = get_examples_dir() / fname
-                if not ep.exists():
+                try:
+                    pd = load_reference_propeller(fname)
+                except FileNotFoundError:
                     continue
-                pd = load_propeller_file(str(ep))
                 mkey = (pd["geom_hash"], cfg_sig)
                 if mkey in self.sim_memo:
                     sim = self.sim_memo[mkey]
@@ -229,6 +245,7 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
         self._comparison_items: list[dict] = []
         self._revealed_tabs: set[int] = set()
         self._last_easy_sig: tuple | None = None
+        self._rox_ai_dialog = None
 
         self._sim_config = copy.deepcopy(DEFAULT_SIM_CONFIG)
         self._sim_config["cpu_cores"] = detect_default_mpi_cores()
@@ -276,8 +293,8 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
         # =====================================================================
         hdr = FrostedGlassCard(radius=24, elevated=True)
         hl = QHBoxLayout(hdr)
-        hl.setContentsMargins(12, 7, 10, 7)
-        hl.setSpacing(6)
+        hl.setContentsMargins(10, 7, 10, 7)
+        hl.setSpacing(5)
 
         self._brand = BrandLogoMark(icon_size=32, show_subtitle=False)
         hl.addWidget(self._brand)
@@ -422,9 +439,31 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
         super().showEvent(event)
         self._ensure_win32_frame_styles()
         apply_window_backdrop(self, is_dark=get_theme_manager().palette.is_dark, transient=False)
-        if not _is_headless() and not self._desktop_lum_timer.isActive():
+        if os.name == "nt" and not _is_headless() and not self._desktop_lum_timer.isActive():
             self._desktop_lum_timer.start()
             QTimer.singleShot(150, self._poll_desktop_luminance)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if sys.platform == "darwin" and not _is_headless() and hasattr(self, "_glass_sync_timer"):
+            self._glass_sync_timer.start()
+
+    def changeEvent(self, event):
+        from PySide6.QtCore import QEvent
+
+        super().changeEvent(event)
+        if event.type() in (QEvent.ActivationChange, QEvent.WindowStateChange):
+            bd = getattr(self, "backdrop", None)
+            if bd is not None and hasattr(bd, "set_window_active"):
+                bd.set_window_active(self.isActiveWindow() and not self.isMinimized())
+            if sys.platform == "darwin" and not _is_headless():
+                is_fs_active = bool(self.isFullScreen() and self.isActiveWindow() and not self.isMinimized())
+                set_macos_fullscreen_presentation(self, is_fs_active)
+                if event.type() == QEvent.WindowStateChange and hasattr(self, "_glass_sync_timer"):
+                    self._glass_sync_timer.start()
+            btn_max = getattr(self, "btn_win_max", None)
+            if btn_max is not None:
+                btn_max.update()
 
     def _on_glass_settings_changed(self):
         if _is_headless():
@@ -442,7 +481,9 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
     def _wire_signals(self):
         self.tabs.currentChanged.connect(self._on_tab_changed)
         self.tabs.bottom_bar.propeller_selected.connect(self._on_bottom_bar_prop_selected)
-        self.tabs.bottom_bar.add_file_clicked.connect(self.tab_prop._browse_file)
+        self.tabs.bottom_bar.propeller_removed.connect(self._on_bottom_bar_prop_removed)
+        self.tabs.bottom_bar.add_file_clicked.connect(self._on_bottom_bar_add_clicked)
+        self.tabs.rox_ai_button.clicked.connect(self._open_rox_ai_assistant)
 
         self.tab_prop.load_file_requested.connect(lambda p: self._load_prop_path(p, auto_sim=True))
         self.tab_prop.load_example_requested.connect(lambda fn: self._load_example_prop(fn, auto_sim=True))
@@ -471,7 +512,9 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
         self.tab_exp.export_pdf_requested.connect(self._on_export_pdf)
         self.tab_exp.export_csv_requested.connect(self._on_export_csv)
         self.tab_exp.export_json_requested.connect(self._on_export_json)
-        self.tab_tel.toast_requested.connect(lambda msg, kind: self.toasts.show_toast(msg, kind=kind))
+        self.tab_tel.toast_requested.connect(
+            lambda msg, kind: self.toasts.show_toast(msg, kind=kind)
+        )
 
         self.easy_view.select_example_requested.connect(lambda fn: self._load_example_prop(fn, auto_sim=True))
         self.easy_view.load_custom_file_requested.connect(lambda p: self._load_prop_path(p, auto_sim=True))
@@ -485,9 +528,56 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
             sc.activated.connect(lambda idx=i: self.tabs.setCurrentIndex(idx))
         sc_set = QShortcut(QKeySequence("Ctrl+,"), self)
         sc_set.activated.connect(self._open_settings_dialog)
+        sc_fs = QShortcut(QKeySequence.FullScreen, self)
+        sc_fs.activated.connect(lambda: toggle_window_fullscreen_or_maximize(self))
+        sc_f11 = QShortcut(QKeySequence("F11"), self)
+        sc_f11.activated.connect(lambda: toggle_window_fullscreen_or_maximize(self))
+        sc_esc = QShortcut(QKeySequence("Escape"), self)
+        sc_esc.activated.connect(self._exit_fullscreen_if_active)
+
+    def _exit_fullscreen_if_active(self):
+        if self.isFullScreen():
+            toggle_window_fullscreen_or_maximize(self)
+
+    def _warn_propeller_slot_limit(self):
+        msg = (
+            f"Puoi tenere al massimo {MAX_COMPARISON_PROPELLERS} eliche contemporaneamente "
+            f"nella barra e nel confronto.\n\n"
+            f"Rimuovine una dal confronto (o fai clic destro su un'elica nella barra in basso) "
+            f"prima di aggiungerne un'altra."
+        )
+        self.toasts.show_toast(
+            f"Limite {MAX_COMPARISON_PROPELLERS} eliche raggiunto: rimuovine una dal confronto.",
+            kind="warning",
+            duration_ms=4200,
+        )
+        if not _is_headless():
+            GlassDialog.show_warning(self, f"Limite {MAX_COMPARISON_PROPELLERS} Eliche Raggiunto", msg)
+
+    def _on_bottom_bar_add_clicked(self):
+        if self.tabs.bottom_bar.count() >= MAX_COMPARISON_PROPELLERS:
+            self._warn_propeller_slot_limit()
+            return
+        self.tab_prop._browse_file()
+
+    def _on_bottom_bar_prop_removed(self, label: str, key: str):
+        before = len(self._comparison_items)
+        lbl_l = str(label or "").strip().lower()
+        key_l = str(key or "").strip().lower()
+        self._comparison_items = [
+            c
+            for c in self._comparison_items
+            if str(c.get("name", "")).strip().lower() != lbl_l
+            and str(c.get("prop_data", {}).get("source_path", "")).strip().lower() != key_l
+        ]
+        if len(self._comparison_items) != before:
+            self.tab_cmp.refresh_comparison(self._comparison_items)
+        self.toasts.show_toast(f"Rimossa '{label}' dalla barra e dal confronto.", kind="info")
 
     def _on_bottom_bar_prop_selected(self, key: str):
-        if os.path.isabs(key) and os.path.isfile(key):
+        if str(key).lower().startswith("builtin://"):
+            self._load_example_prop(key, auto_sim=True)
+        elif os.path.isabs(key) and os.path.isfile(key):
             self._load_prop_path(key, auto_sim=True)
         else:
             self._load_example_prop(key, auto_sim=True)
@@ -632,8 +722,13 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
     def _on_tab_changed(self, idx: int):
         if 0 <= idx < len(_PAGE_TITLES):
             self.lbl_page_title.setText(_PAGE_TITLES[idx])
-        # Keep the Telemetrie section strictly independent of the propeller bottom selector dock
-        self.tabs.bottom_bar.setVisible(idx != 6)
+        # Telemetrie is fully independent from propeller selector dock and exposes the RoxAI orb bottom-left
+        if hasattr(self.tabs, "bottom_bar"):
+            self.tabs.bottom_bar.setVisible(idx != 6)
+        if hasattr(self.tabs, "rox_ai_button"):
+            self.tabs.rox_ai_button.setVisible(idx == 6)
+        if idx != 6 and self._rox_ai_dialog is not None and self._rox_ai_dialog.isVisible():
+            self._rox_ai_dialog.hide()
         if idx == 3:
             self.tab_res.replay_gauge_animations()
         elif idx == 4:
@@ -654,8 +749,27 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
 
     def _refresh_env_badge(self):
         try:
-            from src.cfd.environment import detect_wsl_openfoam, detect_windows_openfoam
             pal = get_theme_manager().palette
+            if sys.platform == "darwin":
+                from src.cfd.environment import detect_docker_openfoam, detect_macos_openfoam
+
+                mac_info = detect_macos_openfoam()
+                doc_info = detect_docker_openfoam()
+                if mac_info.get("available"):
+                    self.btn_env_top.setText("● CFD Mac")
+                    self.btn_env_top.setToolTip("OpenFOAM v2412 nativo macOS attivo e pronto.")
+                    self.btn_env_top.setStyleSheet(f"border-color: {pal.success}; color: {pal.success}; padding: 6px 12px;")
+                elif doc_info.get("available"):
+                    self.btn_env_top.setText("● CFD Docker")
+                    self.btn_env_top.setToolTip("OpenFOAM v2412 via Docker/Colima attivo e pronto.")
+                    self.btn_env_top.setStyleSheet(f"border-color: {pal.success}; color: {pal.success}; padding: 6px 12px;")
+                else:
+                    self.btn_env_top.setText("● CFD Setup")
+                    self.btn_env_top.setToolTip("OpenFOAM macOS non ancora configurato: clicca per configurarlo.")
+                    self.btn_env_top.setStyleSheet(f"border-color: {pal.indigo}; color: {pal.indigo}; padding: 6px 12px;")
+                return
+            from src.cfd.environment import detect_windows_openfoam, detect_wsl_openfoam
+
             win_info = detect_windows_openfoam()
             wsl_info = detect_wsl_openfoam()
             if win_info.get("available"):
@@ -766,21 +880,34 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
             self._load_prop_path(path, auto_sim=auto_sim)
 
     def _load_example_prop(self, filename: str, auto_sim: bool = True, sync_override: bool = False):
-        ep = get_examples_dir() / filename
-        if not ep.exists():
-            self._close_loading_ui()
-            self._show_prop_load_error(
-                str(ep),
-                f"File di riferimento '{filename}' non trovato nella cartella risorse ({get_examples_dir()}).",
-                auto_sim=auto_sim,
-            )
+        clean_name = str(filename or "").strip()
+        if clean_name.lower().startswith("builtin://"):
+            clean_name = clean_name[len("builtin://"):]
+        ep = get_examples_dir() / os.path.basename(clean_name)
+        if ep.exists():
+            self._load_prop_path(str(ep), auto_sim=auto_sim, sync_override=sync_override)
             return
-        self._load_prop_path(str(ep), auto_sim=auto_sim, sync_override=sync_override)
+        if is_builtin_reference_key(clean_name):
+            self._load_prop_path(f"builtin://{os.path.basename(clean_name)}", auto_sim=auto_sim, sync_override=sync_override)
+            return
+        self._close_loading_ui()
+        self._show_prop_load_error(
+            str(ep),
+            f"File di riferimento '{filename}' non trovato nella cartella risorse ({get_examples_dir()}).",
+            auto_sim=auto_sim,
+        )
 
     def _load_prop_path(self, path: str, auto_sim: bool = False, sync_override: bool = False):
+        is_ref_uri = str(path).lower().startswith("builtin://")
+        cand_stem = Path(path[len("builtin://"):] if is_ref_uri else path).stem
+        if not is_ref_uri and self.tabs.bottom_bar.is_full_for(cand_stem, path):
+            self._warn_propeller_slot_limit()
+            self.prop_load_completed.emit(False, "Limite massimo di 8 eliche raggiunto.")
+            return
+
         if sync_override:
             try:
-                pd = load_propeller_file(path)
+                pd = load_reference_propeller(path) if is_ref_uri else load_propeller_file(path)
                 self._finish_load_prop(pd, auto_sim=auto_sim)
                 self.prop_load_completed.emit(True, pd["name"])
             except Exception as e:
@@ -1014,8 +1141,13 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
         if self._prop_data is None or self._last_sim_results is None:
             return
         nm = self._prop_data["name"]
+        cur_h = self._prop_data["geom_hash"]
+        already_in = any(c["prop_data"]["geom_hash"] == cur_h for c in self._comparison_items)
+        if not already_in and len(self._comparison_items) >= MAX_COMPARISON_PROPELLERS:
+            self._warn_propeller_slot_limit()
+            return
         self._comparison_items = [
-            c for c in self._comparison_items if c["prop_data"]["geom_hash"] != self._prop_data["geom_hash"]
+            c for c in self._comparison_items if c["prop_data"]["geom_hash"] != cur_h
         ]
         self._comparison_items.append({
             "name": nm,
@@ -1024,7 +1156,7 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
         })
         self.tab_cmp.refresh_comparison(self._comparison_items)
         self.tabs.setCurrentIndex(4)
-        self.toasts.show_toast(f"'{nm}' aggiunta al confronto A/B.", kind="success")
+        self.toasts.show_toast(f"'{nm}' aggiunta al confronto A/B ({len(self._comparison_items)}/{MAX_COMPARISON_PROPELLERS}).", kind="success")
 
     def _compare_current_with_refs(self):
         self._load_all_3_examples_into_comparison()
@@ -1063,7 +1195,7 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
                     merged.append(it)
                 seen_hashes.add(h)
 
-        self._comparison_items = merged
+        self._comparison_items = merged[:MAX_COMPARISON_PROPELLERS]
 
     def _load_all_3_examples_into_comparison(self):
         self._sim_config = self.tab_params.get_config()
@@ -1074,10 +1206,10 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
         if _is_headless():
             ref_items = []
             for fname in filenames:
-                ep = get_examples_dir() / fname
-                if not ep.exists():
+                try:
+                    pd = load_reference_propeller(fname)
+                except FileNotFoundError:
                     continue
-                pd = load_propeller_file(str(ep))
                 sim = self._compute_sim_for_prop(pd)
                 ref_items.append({"name": pd["name"], "prop_data": pd, "sim": sim})
             self._merge_comparison_refs(ref_items)
@@ -1104,11 +1236,21 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
     def _remove_comparison_row(self, row: int):
         if 0 <= row < len(self._comparison_items):
             rem = self._comparison_items.pop(row)
+            self.tabs.bottom_bar.remove_propeller(
+                rem.get("name", ""),
+                rem.get("prop_data", {}).get("source_path", ""),
+            )
             self.tab_cmp.refresh_comparison(self._comparison_items)
             self.toasts.show_toast(f"Rimossa '{rem['name']}' dal confronto.", kind="info")
 
     def _clear_comparison(self):
         self._comparison_items.clear()
+        keep = (
+            (self._prop_data["name"], self._prop_data.get("source_path", ""))
+            if self._prop_data is not None
+            else None
+        )
+        self.tabs.bottom_bar.reset_to_defaults(keep_active=keep)
         self.tab_cmp.refresh_comparison(self._comparison_items)
         self.toasts.show_toast("Confronto svuotato.", kind="info")
 
@@ -1209,6 +1351,22 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
         dlg.exec()
         self._refresh_env_badge()
 
+    def _open_rox_ai_assistant(self):
+        """Activate RoxAI Telemetry Assistant ONLY when the user clicks the bottom-left RoxAI orb."""
+        from .widgets.rox_ai_panel import RoxAiAssistantDialog
+
+        if self._rox_ai_dialog is None:
+            self._rox_ai_dialog = RoxAiAssistantDialog(self.tab_tel.get_rox_ai_context, parent=self)
+        self._rox_ai_dialog.refresh_from_active_session()
+        if not self._rox_ai_dialog.isVisible():
+            geo = self.frameGeometry()
+            x = geo.left() + max(24, (geo.width() - self._rox_ai_dialog.width()) // 2)
+            y = geo.top() + max(36, (geo.height() - self._rox_ai_dialog.height()) // 2)
+            self._rox_ai_dialog.move(x, y)
+            self._rox_ai_dialog.show()
+        self._rox_ai_dialog.raise_()
+        self._rox_ai_dialog.activateWindow()
+
     def _toggle_glass_popover(self):
         if self._glass_popover is None:
             self._glass_popover = GlassQuickPopover(self)
@@ -1293,6 +1451,10 @@ class KaioScaleMainWindow(FramelessGlassWindowMixin, QMainWindow):
             except Exception:
                 pass
         try:
+            if self._rox_ai_dialog is not None:
+                self._rox_ai_dialog.close()
+            if sys.platform == "darwin":
+                set_macos_fullscreen_presentation(self, False)
             self._desktop_lum_timer.stop()
             self._param_recompute_timer.stop()
             self._load_timeout_timer.stop()

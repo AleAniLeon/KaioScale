@@ -17,12 +17,14 @@ CHANNEL_CATEGORY_LABELS_IT: dict[str, str] = {
     "temperature": "Temperature",
     "pressure": "Pressioni",
     "analog": "Sensori Analogici / Voltaggi",
+    "math": "Funzioni Calcolate",
     "other": "Altri Canali",
 }
 
 CHANNEL_CATEGORY_ORDER: tuple[str, ...] = (
     "speed",
     "rpm",
+    "math",
     "acceleration",
     "temperature",
     "pressure",

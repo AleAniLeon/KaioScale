@@ -318,20 +318,25 @@ AppleSegmentedNav = FloatingPillSidebar
 
 class BottomPropellerPillBar(QWidget):
     """
-    Floating Bottom Pill Propeller Selector matching the reference's 'Living Room | Bedroom | ... | +':
-      [  (F125_OPT_V2)   USA   B-004-2   (Custom)  ]  (+)
+    Floating Bottom Pill Propeller Selector supporting up to 8 propellers simultaneously:
+      [ (F125_OPT_V2)  USA  B-004-2  Custom1  Custom2 ... (max 8) ]  (+)
+    Right-click any pill (when >1 present) to remove it from the dock & comparison.
     """
 
+    MAX_SLOTS = 8
+    DEFAULT_REFS: tuple[tuple[str, str], ...] = (
+        ("F125_OPT_V2", "F125_OPT_V2.step"),
+        ("USA", "USA.stp"),
+        ("B-004-2", "B-004-2.stp"),
+    )
+
     propeller_selected = Signal(str)  # filename or path
+    propeller_removed = Signal(str, str)  # (label, key)
     add_file_clicked = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._items: list[tuple[str, str]] = [
-            ("F125_OPT_V2", "F125_OPT_V2.step"),
-            ("USA", "USA.stp"),
-            ("B-004-2", "B-004-2.stp"),
-        ]
+        self._items: list[tuple[str, str]] = list(self.DEFAULT_REFS)
         self._buttons: list[QPushButton] = []
         self._current = 0
         self._pill_x = 6.0
@@ -348,12 +353,12 @@ class BottomPropellerPillBar(QWidget):
         self._bar_box.installEventFilter(self)
         self._bar_lay = QHBoxLayout(self._bar_box)
         self._bar_lay.setContentsMargins(6, 5, 6, 5)
-        self._bar_lay.setSpacing(6)
+        self._bar_lay.setSpacing(4)
 
         self._btn_add = QPushButton("")
         self._btn_add.setFixedSize(44, 44)
         self._btn_add.setCursor(Qt.PointingHandCursor)
-        self._btn_add.setToolTip("Carica un file elica personalizzato (.stp / .step / .stl)")
+        self._btn_add.setToolTip(f"Carica un file elica personalizzato (.stp / .step / .stl) — max {self.MAX_SLOTS}")
         self._btn_add.clicked.connect(self.add_file_clicked.emit)
 
         outer.addWidget(self._bar_box)
@@ -376,6 +381,38 @@ class BottomPropellerPillBar(QWidget):
         get_theme_manager().theme_changed.connect(self._on_theme_refresh)
         get_theme_manager().glass_changed.connect(self.update)
 
+    @staticmethod
+    def _norm_key(name: str, key: str = "") -> tuple[str, str]:
+        import os as _os
+        n = str(name or "").strip().lower()
+        k = str(key or "").strip()
+        if k.lower().startswith("builtin://"):
+            k = k[len("builtin://"):]
+        k_base = _os.path.splitext(_os.path.basename(k))[0].lower() if k else ""
+        return n, k_base
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def _find_index(self, prop_name: str, source_path: str = "") -> int:
+        n_target, k_target = self._norm_key(prop_name, source_path)
+        sp_norm = str(source_path or "").strip().lower()
+        for idx, (lbl, key) in enumerate(self._items):
+            n_cur, k_cur = self._norm_key(lbl, key)
+            if sp_norm and sp_norm == str(key or "").strip().lower():
+                return idx
+            if n_target and (n_target == n_cur or n_target == k_cur):
+                return idx
+            if k_target and (k_target == n_cur or k_target == k_cur):
+                return idx
+        return -1
+
+    def has_propeller(self, prop_name: str, source_path: str = "") -> bool:
+        return self._find_index(prop_name, source_path) >= 0
+
+    def is_full_for(self, prop_name: str, source_path: str = "") -> bool:
+        return len(self._items) >= self.MAX_SLOTS and not self.has_propeller(prop_name, source_path)
+
     def _on_theme_refresh(self, _p=None):
         self.refresh_theme()
 
@@ -393,15 +430,28 @@ class BottomPropellerPillBar(QWidget):
             b.deleteLater()
         self._buttons.clear()
 
+        n = len(self._items)
+        max_len = 18 if n <= 4 else (14 if n <= 6 else 11)
         for idx, (label, key) in enumerate(self._items):
-            b = QPushButton(label)
+            disp = label if len(label) <= max_len else (label[: max_len - 1] + "…")
+            b = QPushButton(disp)
             b.setFlat(True)
             b.setFixedHeight(38)
             b.setCursor(Qt.PointingHandCursor)
             b.setFocusPolicy(Qt.StrongFocus)
+            b.setToolTip(f"{label}\nClic: seleziona  •  Clic destro: rimuovi dalla barra")
+            b.setContextMenuPolicy(Qt.CustomContextMenu)
+            b.customContextMenuRequested.connect(
+                lambda pos, i=idx, btn=b: self._show_pill_context_menu(i, btn.mapToGlobal(pos))
+            )
             b.clicked.connect(lambda _c=False, i=idx, k=key: self._on_btn_clicked(i, k))
             self._bar_lay.addWidget(b)
             self._buttons.append(b)
+        self._btn_add.setToolTip(
+            f"Carica un file elica personalizzato ({n}/{self.MAX_SLOTS})"
+            if n < self.MAX_SLOTS
+            else f"Barra piena ({n}/{self.MAX_SLOTS}): rimuovi un'elica dal confronto per aggiungerne un'altra"
+        )
         self.refresh_theme()
         self._bar_lay.activate()
         self._bar_box.adjustSize()
@@ -409,6 +459,18 @@ class BottomPropellerPillBar(QWidget):
             self.layout().activate()
         self._snap()
         QTimer.singleShot(0, self._snap)
+
+    def _show_pill_context_menu(self, idx: int, global_pos):
+        if len(self._items) <= 1 or not (0 <= idx < len(self._items)):
+            return
+        from PySide6.QtWidgets import QMenu
+        lbl, key = self._items[idx]
+        menu = QMenu(self)
+        act_rem = menu.addAction(f"Rimuovi '{lbl}' dalla barra e dal confronto")
+        chosen = menu.exec(global_pos)
+        if chosen is act_rem:
+            self.remove_propeller(lbl, key)
+            self.propeller_removed.emit(lbl, key)
 
     def eventFilter(self, watched, event):
         if watched is self._bar_box and event.type() in (QEvent.Resize, QEvent.Move, QEvent.LayoutRequest):
@@ -420,19 +482,55 @@ class BottomPropellerPillBar(QWidget):
         self.set_active_index(idx, animate=True)
         self.propeller_selected.emit(key)
 
-    def sync_active_propeller(self, prop_name: str, source_path: str = ""):
-        """Highlight matching reference chip or append/update a 4th custom chip."""
-        for idx, (lbl, key) in enumerate(self._items):
-            if prop_name.lower() == lbl.lower() or prop_name.lower() == key.split(".")[0].lower():
-                self.set_active_index(idx, animate=True)
-                return
-        # Custom user propeller -> show as 4th pill slot
-        base_refs = self._items[:3]
-        short = prop_name if len(prop_name) <= 18 else (prop_name[:16] + "…")
-        self._items = base_refs + [(short, source_path or prop_name)]
-        self._current = 3
+    def sync_active_propeller(self, prop_name: str, source_path: str = "") -> bool:
+        """
+        Highlight matching chip or append a new chip up to MAX_SLOTS (8).
+        Returns True if selected/added, False if the dock is already full (8/8).
+        """
+        existing = self._find_index(prop_name, source_path)
+        if existing >= 0:
+            self.set_active_index(existing, animate=True)
+            return True
+        if len(self._items) >= self.MAX_SLOTS:
+            return False
+        self._items.append((str(prop_name), source_path or str(prop_name)))
+        new_idx = len(self._items) - 1
+        self._current = new_idx
         self._rebuild_buttons()
-        self.set_active_index(3, animate=False)
+        self.set_active_index(new_idx, animate=False)
+        QTimer.singleShot(0, self._snap)
+        return True
+
+    def remove_propeller(self, prop_name: str, source_path: str = "") -> bool:
+        """Remove a propeller pill from the dock (keeping at least 1 item)."""
+        if len(self._items) <= 1:
+            return False
+        idx = self._find_index(prop_name, source_path)
+        if idx < 0:
+            return False
+        self._items.pop(idx)
+        if self._current >= len(self._items):
+            self._current = len(self._items) - 1
+        elif idx < self._current:
+            self._current = max(0, self._current - 1)
+        self._rebuild_buttons()
+        self.set_active_index(self._current, animate=False)
+        QTimer.singleShot(0, self._snap)
+        return True
+
+    def reset_to_defaults(self, keep_active: tuple[str, str] | None = None):
+        """Restore the 3 built-in reference pills (optionally preserving the currently active custom propeller)."""
+        self._items = list(self.DEFAULT_REFS)
+        self._current = 0
+        if keep_active is not None:
+            nm, sp = keep_active
+            if nm and not self.has_propeller(nm, sp):
+                self._items.append((nm, sp or nm))
+                self._current = len(self._items) - 1
+            elif nm:
+                self._current = max(0, self._find_index(nm, sp))
+        self._rebuild_buttons()
+        self.set_active_index(self._current, animate=False)
         QTimer.singleShot(0, self._snap)
 
     def set_active_index(self, idx: int, animate: bool = True):
@@ -445,7 +543,7 @@ class BottomPropellerPillBar(QWidget):
         tx, tw = float(origin.x()), float(b.width())
         dur = get_theme_manager().duration(260) if animate else 0
         if dur <= 0 or tw <= 0:
-            self._pill_x, self._pill_w = tx, max(tw, 72.0)
+            self._pill_x, self._pill_w = tx, max(tw, 64.0)
             self.update()
         else:
             self._grp.stop()
@@ -475,12 +573,15 @@ class BottomPropellerPillBar(QWidget):
 
     def refresh_theme(self):
         pal = get_theme_manager().palette
+        n = len(self._buttons)
+        pad_x = 18 if n <= 4 else (12 if n <= 6 else 9)
+        fsize = 13 if n <= 4 else (12 if n <= 6 else 11)
         for i, btn in enumerate(self._buttons):
             active = (i == self._current)
             fg = "#1E1F28" if active else pal.text_secondary
             btn.setStyleSheet(
                 f"QPushButton {{ background: transparent; border: none; border-radius: 19px; "
-                f"padding: 0px 20px; font-weight: {700 if active else 600}; font-size: 13px; color: {fg}; }}"
+                f"padding: 0px {pad_x}px; font-weight: {700 if active else 600}; font-size: {fsize}px; color: {fg}; }}"
                 f"QPushButton:hover {{ color: {fg if active else pal.text_primary}; }}"
             )
         bg_add = "#FFFFFF" if not pal.is_dark else "#2B304A"
@@ -553,11 +654,17 @@ class AnimatedTabHost(QWidget):
         mid = QHBoxLayout()
         mid.setSpacing(14)
 
-        # Left floating pill sidebar centered vertically like the reference!
+        # Left floating pill sidebar + bottom-left free slot hosting RoxAI orb (shown ONLY in Telemetrie)
+        from src.ui.widgets.rox_ai_panel import RoxAiOrbButton
+
+        self._rox_ai_btn = RoxAiOrbButton(self)
+        self._rox_ai_btn.hide()
+
         side_col = QVBoxLayout()
-        side_col.setContentsMargins(0, 12, 0, 12)
-        side_col.addWidget(self._nav, 0, Qt.AlignVCenter)
-        side_col.addStretch()
+        side_col.setContentsMargins(0, 12, 0, 10)
+        side_col.addWidget(self._nav, 0, Qt.AlignTop | Qt.AlignHCenter)
+        side_col.addStretch(1)
+        side_col.addWidget(self._rox_ai_btn, 0, Qt.AlignBottom | Qt.AlignHCenter)
         mid.addLayout(side_col)
 
         # Large frosted inner container (36px radius, 12px pad -> 24px concentric bento cards!)
@@ -580,6 +687,10 @@ class AnimatedTabHost(QWidget):
     @property
     def bottom_bar(self) -> BottomPropellerPillBar:
         return self._bottom_bar
+
+    @property
+    def rox_ai_button(self):
+        return self._rox_ai_btn
 
     def addTab(self, widget: QWidget, label: str, icon_name: str = "") -> int:
         idx = self._stack.addWidget(widget)

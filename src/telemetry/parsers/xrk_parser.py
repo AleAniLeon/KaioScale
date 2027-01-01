@@ -848,7 +848,19 @@ class AimXrkParser(BaseTelemetryParser):
                         laps[-1].lap_type = "in"
                         laps[-1].label = f"Giro {laps[-1].lap_number} (Rientro)"
         elif gps_t is not None and gps_lat is not None and gps_lon is not None and "GPS Speed" in channels:
-            laps = _detect_laps_from_gps(gps_t, gps_lat, gps_lon, channels["GPS Speed"].values, acc.sf_latlon)
+            from ..analysis import detect_oval_gps_laps_from_arrays
+
+            laps, det_sf = detect_oval_gps_laps_from_arrays(
+                gps_t,
+                gps_lat,
+                gps_lon,
+                channels["GPS Speed"].values,
+                sf_latlon=acc.sf_latlon,
+            )
+            if det_sf is not None and acc.sf_latlon is None:
+                acc.sf_latlon = det_sf
+            if not laps:
+                laps = _detect_laps_from_gps(gps_t, gps_lat, gps_lon, channels["GPS Speed"].values, acc.sf_latlon)
 
         if not laps:
             laps = [TelemetryLap(1, 0.0, max_t, max_t, label="Sessione Completa", lap_type="full")]

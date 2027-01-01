@@ -308,9 +308,6 @@ class AimCsvParser(BaseTelemetryParser):
                         en_s = float(t_s[idxs[-1]])
                         laps.append(TelemetryLap(len(laps) + 1, st_s, en_s, max(0.0, en_s - st_s), lap_type="full"))
 
-        if not laps:
-            laps = [TelemetryLap(1, float(t_s[0]), max_t, max(0.0, max_t - float(t_s[0])), label="Sessione Completa", lap_type="full")]
-
         # Detect GPS presence
         lat_ch = next((c for n, c in channels.items() if "latitude" in n.lower() or n.lower() in ("lat", "gps_lat")), None)
         lon_ch = next((c for n, c in channels.items() if "longitude" in n.lower() or n.lower() in ("lon", "lng", "gps_lon")), None)
@@ -319,6 +316,22 @@ class AimCsvParser(BaseTelemetryParser):
             and lon_ch is not None
             and int(np.sum(np.isfinite(lat_ch.values) & np.isfinite(lon_ch.values))) >= 10
         )
+
+        det_sf: tuple[float, float] | None = None
+        if not laps and has_gps and lat_ch is not None and lon_ch is not None:
+            from ..analysis import detect_oval_gps_laps_from_arrays
+
+            sp_ch = next((c for c in channels.values() if c.category == "speed"), None)
+            sp_vals = sp_ch.values * (3.6 if (sp_ch and sp_ch.unit.lower() == "m/s") else 1.0) if sp_ch is not None else None
+            laps, det_sf = detect_oval_gps_laps_from_arrays(
+                lat_ch.time_s,
+                lat_ch.values,
+                lon_ch.values,
+                sp_vals,
+            )
+
+        if not laps:
+            laps = [TelemetryLap(1, float(t_s[0]), max_t, max(0.0, max_t - float(t_s[0])), label="Sessione Completa", lap_type="full")]
 
         fmt_meta = metadata.get("Format", "")
         is_aim = "aim" in fmt_meta.lower() or "race studio" in fmt_meta.lower() or bool(beacons)
@@ -336,6 +349,7 @@ class AimCsvParser(BaseTelemetryParser):
             notes=metadata.get("Comment", ""),
             duration_s=round(max_t, 3),
             has_gps=has_gps,
+            start_finish_latlon=det_sf,
             channels=channels,
             laps=laps,
             metadata=metadata,

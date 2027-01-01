@@ -46,9 +46,7 @@ class TelemetryGpsMapWidget(QWidget):
         self.plot.setAutoFillBackground(False)
         self.plot.setBackground(None)
         self.plot.setStyleSheet("background: transparent; border: none;")
-        self.plot.setOptimizationFlags(
-            QGraphicsView.DontSavePainterState | QGraphicsView.DontAdjustForAntialiasing
-        )
+        self.plot.setViewportUpdateMode(QGraphicsView.BoundingRectViewportUpdate)
         vp = self.plot.viewport()
         if vp is not None:
             vp.setAttribute(Qt.WA_TranslucentBackground, True)
@@ -89,8 +87,9 @@ class TelemetryGpsMapWidget(QWidget):
             return False
 
         pal = get_theme_manager().palette
+        course_tag = "Ovale Motonautico GPS" if cmp_res.is_oval_course else "Tracciato GPS"
         self.lbl_hint.setText(
-            f"Tracciato GPS ({ref_tr.lap_length_m:.0f} m) — clicca sul percorso per leggere i dati."
+            f"{course_tag} ({ref_tr.lap_length_m:.0f} m) — clicca sul percorso per sincronizzare i grafici."
         )
 
         # Base neutral track ribbon on reference lap
@@ -134,19 +133,32 @@ class TelemetryGpsMapWidget(QWidget):
         sf_txt.setPos(float(rx[0]), float(ry[0]))
         self.plot.addItem(sf_txt)
 
-        # Sector boundary markers (S2, S3, ...)
-        for si, bx in enumerate(cmp_res.sector_bounds_x[1:-1], start=2):
+        # Sector boundary markers (R1/B1/R2/B2 for boat ovals, or S1/S2/S3)
+        for si, bx in enumerate(cmp_res.sector_bounds_x[1:-1], start=1):
             sx = float(np.interp(bx, xg, rx))
             sy = float(np.interp(bx, xg, ry))
+            lbl_sec = cmp_res.sector_labels[si] if si < len(cmp_res.sector_labels) else f"S{si + 1}"
             sdot = pg.ScatterPlotItem(
                 x=[sx], y=[sy], size=8, symbol="o",
                 brush=pg.mkBrush(pal.indigo), pen=pg.mkPen("#FFFFFF", width=1.6),
             )
             self.plot.addItem(sdot)
-            stxt = pg.TextItem(f"S{si}", color=pal.indigo, anchor=(0.5, 1.2))
+            stxt = pg.TextItem(lbl_sec, color=pal.indigo, anchor=(0.5, 1.2))
             stxt.setFont(make_tabular_font(8, QFont.DemiBold))
             stxt.setPos(sx, sy)
             self.plot.addItem(stxt)
+
+        # Highlight Boat Oval Buoy Apexes (Boa 1 / Boa 2) when oval course detected
+        for bx_m, by_m, blbl in cmp_res.buoy_points_xy:
+            bdot = pg.ScatterPlotItem(
+                x=[bx_m], y=[by_m], size=10, symbol="d",
+                brush=pg.mkBrush(pal.warning), pen=pg.mkPen("#FFFFFF", width=1.8),
+            )
+            self.plot.addItem(bdot)
+            btxt = pg.TextItem(blbl, color=pal.warning, anchor=(0.5, -0.25))
+            btxt.setFont(make_tabular_font(8, QFont.Bold))
+            btxt.setPos(bx_m, by_m)
+            self.plot.addItem(btxt)
 
         # Live synchronized cursor markers
         self._cursor_scatter = pg.ScatterPlotItem(pxMode=True)

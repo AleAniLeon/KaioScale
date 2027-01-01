@@ -518,3 +518,283 @@ def test_telemetry_module_is_strictly_isolated_from_cfd_and_propellers():
         if forbidden.search(txt):
             violations.append(str(fp.relative_to(ROOT)))
     assert not violations, f"Telemetry module MUST stay independent of CFD/propellers! Violations: {violations}"
+
+
+def test_mychron_tcp_stcp_protocol_list_and_multichunk_download(tmp_path):
+    """End-to-end verification of the AiM MyChron TCP :2000 STCP/STNC wire protocol (multi-chunk > 140 KB)."""
+    from src.telemetry.mychron_wifi import (
+        MYCHRON_CHUNK_MAX_DATA,
+        download_mychron_session,
+        fetch_mychron_sessions,
+        pack_aim_frame,
+        recv_aim_frame,
+    )
+
+    # Build a real valid .xrz session padded with extra zlib payload > 140 KB (> 2 full 65472B chunks!)
+    real_xrk = _create_sample_xrk_bytes(n_laps=3, lap_durs_s=(41.0, 39.8, 40.3))
+    real_xrz = zlib.compress(real_xrk)
+    # Create a large synthetic >145 KB payload to exercise 3-chunk ACK offset reassembly
+    big_xrk = _create_sample_xrk_bytes(n_laps=18, lap_durs_s=(40.0, 39.5, 40.2))
+    big_xrz = zlib.compress(big_xrk, level=1)
+    assert len(big_xrz) > MYCHRON_CHUNK_MAX_DATA, f"Expected multi-chunk xrz > 65472 B, got {len(big_xrz)}"
+
+    csv_list = (
+        "name,size,date,hour,nlap,nbest,best,pilota,track_name,veicolo,campionato,venue_type\r\n"
+        f"a_0102.xrz,{len(big_xrz)},31/12/2026,11:20:00,18,2,39.50,Alessandro,Lago Viverone,F125 Hydro,UIM F125,Oval\r\n"
+        f"a_0101.xrz,{len(real_xrz)},30/12/2026,15:10:00,3,2,39.80,Alessandro,Boretto,F125 Hydro,UIM F125,Oval\r\n"
+    ).encode("utf-8")
+
+    files_on_device = {
+        "1:/mem/a_0102.xrz": big_xrz,
+        "1:/mem/a_0101.xrz": real_xrz,
+    }
+    dev_bundle = (
+        pack_aim_frame(b"iHW ", b"WiFi=ESP32 | Reg=eu | Var=2T | MyChron5S\x00")
+        + pack_aim_frame(b"iUSR", b"device=MyChron5S|pilota=Alessandro|veicolo=F125 Hydro|\x00")
+    )
+
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(4)
+    port = srv.getsockname()[1]
+    stop_ev = threading.Event()
+    observed_offsets: list[int] = []
+
+    def _serve_stream(conn: socket.socket, payload: bytes, *, with_clock: bool = False):
+        hdr1 = bytearray(64)
+        if with_clock:
+            struct.pack_into("<I", hdr1, 16, 0x40)
+        conn.sendall(pack_aim_frame(b"STCP", bytes(hdr1)))
+        if with_clock:
+            t_ck, p_ck = recv_aim_frame(conn)
+            assert t_ck == b"STCP" and len(p_ck) == 68
+            conn.sendall(pack_aim_frame(b"STCP", b"\x00\x00\x00\x00"))
+        hdr2 = bytearray(64)
+        struct.pack_into("<I", hdr2, 16, len(payload))
+        conn.sendall(pack_aim_frame(b"STCP", bytes(hdr2)))
+        while True:
+            t_ack, p_ack = recv_aim_frame(conn)
+            assert t_ack == b"STCP" and len(p_ack) == 4
+            off = struct.unpack_from("<I", p_ack, 0)[0]
+            observed_offsets.append(off)
+            chunk = payload[off : off + MYCHRON_CHUNK_MAX_DATA]
+            conn.sendall(pack_aim_frame(b"STCP", struct.pack("<I", off) + chunk))
+            if off + len(chunk) >= len(payload):
+                break
+
+    def _server_loop():
+        srv.settimeout(0.3)
+        while not stop_ev.is_set():
+            try:
+                conn, _ = srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            with conn:
+                conn.settimeout(3.0)
+                try:
+                    t_h, p_h = recv_aim_frame(conn)
+                    assert t_h == b"STCP" and struct.unpack_from("<II", p_h, 0) == (0, 0x0806)
+                    conn.sendall(pack_aim_frame(b"STCP", struct.pack("<II", 0, 0x0906)))
+                    while True:
+                        tag, body = recv_aim_frame(conn)
+                        assert tag == b"STNC" and len(body) == 64
+                        op, sub = struct.unpack_from("<HH", body, 8)
+                        path_str = body[32:].split(b"\x00", 1)[0].decode("ascii", errors="ignore")
+                        if (op, sub) == (0x0010, 0x0001):
+                            _serve_stream(conn, dev_bundle, with_clock=True)
+                        elif (op, sub) == (0x0024, 0x0002):
+                            _serve_stream(conn, csv_list)
+                        elif (op, sub) == (0x0002, 0x0004):
+                            _serve_stream(conn, files_on_device[path_str])
+                except Exception:
+                    pass
+
+    thr = threading.Thread(target=_server_loop, daemon=True)
+    thr.start()
+    try:
+        ok, dinfo, sessions, msg = fetch_mychron_sessions("127.0.0.1", port=port, timeout_s=3.0)
+        assert ok is True, msg
+        assert dinfo is not None and "MyChron5S" in dinfo.hardware
+        assert len(sessions) == 2
+        assert sessions[0].filename == "a_0102.xrz" and sessions[0].track == "Lago Viverone"
+
+        # Download the >65 KB multi-chunk session and import straight into TelemetryDatabase!
+        prog_steps: list[tuple[int, int]] = []
+        dl_path = download_mychron_session(
+            "127.0.0.1",
+            sessions[0],
+            tmp_path / "dl",
+            port=port,
+            timeout_s=4.0,
+            progress_cb=lambda rx, tot: prog_steps.append((rx, tot)),
+        )
+        assert dl_path.read_bytes() == big_xrz
+        assert any(off == MYCHRON_CHUNK_MAX_DATA for off in observed_offsets), f"Multi-chunk ACK missing: {observed_offsets}"
+        assert prog_steps and prog_steps[-1][0] == len(big_xrz)
+
+        db = TelemetryDatabase(tmp_path / "mc_db")
+        imported = db.import_file(dl_path)
+        assert len(imported.laps) == 18
+        assert "a_0102.xrz" in db.imported_original_filenames()
+    finally:
+        stop_ev.set()
+        srv.close()
+        thr.join(timeout=2.0)
+
+
+def test_race_studio_math_channels_ast_safety_presets_and_persistence(tmp_path):
+    """Verify Race Studio 'Aggiungi Funzione' AST evaluator, all presets, injection safety, and SQLite persistence."""
+    from src.telemetry.analysis import build_effective_channels
+    from src.telemetry.math_channels import (
+        MATH_CHANNEL_PRESETS,
+        MathChannelDef,
+        MathChannelError,
+        evaluate_math_channel_on_session,
+        validate_math_formula,
+    )
+    from src.ui.widgets.math_channel_dialog import MathChannelDialog
+
+    p_xrk = tmp_path / "math_test.xrk"
+    p_xrk.write_bytes(_create_sample_xrk_bytes(n_laps=3, lap_durs_s=(41.0, 39.5, 40.2)))
+    sess = parse_telemetry_file(p_xrk)
+
+    # 1. Every built-in Motonautica / Race Studio preset evaluates cleanly with finite values!
+    for pr in MATH_CHANNEL_PRESETS:
+        md = MathChannelDef(
+            channel_id="",
+            name=pr["name"],
+            expression=pr["expression"],
+            unit=pr["unit"],
+            color=pr["color"],
+            dec_pts=int(pr["dec_pts"]),
+        )
+        ch = evaluate_math_channel_on_session(sess, md)
+        assert ch.category == "math"
+        mn, mx, avg = ch.finite_stats()
+        assert mn is not None and mx is not None and math.isfinite(avg)
+
+    # 2. Custom bracket/function expression + divide-by-zero safety
+    md_custom = MathChannelDef(
+        channel_id="fn_ratio",
+        name="Rapporto Acqua/RPM",
+        expression='clamp(smooth([Water Temp] / max(RPM / 1000, 0.1), 5), 0, 50)',
+        unit="°C/krpm",
+        color="#E11D48",
+    )
+    ok_v, msg_v, stats_v = validate_math_formula(sess, md_custom.expression)
+    assert ok_v is True and stats_v is not None and "Min:" in msg_v
+
+    # 3. Security: arbitrary Python execution / imports / attribute access MUST be rejected!
+    for unsafe in (
+        "__import__('os').system('echo pwned')",
+        "open('/etc/passwd')",
+        "Speed.__class__.__bases__",
+        "lambda x: x",
+    ):
+        with pytest.raises(MathChannelError):
+            evaluate_math_channel_on_session(sess, MathChannelDef("", "Bad", unsafe))
+
+    # 4. Persistence across TelemetryDatabase restart + integration in compare_laps & TabTelemetry
+    db_root = tmp_path / "math_db"
+    db1 = TelemetryDatabase(db_root)
+    saved_s = db1.import_file(p_xrk)
+    db1.save_math_channel(md_custom)
+
+    db2 = TelemetryDatabase(db_root)
+    loaded_defs = db2.list_math_channels()
+    assert len(loaded_defs) == 1 and loaded_defs[0].name == "Rapporto Acqua/RPM"
+
+    eff_chs, errs = build_effective_channels(saved_s, loaded_defs)
+    assert not errs and "Rapporto Acqua/RPM" in eff_chs
+    cmp_m = compare_laps(saved_s, 2, [2, 3], ["GPS Speed", "Rapporto Acqua/RPM"], extra_channels=eff_chs)
+    assert "Rapporto Acqua/RPM" in cmp_m.channel_curves
+
+    # 5. MathChannelDialog live validation & TabTelemetry UI check
+    app = QApplication.instance() or QApplication([])
+    dlg = MathChannelDialog(saved_s)
+    dlg.cmb_presets.setCurrentIndex(1)  # Slip Elica preset
+    app.processEvents()
+    assert dlg._is_valid is True and dlg.btn_save.isEnabled() is True
+    built = dlg.build_definition()
+    assert built.name == "Slip Elica"
+    dlg.close()
+
+
+def test_boat_oval_gps_lap_detection_4_sectors_and_zoom_auto_y(tmp_path):
+    """Verify hydroplane/boat oval beacon-free GPS lap detection, 4 oval sectors (R1/B1/R2/B2), and Race Studio zoom."""
+    from src.telemetry.analysis import detect_oval_gps_laps
+
+    # Create a realistic UIM F125 Hydroplane 3.5-lap oval (~1150m: 380m straights, 65m buoy radius, NO beacons!)
+    lat0, lon0 = 45.4100, 8.0500
+    cos_lat = math.cos(math.radians(lat0))
+    dt = 0.1
+    n_tot = 1450  # 145 seconds (~3.6 laps of ~39s)
+    t_s = np.arange(n_tot, dtype=np.float64) * dt
+    lap_t = 39.0
+    theta = 2.0 * math.pi * (t_s / lap_t)
+    # Elongated oval: semi-major 260 m, semi-minor 65 m -> aspect ratio 4.0!
+    x_m = 260.0 * np.sin(theta)
+    y_m = 65.0 * np.cos(theta)
+    lat = lat0 + y_m / 110540.0
+    lon = lon0 + x_m / (111320.0 * cos_lat)
+    spd = 105.0 + 28.0 * np.cos(2.0 * theta)  # ~133 km/h straights, ~77 km/h buoys
+    rpm = 12200.0 + 1800.0 * np.cos(2.0 * theta)
+
+    p_oval = tmp_path / "f125_boat_oval_no_beacons.csv"
+    lines = ["Time,GPS Speed,RPM,GPS Latitude,GPS Longitude", "s,km/h,rpm,deg,deg"]
+    for i in range(n_tot):
+        lines.append(f"{t_s[i]:.2f},{spd[i]:.2f},{rpm[i]:.0f},{lat[i]:.6f},{lon[i]:.6f}")
+    p_oval.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    # Parser auto-detects boat oval laps even with zero beacons!
+    sess = parse_telemetry_file(p_oval)
+    full_laps = [lp for lp in sess.laps if lp.lap_type == "full"]
+    assert len(full_laps) >= 2, f"Expected >= 2 full oval laps, got {sess.laps}"
+    for fl in full_laps:
+        assert 35.0 <= fl.duration_s <= 43.0, f"Unexpected oval lap duration: {fl.duration_s}"
+
+    # Explicit re-detection API works identically
+    redet = detect_oval_gps_laps(sess)
+    assert len([lp for lp in redet if lp.lap_type == "full"]) >= 2
+
+    # compare_laps detects oval geometry + 4 natural oval sectors (R1, B1, R2, B2) + 2 buoys!
+    lnums = [fl.lap_number for fl in full_laps[:2]]
+    cmp_oval = compare_laps(sess, lnums[0], lnums, ["GPS Speed", "RPM"], axis_mode="distance")
+    assert cmp_oval.is_oval_course is True
+    assert cmp_oval.sector_labels == ["R1", "B1", "R2", "B2"]
+    assert len(cmp_oval.buoy_points_xy) == 2
+
+    # Race Studio ChartsPanel zoom_in / zoom_out / reset_zoom keep ALL panes synced & auto-fit Y without clipping!
+    app = QApplication.instance() or QApplication([])
+    db = TelemetryDatabase(tmp_path / "oval_db")
+    s_saved = db.import_file(p_oval)
+    tab = TabTelemetry(db=db)
+    tab.resize(1340, 820)
+    tab.show()
+    tab.open_session_in_analysis(s_saved.session_id, switch_view=True)
+    app.processEvents()
+
+    cp = tab.charts_panel
+    assert len(cp._panes) >= 2
+    full_xr = cp.current_x_range()
+    assert full_xr is not None and full_xr[1] > 500.0
+
+    cp.zoom_in(0.4)
+    app.processEvents()
+    zoomed_xr = cp.current_x_range()
+    assert zoomed_xr is not None and (zoomed_xr[1] - zoomed_xr[0]) < (full_xr[1] - full_xr[0]) * 0.55
+    # Verify ALL panes share the exact same X range and finite non-collapsed Y ranges (zero vanishing/clipping!)
+    for pane in cp._panes:
+        px0, px1 = pane.vb.viewRange()[0]
+        py0, py1 = pane.vb.viewRange()[1]
+        assert abs(px0 - zoomed_xr[0]) < 1.0 and abs(px1 - zoomed_xr[1]) < 1.0
+        assert math.isfinite(py0) and math.isfinite(py1) and py1 > py0
+
+    cp.reset_zoom()
+    app.processEvents()
+    reset_xr = cp.current_x_range()
+    assert reset_xr is not None and abs(reset_xr[1] - full_xr[1]) < 5.0
+    tab.close()
